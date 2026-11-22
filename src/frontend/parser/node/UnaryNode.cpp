@@ -29,13 +29,17 @@ ExprNode *UnaryNode::resolve(in_func) {
 							return this;
 						}
 						case Autolang::DefaultClass::floatClassId: {
-							return context.constValuePool.push(
+							auto res = context.constValuePool.push(
 							    value->line, static_cast<int64_t>(value->f));
+							res->copySpanFrom(this);
+							return res;
 						}
 						case Autolang::DefaultClass::boolClassId: {
-							return context.constValuePool.push(
+							auto res = context.constValuePool.push(
 							    value->line,
 							    static_cast<int64_t>(value->obj->b));
+							res->copySpanFrom(this);
+							return res;
 						}
 						default:
 							break;
@@ -45,17 +49,23 @@ ExprNode *UnaryNode::resolve(in_func) {
 				case Lexer::TokenType::MINUS: {
 					switch (value->classId) {
 						case Autolang::DefaultClass::intClassId: {
-							return context.constValuePool.push(value->line,
-							                                   -value->i);
+							auto res = context.constValuePool.push(value->line,
+							                                       -value->i);
+							res->copySpanFrom(this);
+							return res;
 						}
 						case Autolang::DefaultClass::floatClassId: {
-							return context.constValuePool.push(value->line,
-							                                   -value->f);
+							auto res = context.constValuePool.push(value->line,
+							                                       -value->f);
+							res->copySpanFrom(this);
+							return res;
 						}
 						case Autolang::DefaultClass::boolClassId: {
-							return context.constValuePool.push(
+							auto res = context.constValuePool.push(
 							    value->line,
 							    -static_cast<int64_t>(value->obj->b));
+							res->copySpanFrom(this);
+							return res;
 						}
 						default:
 							break;
@@ -64,8 +74,10 @@ ExprNode *UnaryNode::resolve(in_func) {
 				}
 				case Lexer::TokenType::NOT: {
 					if (value->classId == Autolang::DefaultClass::boolClassId) {
-						return context.constValuePool.push(value->line,
-						                                   !value->obj->b);
+						auto res = context.constValuePool.push(value->line,
+						                                       !value->obj->b);
+						res->copySpanFrom(this);
+						return res;
 					}
 					// if (value->classId ==
 					// Autolang::DefaultClass::nullClassId)
@@ -216,9 +228,12 @@ ExprNode *UnaryNode::optimize(in_func) {
 						    line, 0, value->classId, value, lexerIdunaryPlus,
 						    std::vector<HasClassIdNode *>{}, false,
 						    value->isNullable(), false);
+						callNode->copySpanFrom(this);
 						value = nullptr;
 						callNode->resolve(in_data);
-						return callNode->optimize(in_data);
+						auto res = callNode->optimize(in_data);
+						if (res) res->copySpanFrom(this);
+						return res;
 					}
 					throwError(
 					    "Cannot convert type '" +
@@ -248,9 +263,12 @@ ExprNode *UnaryNode::optimize(in_func) {
 						    line, 0, value->classId, value, lexerIdunaryMinus,
 						    std::vector<HasClassIdNode *>{}, false,
 						    value->isNullable(), false);
+						callNode->copySpanFrom(this);
 						value = nullptr;
 						callNode->resolve(in_data);
-						return callNode->optimize(in_data);
+						auto res = callNode->optimize(in_data);
+						if (res) res->copySpanFrom(this);
+						return res;
 					}
 					throwError(
 					    "Cannot convert type '" +
@@ -273,9 +291,12 @@ ExprNode *UnaryNode::optimize(in_func) {
 				    line, 0, value->classId, value, lexerIdnot,
 				    std::vector<HasClassIdNode *>{}, false,
 				    value->isNullable(), false);
+				callNode->copySpanFrom(this);
 				value = nullptr;
 				callNode->resolve(in_data);
-				return callNode->optimize(in_data);
+				auto res = callNode->optimize(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			throwError("Cannot convert type '" +
 			           compile.classes[value->classId]->getName(compile) +
@@ -333,8 +354,10 @@ ExprNode *UnaryNode::optimize(in_func) {
 }
 
 ExprNode *UnaryNode::copy(in_func) {
-	return context.unaryNodePool.push(
+	auto newNode = context.unaryNodePool.push(
 	    line, op, static_cast<HasClassIdNode *>(value->copy(in_data)), isLeft);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 template <Opcode normal, Opcode local, Opcode global, Opcode local_member,

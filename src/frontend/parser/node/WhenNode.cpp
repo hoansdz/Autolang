@@ -64,8 +64,10 @@ ExprNode *WhenNode::copy(in_func) {
 		return this;
 	auto newValue =
 	    value ? static_cast<HasClassIdNode *>(value->copy(in_data)) : nullptr;
-	return context.whenNodePool.push(
+	auto newNode = context.whenNodePool.push(
 	    line, newValue, static_cast<IfNode *>(ifNode->copy(in_data)));
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 WhenNode::~WhenNode() {}

@@ -101,6 +101,7 @@ initial:;
 		case Lexer::TokenType::PLUS:
 		case Lexer::TokenType::EXMARK:
 		case Lexer::TokenType::MINUS: {
+			Lexer::Token startTok = *token;
 			auto op = token->type;
 			if (!nextTokenSameLine(&token, context.tokens, i, token->line)) {
 				--i;
@@ -110,10 +111,14 @@ initial:;
 				                      "'", "Provide an operand or "
 				                      "expression after unary operator");
 			}
-			return context.unaryNodePool.push(
-			    token->line,
+			auto unary = context.unaryNodePool.push(
+			    startTok.line,
 			    op == Lexer::TokenType::EXMARK ? Lexer::TokenType::NOT : op,
 			    parsePrimary(in_data, i));
+			if (i < context.tokens.size()) {
+				unary->setSpan(startTok, context.tokens[i]);
+			}
+			return unary;
 		}
 		case Lexer::TokenType::END_IMPORT: {
 			context.loadingLibs.pop_back();
@@ -525,24 +530,51 @@ err_call_func:;
 
 template <bool loadedLBrace>
 bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
-              bool createScope) {
+              bool createScope, BlockNode *block) {
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
+	uint32_t firstCol = token->col;
 	if (createScope)
 		context.getCurrentFunctionInfo(in_data)->scopes.emplace_back();
 	if constexpr (!loadedLBrace) {
 		if (token->type != Lexer::TokenType::LBRACE) {
+			if (block) {
+				block->line = token->line;
+				block->col = token->col;
+			}
 			auto lineNode = loadLine(in_data, i);
 			if (lineNode != nullptr) {
+				if (block) {
+					block->endLine = lineNode->endLine ? lineNode->endLine : lineNode->line;
+					block->endCol = lineNode->endCol;
+				}
 				nodes.push_back(lineNode);
 			}
 			if (createScope)
 				context.getCurrentFunctionInfo(in_data)->popBackScope();
 			return true;
 		}
+		if (block) {
+			block->line = token->line;
+			block->col = token->col;
+		}
+	} else {
+		if (block) {
+			if (i > 0 && context.tokens[i - 1].type == Lexer::TokenType::LBRACE) {
+				block->line = context.tokens[i - 1].line;
+				block->col = context.tokens[i - 1].col;
+			} else {
+				block->line = firstLine;
+				block->col = firstCol;
+			}
+		}
 	}
 	while (nextToken(&token, context.tokens, i)) {
 		if (token->type == Lexer::TokenType::RBRACE) {
+			if (block) {
+				block->endLine = token->endLine ? token->endLine : token->line;
+				block->endCol = ExprNode::tokenLastCol(*token);
+			}
 			if (createScope)
 				context.getCurrentFunctionInfo(in_data)->popBackScope();
 			return true;
@@ -560,7 +592,7 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 			nodes.push_back(node);
 		} catch (const ParserError &err) {
 			context.hasError = true;
-			context.logError(err.line, err.message);
+			context.logError(err);
 			Lexer::Token *token;
 			uint32_t countScope = 1;
 			while (nextToken(&token, context.tokens, i)) {
@@ -572,6 +604,10 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 					case Lexer::TokenType::RBRACE: {
 						--countScope;
 						if (countScope == 0) {
+							if (block) {
+								block->endLine = token->endLine ? token->endLine : token->line;
+								block->endCol = ExprNode::tokenLastCol(*token);
+							}
 							if (createScope) {
 								context.getCurrentFunctionInfo(in_data)
 								    ->popBackScope();
@@ -587,6 +623,10 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 		}
 	}
 	if (context.autoCloseBracketsOnEof && !context.hasError) {
+		if (block && !context.tokens.empty()) {
+			block->endLine = context.tokens.back().endLine ? context.tokens.back().endLine : context.tokens.back().line;
+			block->endCol = ExprNode::tokenLastCol(context.tokens.back());
+		}
 		if (createScope)
 			context.getCurrentFunctionInfo(in_data)->popBackScope();
 		return true;
@@ -633,9 +673,9 @@ void ensureEndline(in_func, size_t &i) {
 }
 
 template bool loadBody<false>(in_func, SmallVector<ExprNode *, 8> &nodes,
-                              size_t &i, bool createScope);
+                              size_t &i, bool createScope, BlockNode *block);
 template bool loadBody<true>(in_func, SmallVector<ExprNode *, 8> &nodes,
-                             size_t &i, bool createScope);
+                             size_t &i, bool createScope, BlockNode *block);
 
 bool hasArrowAtCurrentBraceLevel(const std::vector<Lexer::Token> &tokens,
                                  size_t start) {

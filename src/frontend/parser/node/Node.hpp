@@ -97,9 +97,35 @@ struct Scopes {
 struct ExprNode {
 	LibraryData *mode; // Library include path (can be std/http or D:\...)
 	uint32_t line;
+	uint32_t col = 1;
+	uint32_t endLine = 0;
+	uint32_t endCol = 1;
 	NodeType kind;
-	ExprNode(NodeType kind, uint32_t line = 0);
-	[[noreturn]] void throwError(std::string message, std::string hint = "");
+	ExprNode(NodeType kind, uint32_t line = 0, uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1);
+	static inline uint32_t tokenLastCol(const Lexer::Token &tok) {
+		return (tok.endCol > tok.col) ? (tok.endCol - 1) : (tok.col ? tok.col : 1);
+	}
+	inline void setSpan(const Lexer::Token &startTok, const Lexer::Token &endTok) {
+		line = startTok.line;
+		col = startTok.col;
+		endLine = endTok.endLine ? endTok.endLine : endTok.line;
+		endCol = tokenLastCol(endTok);
+	}
+	inline void setEndFromToken(const Lexer::Token &endTok) {
+		endLine = endTok.endLine ? endTok.endLine : endTok.line;
+		endCol = tokenLastCol(endTok);
+	}
+	inline void copySpanFrom(const ExprNode *other) {
+		if (!other) return;
+		line = other->line;
+		col = other->col;
+		endLine = other->endLine;
+		endCol = other->endCol;
+	}
+	inline bool isImplicitSyntaxCast() const {
+		return kind == NodeType::CAST && col == 0;
+	}
+	[[noreturn]] void throwError(std::string message, std::string hint = "", std::string code = "");
 	void warning(in_func, std::string message);
 	static inline void deleteNode(ExprNode *node) {};
 	void loadOpcodeLine(in_func, std::vector<uint8_t> &bytecodes);
@@ -150,8 +176,9 @@ struct HasClassIdNode : ExprNode {
 		       +(isNullable() ? "?" : "");
 	}
 	HasClassIdNode(NodeType kind, ClassId classId, uint32_t line,
-	               ClassDeclaration *classDeclaration = nullptr)
-	    : ExprNode(kind, line), classDeclaration(classDeclaration),
+	               ClassDeclaration *classDeclaration = nullptr,
+	               uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1)
+	    : ExprNode(kind, line, col, endLine, endCol), classDeclaration(classDeclaration),
 	      classId(classId) {}
 	virtual bool putBytecodesIfMustBeCalled(in_func,
 	                                        std::vector<uint8_t> &bytecodes) override {
@@ -518,7 +545,10 @@ struct CastNode : NullableNode { // #
 	CastNode(HasClassIdNode *value, ClassId classId)
 	    : NullableNode(NodeType::CAST, classId, value->isNullable(),
 	                   value->line),
-	      value(value) {}
+	      value(value) {
+		col = 0;
+		endCol = 0;
+	}
 	ExprNode *resolve(in_func) override;
 	ExprNode *optimize(in_func) override;
 	bool putBytecodesIfMustBeCalled(in_func,

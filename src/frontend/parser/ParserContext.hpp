@@ -8,6 +8,7 @@
 #include "frontend/parser/OperatorId.hpp"
 #include "frontend/parser/node/CreateFuncNode.hpp"
 #include "frontend/parser/node/CreateNode.hpp"
+#include "frontend/reflection/ReflectionMeta.hpp"
 #include "frontend/structure/NonReallocatePool.hpp"
 #include "shared/ChunkArena.hpp"
 #include "shared/StringArena.hpp"
@@ -15,6 +16,68 @@
 #include <vector>
 
 namespace Autolang {
+
+inline std::string classifyErrorCode(const std::string &message) {
+	if (message.find("val cannot be reassigned") != std::string::npos ||
+	    message.find("Cannot assign to val") != std::string::npos ||
+	    message.find("Reassignment to val") != std::string::npos ||
+	    message.find("val variable") != std::string::npos) {
+		return "VAL_REASSIGNMENT";
+	}
+	if (message.find("Cannot access private") != std::string::npos ||
+	    message.find("is private") != std::string::npos ||
+	    message.find("private member") != std::string::npos) {
+		return "VISIBILITY";
+	}
+	if (message.find("must implement abstract") != std::string::npos ||
+	    message.find("abstract member") != std::string::npos) {
+		return "ABSTRACT_MEMBER_NOT_IMPLEMENTED";
+	}
+	if (message.find("Type mismatch") != std::string::npos ||
+	    message.find("type mismatch") != std::string::npos ||
+	    message.find("does not match") != std::string::npos ||
+	    message.find("Function signature") != std::string::npos ||
+	    message.find("Closure expects") != std::string::npos ||
+	    message.find("were given") != std::string::npos) {
+		return "TYPE_MISMATCH";
+	}
+	if (message.find("Cannot find variable") != std::string::npos ||
+	    message.find("Cannot find symbol") != std::string::npos ||
+	    message.find("Cannot find global variable") != std::string::npos ||
+	    message.find("Unresolved") != std::string::npos ||
+	    message.find("unresolved") != std::string::npos ||
+	    message.find("is not defined") != std::string::npos ||
+	    message.find("Cannot find identifier") != std::string::npos) {
+		return "UNRESOLVED_NAME";
+	}
+	if (message.find("Ambiguous type inference") != std::string::npos ||
+	    message.find("Cannot infer") != std::string::npos ||
+	    message.find("cannot infer") != std::string::npos ||
+	    message.find("generic argument") != std::string::npos ||
+	    message.find("Generic bound violation") != std::string::npos ||
+	    message.find("type parameter") != std::string::npos) {
+		return "CANNOT_INFER_TYPE_PARAM";
+	}
+	if (message.find("nullable value") != std::string::npos ||
+	    message.find("Nullability mismatch") != std::string::npos ||
+	    message.find("Cannot pass null to non-null") != std::string::npos ||
+	    message.find("cannot be null") != std::string::npos ||
+	    message.find("Cannot call nullable") != std::string::npos ||
+	    message.find("Cannot assign nullable") != std::string::npos ||
+	    message.find("Cannot throw nullable") != std::string::npos) {
+		return "NULLABLE_NOT_CHECKED";
+	}
+	if (message.find("matching function overload") != std::string::npos ||
+	    message.find("overload") != std::string::npos ||
+	    message.find("Overload") != std::string::npos ||
+	    message.find("Invalid call") != std::string::npos ||
+	    message.find("were provided") != std::string::npos ||
+	    message.find("Cannot find function") != std::string::npos ||
+	    message.find("Cannot find member") != std::string::npos) {
+		return "OVERLOAD_NOT_FOUND";
+	}
+	return "SYNTAX";
+}
 
 enum ModifierFlags : uint32_t {
 	MF_PUBLIC = 1u << 0,
@@ -255,6 +318,7 @@ struct ParserContext {
 	bool autoCloseBracketsOnEof = true;
 	bool allowImplicitVarDeclaration = true;
 	bool outputJsonDiagnostics = false;
+	bool suppressErrorOutput = false;
 	// Be used when it is static keywords, example static val a = ...
 	bool justFindStatic = false;
 	bool justFindStaticMember = false;
@@ -267,6 +331,18 @@ struct ParserContext {
 	size_t currentOpcodeIndex = 0;
 	JumpIfNullNode *jumpIfNullNode = nullptr;
 	HasClassIdNode *mustReturnValueNode = nullptr;
+
+	struct SaveMustReturnValueNode {
+		ParserContext &context;
+		HasClassIdNode *saved;
+		SaveMustReturnValueNode(ParserContext &ctx, HasClassIdNode *newNode = nullptr)
+		    : context(ctx), saved(ctx.mustReturnValueNode) {
+			context.mustReturnValueNode = newNode;
+		}
+		~SaveMustReturnValueNode() {
+			context.mustReturnValueNode = saved;
+		}
+	};
 
 	std::vector<GenericCaller *> genericCallers;
 
@@ -337,8 +413,11 @@ struct ParserContext {
 
 	// Constant value, example "null", "true", "false"
 	HashMap<LexerStringId, ConstValueNode *> constValue;
+	std::vector<Diagnostic> diagnostics;
 	void init(CompiledProgram &compiler);
-	void logError(uint32_t line, const std::string &message, const std::string &hint = "");
+	void logError(uint32_t line, const std::string &message, const std::string &hint = "",
+	              uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1, const std::string &code = "");
+	void logError(const Lexer::LexerError &err);
 	void warning(uint32_t line, const std::string &message);
 	void refresh(CompiledProgram &compile);
 	inline static std::tuple<ClassId, ClassId, uint8_t>
@@ -426,7 +505,8 @@ struct ParserContext {
 	DeclarationNode *makeDeclarationNode(
 	    in_func, uint32_t line, LexerStringId baseName, std::string_view name,
 	    ClassDeclaration *classDeclaration, bool isVal, bool isGlobal,
-	    bool nullable, bool addToScope = true, bool loadId = true);
+	    bool nullable, bool addToScope = true, bool loadId = true,
+	    uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1);
 	inline size_t getBoolConstValuePosition(bool b) { return b ? 1 : 2; }
 	inline LexerStringId createLexerStringIfNotExists(std::string_view str) {
 		auto it = lexerStringMap.find(str);

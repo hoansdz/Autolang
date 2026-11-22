@@ -201,30 +201,16 @@ ExprNode *SetNode::optimize(in_func) {
 					    static_cast<CreateArrayNode *>(value);
 					if (!createArrayNode->classDeclaration) {
 						auto clazz = compile.classes[detach->classId];
-						if (clazz->genericBaseClassId !=
+						if (clazz->genericBaseClassId ==
 						    DefaultClass::arrayClassId) {
-							if (canImplicitConvert(in_data, detach->classId, value)) {
-								auto converted = tryImplicitConversion(in_data, detach->classId, value, line);
-								if (converted) {
-									value = converted;
-									break;
-								}
-							}
-							if (detach->classId == DefaultClass::nullClassId) {
-								// throwError("Cannot infer type for
-								// initializer. "
-								//            "Autolang requires explicit type "
-								//            "parameters for collection "
-								//            "sugar.", "Declare explicitly,
-								//            " "for example: `<Type>[]`.");
+							createArrayNode->classId = detach->classId;
+						} else if (canImplicitConvert(in_data, detach->classId, value)) {
+							auto converted = tryImplicitConversion(in_data, detach->classId, value, line);
+							if (converted) {
+								value = converted;
 								break;
 							}
-							throwError("Type mismatch: Expected Array<> but '" +
-							           detach->getClassName(in_data) +
-							           "' found", "Target assignment "
-							           "variable must be of type Array<T>.");
 						}
-						createArrayNode->classId = detach->classId;
 					}
 					break;
 				}
@@ -232,37 +218,24 @@ ExprNode *SetNode::optimize(in_func) {
 					auto createSetNode = static_cast<CreateSetNode *>(value);
 					if (!createSetNode->classDeclaration) {
 						auto clazz = compile.classes[detach->classId];
-						if (clazz->genericBaseClassId !=
+						if (clazz->genericBaseClassId ==
 						    DefaultClass::setClassId) {
-							if (clazz->genericBaseClassId ==
-							        DefaultClass::mapClassId &&
-							    createSetNode->values.empty()) {
-								auto newValue = context.createMapPool.push(
-								    value->line, nullptr,
-								    std::vector<std::pair<HasClassIdNode *,
-								                          HasClassIdNode *>>());
-								value = newValue;
-								newValue->classId = detach->classId;
-							} else {
-								if (canImplicitConvert(in_data, detach->classId, value)) {
-									auto converted = tryImplicitConversion(in_data, detach->classId, value, line);
-									if (converted) {
-										value = converted;
-										break;
-									}
-								}
-								if (detach->classId ==
-								    DefaultClass::nullClassId) {
-									break;
-								}
-								throwError(
-								    "Type mismatch: Expected " +
-								    detach->getClassName(in_data) +
-								    " but Set<> found", "Ensure assignment "
-								    "target matches Set<T> type.");
-							}
-						} else {
 							createSetNode->classId = detach->classId;
+						} else if (clazz->genericBaseClassId ==
+						        DefaultClass::mapClassId &&
+						    createSetNode->values.empty()) {
+							auto newValue = context.createMapPool.push(
+							    value->line, nullptr,
+							    std::vector<std::pair<HasClassIdNode *,
+							                          HasClassIdNode *>>());
+							value = newValue;
+							newValue->classId = detach->classId;
+						} else if (canImplicitConvert(in_data, detach->classId, value)) {
+							auto converted = tryImplicitConversion(in_data, detach->classId, value, line);
+							if (converted) {
+								value = converted;
+								break;
+							}
 						}
 					}
 					break;
@@ -271,30 +244,24 @@ ExprNode *SetNode::optimize(in_func) {
 					auto createMapNode = static_cast<CreateMapNode *>(value);
 					if (!createMapNode->classDeclaration) {
 						auto clazz = compile.classes[detach->classId];
-						if (clazz->genericBaseClassId !=
+						if (clazz->genericBaseClassId ==
 						    DefaultClass::mapClassId) {
-							if (canImplicitConvert(in_data, detach->classId, value)) {
-								auto converted = tryImplicitConversion(in_data, detach->classId, value, line);
-								if (converted) {
-									value = converted;
-									break;
-								}
-							}
-							if (detach->classId == DefaultClass::nullClassId) {
+							createMapNode->classId = detach->classId;
+						} else if (canImplicitConvert(in_data, detach->classId, value)) {
+							auto converted = tryImplicitConversion(in_data, detach->classId, value, line);
+							if (converted) {
+								value = converted;
 								break;
 							}
-							throwError("Type mismatch: Expected Map<> but '" +
-							           detach->getClassName(in_data) +
-							           "' found", "Target assignment "
-							           "variable must be of type Map<K, V>.");
 						}
-						createMapNode->classId = detach->classId;
 					}
 					break;
 				}
 				case NodeType::IF: {
 					auto ifNode = static_cast<IfNode *>(value);
-					ifNode->classId = detach->classId;
+					if (detach->classId != DefaultClass::anyClassId) {
+						ifNode->classId = detach->classId;
+					}
 					ifNode->nullable = detach->isNullable();
 					if (ifNode->classId == DefaultClass::functionClassId) {
 						ifNode->classDeclaration = detach->classDeclaration;
@@ -303,7 +270,9 @@ ExprNode *SetNode::optimize(in_func) {
 				}
 				case NodeType::WHEN: {
 					auto whenNode = static_cast<WhenNode *>(value);
-					whenNode->classId = detach->classId;
+					if (detach->classId != DefaultClass::anyClassId) {
+						whenNode->classId = detach->classId;
+					}
 					whenNode->nullable = detach->isNullable();
 					if (whenNode->classId == DefaultClass::functionClassId) {
 						whenNode->classDeclaration = detach->classDeclaration;
@@ -325,7 +294,9 @@ ExprNode *SetNode::optimize(in_func) {
 					}
 					case NodeType::CREATE_CLOSURE: {
 						auto n = static_cast<CreateClosureNode *>(value);
-						n->inferFrom(in_data, detach->classDeclaration);
+						if (detach->classDeclaration) {
+							n->inferFrom(in_data, detach->classDeclaration);
+						}
 						break;
 					}
 					default:
@@ -516,11 +487,11 @@ ExprNode *SetNode::optimize(in_func) {
 				    (!node->declaration->classDeclaration ||
 				     !node->declaration->classDeclaration->isGeneric)) {
 					if (value->classId == Autolang::DefaultClass::nullClassId) {
-						throwError(
+						node->throwError(
 						    std::string("Ambiguous type inference for variable '") +
 						    std::string(node->declaration->name) +
 						    "'", "Provide an explicit type annotation when "
-						    "declaring variable initialized with null.");
+						    "declaring variable initialized with null.", "CANNOT_INFER_TYPE_PARAM");
 					}
 					node->declaration->classId = value->classId;
 					if (value->classDeclaration) {
@@ -903,12 +874,18 @@ ExprNode *SetNode::optimize(in_func) {
 					return this;
 				}
 			}
-			throwError("Type mismatch: expected '" +
-			           detach->getClassName(in_data) + "' but found '" +
-			           value->getClassName(in_data) +
-			           (value->isNullable() ? "?" : "") +
-			           "'", "Assigned expression type does not match "
-			           "target variable/property type.");
+			if (value) {
+				value->throwError("Type mismatch: expected '" +
+				           detach->getClassName(in_data) + "' but found '" +
+				           value->getClassName(in_data) +
+				           (value->isNullable() ? "?" : "") +
+				           "'", "Assigned expression type does not match "
+				           "target variable/property type.", "TYPE_MISMATCH");
+			} else {
+				throwError("Type mismatch: expected '" +
+				           detach->getClassName(in_data) + "'",
+				           "Assigned expression type does not match target variable/property type.", "TYPE_MISMATCH");
+			}
 	}
 	return this;
 }
@@ -1086,8 +1063,10 @@ void SetNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 ExprNode *SetNode::copy(in_func) {
 	auto newDetachNode = static_cast<HasClassIdNode *>(detach->copy(in_data));
 	auto newValueNode = static_cast<HasClassIdNode *>(value->copy(in_data));
-	return context.setValuePool.push(line, newDetachNode, newValueNode,
-	                                 justDetachStatic, op);
+	auto newNode = context.setValuePool.push(line, newDetachNode, newValueNode,
+	                                         justDetachStatic, op);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 SetNode::~SetNode() {

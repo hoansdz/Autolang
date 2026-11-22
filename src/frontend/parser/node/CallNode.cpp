@@ -59,8 +59,26 @@ static bool matchAndBindType(in_func, ClassDeclaration *paramDecl, HasClassIdNod
 	if (isGenericParam) {
 		ClassDeclaration *concreteDecl = argDecl;
 		if (!concreteDecl && argNode) {
+			if (argNode->classId == DefaultClass::nullClassId && argNode->kind != NodeType::CREATE_CLOSURE) {
+				argNode = static_cast<HasClassIdNode *>(argNode->optimize(in_data));
+			}
 			if (argNode->classDeclaration) {
-				concreteDecl = argNode->classDeclaration;
+				if (argNode->kind == NodeType::CREATE_CLOSURE) {
+					if (!hasUnresolvedGenericDecl(argNode->classDeclaration)) {
+						bool allResolved = true;
+						for (auto *pDecl : argNode->classDeclaration->inputClassId) {
+							if (!pDecl || !pDecl->classId.has_value() || *pDecl->classId == DefaultClass::nullClassId) {
+								allResolved = false;
+								break;
+							}
+						}
+						if (allResolved) {
+							concreteDecl = argNode->classDeclaration;
+						}
+					}
+				} else {
+					concreteDecl = argNode->classDeclaration;
+				}
 			} else if (argNode->classId != DefaultClass::nullClassId) {
 				concreteDecl = buildClassDeclarationFromClassId(in_data, argNode->classId, argNode->line);
 			}
@@ -154,7 +172,7 @@ static bool matchAndBindType(in_func, ClassDeclaration *paramDecl, HasClassIdNod
 			return true;
 		} else if (argNode && argNode->kind == NodeType::CREATE_CLOSURE && effectiveParamDecl->inputClassId.size() == 2) {
 			auto closure = static_cast<CreateClosureNode *>(argNode);
-			if (closure->canImplicitIt && closure->parameter->parameters.empty() && argArgs && argArgs->size() == 1) {
+			if (closure->canImplicitIt && closure->parameter->parameters.size() == closure->objects.size() && argArgs && argArgs->size() == 1) {
 				if (matchAndBindType(in_data, effectiveParamDecl->inputClassId[0], nullptr, (*argArgs)[0], bindings, genericData)) {
 					return true;
 				}
@@ -190,7 +208,8 @@ static ClassDeclaration *tryInferGenericArguments(in_func, GenericData *genericD
                                                   const SmallVector<HasClassIdNode *, 4> &arguments,
                                                   size_t skip, LexerStringId baseNameId,
                                                   HasClassIdNode *caller = nullptr,
-                                                  ClassId callerClassId = DefaultClass::nullClassId) {
+                                                  ClassId callerClassId = DefaultClass::nullClassId,
+                                                  bool *hasUninferrableTypeParam = nullptr) {
 	if (!genericData || !parameter) return nullptr;
 	size_t numArgs = arguments.size();
 	size_t numParams = parameter->parameters.size();
@@ -198,6 +217,26 @@ static ClassDeclaration *tryInferGenericArguments(in_func, GenericData *genericD
 	if (numArgs + skip < parameter->defaultValuePos) return nullptr;
 
 	HashMap<LexerStringId, ClassDeclaration *> bindings;
+
+	ClassId resolvedCallerClassId = caller ? caller->classId : callerClassId;
+	if (resolvedCallerClassId != DefaultClass::nullClassId && resolvedCallerClassId < context.classInfo.size()) {
+		auto callerClassInfo = context.classInfo[resolvedCallerClassId];
+		auto callerClass = (resolvedCallerClassId < compile.classes.size()) ? compile.classes[resolvedCallerClassId] : nullptr;
+		if (callerClass && callerClass->genericBaseClassId != 0 && callerClass->genericBaseClassId < context.classInfo.size()) {
+			auto baseClassInfo = context.classInfo[callerClass->genericBaseClassId];
+			if (baseClassInfo && baseClassInfo->genericData && callerClassInfo) {
+				for (size_t ci = 0; ci < baseClassInfo->genericData->genericDeclarations.size() &&
+				                    ci < callerClassInfo->genericTypeId.size(); ++ci) {
+					auto *classGenDecl = baseClassInfo->genericData->genericDeclarations[ci];
+					auto *typeDecl = callerClassInfo->genericTypeId[ci];
+					if (classGenDecl && typeDecl) {
+						bindings[classGenDecl->nameId] = typeDecl;
+					}
+				}
+			}
+		}
+	}
+
 	for (size_t j = 0; j < numArgs; ++j) {
 		auto paramNode = parameter->parameters[j + skip];
 		auto argNode = arguments[j];
@@ -206,7 +245,6 @@ static ClassDeclaration *tryInferGenericArguments(in_func, GenericData *genericD
 		}
 	}
 
-	ClassId resolvedCallerClassId = caller ? caller->classId : callerClassId;
 	if (resolvedCallerClassId != DefaultClass::nullClassId && resolvedCallerClassId < compile.classes.size()) {
 		auto callerClass = compile.classes[resolvedCallerClassId];
 		if (callerClass && callerClass->genericType.size > 0) {
@@ -229,6 +267,9 @@ static ClassDeclaration *tryInferGenericArguments(in_func, GenericData *genericD
 
 	for (auto *genDecl : genericData->genericDeclarations) {
 		if (bindings.find(genDecl->nameId) == bindings.end()) {
+			if (hasUninferrableTypeParam) {
+				*hasUninferrableTypeParam = true;
+			}
 			return nullptr;
 		}
 	}
@@ -305,6 +346,7 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto result = context.castPool.push(arguments[0],
 				                                    DefaultClass::intClassId);
+				result->copySpanFrom(this);
 				arguments.clear();
 				return result;
 			}
@@ -319,6 +361,7 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto result = context.castPool.push(arguments[0],
 				                                    DefaultClass::charClassId);
+				result->copySpanFrom(this);
 				arguments.clear();
 				return result;
 			}
@@ -333,6 +376,7 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto result = context.castPool.push(arguments[0],
 				                                    DefaultClass::floatClassId);
+				result->copySpanFrom(this);
 				arguments.clear();
 				return result;
 			}
@@ -347,6 +391,7 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto result = context.castPool.push(arguments[0],
 				                                    DefaultClass::boolClassId);
+				result->copySpanFrom(this);
 				arguments.clear();
 				return result;
 			}
@@ -360,6 +405,7 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto result = context.constValuePool.push(
 				    line, static_cast<int64_t>(arguments[0]->classId));
+				result->copySpanFrom(this);
 				arguments.clear();
 				return result;
 			}
@@ -403,8 +449,10 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto arrayNode = context.createArrayPool.push(
 				    line, inputGenericArguments, std::move(vals));
+				arrayNode->copySpanFrom(this);
 				arguments.clear();
 				auto resolvedArray = arrayNode->resolve(in_data);
+				if (resolvedArray) resolvedArray->copySpanFrom(this);
 				switch (nameId) {
 					case lexerIdlistOfNotNull:
 					case lexerIdarrayOfNotNull:
@@ -414,7 +462,10 @@ ExprNode *CallNode::resolve(in_func) {
 						    static_cast<HasClassIdNode *>(resolvedArray),
 						    context.createLexerStringIfNotExists("filterNotNull"),
 						    std::vector<HasClassIdNode *>{}, false, false, false);
-						return filterCall->resolve(in_data);
+						filterCall->copySpanFrom(this);
+						auto res = filterCall->resolve(in_data);
+						if (res) res->copySpanFrom(this);
+						return res;
 					}
 					case lexerIdsetOfNotNull:
 					case lexerIdmutableSetOfNotNull: {
@@ -423,13 +474,17 @@ ExprNode *CallNode::resolve(in_func) {
 						    static_cast<HasClassIdNode *>(resolvedArray),
 						    context.createLexerStringIfNotExists("filterNotNull"),
 						    std::vector<HasClassIdNode *>{}, false, false, false);
+						filterCall->copySpanFrom(this);
 						auto resolvedFilter = filterCall->resolve(in_data);
 						auto toSetCall = context.callNodePool.push(
 						    line, tokenIndex, context.currentClassId,
 						    static_cast<HasClassIdNode *>(resolvedFilter),
 						    context.createLexerStringIfNotExists("toSet"),
 						    std::vector<HasClassIdNode *>{}, false, false, false);
-						return toSetCall->resolve(in_data);
+						toSetCall->copySpanFrom(this);
+						auto res = toSetCall->resolve(in_data);
+						if (res) res->copySpanFrom(this);
+						return res;
 					}
 					default:
 						break;
@@ -449,7 +504,10 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto arrayNode = context.createArrayPool.push(
 				    line, inputGenericArguments, std::vector<HasClassIdNode *>());
-				return arrayNode->resolve(in_data);
+				arrayNode->copySpanFrom(this);
+				auto res = arrayNode->resolve(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdSet:
 			case lexerIdsetOf:
@@ -471,8 +529,11 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto setNode =
 				    context.createSetPool.push(line, inputGenericArguments, std::move(vals));
+				setNode->copySpanFrom(this);
 				arguments.clear();
-				return setNode->resolve(in_data);
+				auto res = setNode->resolve(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdemptySet: {
 				if (funcObject)
@@ -485,7 +546,10 @@ ExprNode *CallNode::resolve(in_func) {
 				}
 				auto setNode = context.createSetPool.push(
 				    line, inputGenericArguments, std::vector<HasClassIdNode *>());
-				return setNode->resolve(in_data);
+				setNode->copySpanFrom(this);
+				auto res = setNode->resolve(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdemptyMap: {
 				if (funcObject)
@@ -500,7 +564,10 @@ ExprNode *CallNode::resolve(in_func) {
 				    line, inputGenericArguments,
 				    std::vector<
 				        std::pair<HasClassIdNode *, HasClassIdNode *>>());
-				return mapNode->resolve(in_data);
+				mapNode->copySpanFrom(this);
+				auto res = mapNode->resolve(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdpairOf: {
 				if (funcObject)
@@ -512,8 +579,11 @@ ExprNode *CallNode::resolve(in_func) {
 					    " were provided", "Use pairOf(first, second) or 'first to second'.");
 				}
 				auto pairNode = context.pairPool.push(line, arguments[0], arguments[1]);
+				pairNode->copySpanFrom(this);
 				arguments.clear();
-				return pairNode->resolve(in_data);
+				auto res = pairNode->resolve(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdMap:
 			case lexerIdmapOf:
@@ -533,11 +603,15 @@ ExprNode *CallNode::resolve(in_func) {
 					    line, inputGenericArguments,
 					    std::vector<
 					        std::pair<HasClassIdNode *, HasClassIdNode *>>());
-					return mapNode->resolve(in_data);
+					mapNode->copySpanFrom(this);
+					auto res = mapNode->resolve(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 				if (arguments.size() == 1 &&
 				    arguments[0]->kind == NodeType::CREATE_MAP) {
 					auto res = arguments[0];
+					res->copySpanFrom(this);
 					arguments.clear();
 					return res;
 				}
@@ -557,8 +631,11 @@ ExprNode *CallNode::resolve(in_func) {
 					}
 					auto mapNode = context.createMapPool.push(
 					    line, inputGenericArguments, std::move(entries));
+					mapNode->copySpanFrom(this);
 					arguments.clear();
-					return mapNode->resolve(in_data);
+					auto res = mapNode->resolve(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 				if (arguments.size() % 2 == 0) {
 					std::vector<std::pair<HasClassIdNode *, HasClassIdNode *>> entries;
@@ -568,8 +645,11 @@ ExprNode *CallNode::resolve(in_func) {
 					}
 					auto mapNode = context.createMapPool.push(
 					    line, inputGenericArguments, std::move(entries));
+					mapNode->copySpanFrom(this);
 					arguments.clear();
-					return mapNode->resolve(in_data);
+					auto res = mapNode->resolve(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 				throwError(
 				    "Invalid call: mapOf expects key-value pairs (using 'to' or pairOf), or an even number of arguments (key, value, ...), but " +
@@ -581,6 +661,8 @@ ExprNode *CallNode::resolve(in_func) {
 }
 
 ExprNode *CallNode::optimize(in_func) {
+	bool cannotInferFunc = false;
+	bool cannotInferMemberFunc = false;
 	if (optimized) {
 		return this;
 	}
@@ -632,8 +714,10 @@ ExprNode *CallNode::optimize(in_func) {
 				}
 				auto arrayNode = context.createArrayPool.push(
 				    line, inputGenericArguments, std::move(vals));
+				arrayNode->copySpanFrom(this);
 				arguments.clear();
 				auto resolvedArray = arrayNode->resolve(in_data);
+				if (resolvedArray) resolvedArray->copySpanFrom(this);
 				switch (checkNameId) {
 					case lexerIdlistOfNotNull:
 					case lexerIdarrayOfNotNull:
@@ -643,7 +727,10 @@ ExprNode *CallNode::optimize(in_func) {
 						    static_cast<HasClassIdNode *>(resolvedArray),
 						    context.createLexerStringIfNotExists("filterNotNull"),
 						    std::vector<HasClassIdNode *>{}, false, false, false);
-						return filterCall->optimize(in_data);
+						filterCall->copySpanFrom(this);
+						auto res = filterCall->optimize(in_data);
+						if (res) res->copySpanFrom(this);
+						return res;
 					}
 					case lexerIdsetOfNotNull:
 					case lexerIdmutableSetOfNotNull: {
@@ -652,17 +739,23 @@ ExprNode *CallNode::optimize(in_func) {
 						    static_cast<HasClassIdNode *>(resolvedArray),
 						    context.createLexerStringIfNotExists("filterNotNull"),
 						    std::vector<HasClassIdNode *>{}, false, false, false);
+						filterCall->copySpanFrom(this);
 						auto toSetCall = context.callNodePool.push(
 						    line, tokenIndex, context.currentClassId,
 						    static_cast<HasClassIdNode *>(filterCall),
 						    context.createLexerStringIfNotExists("toSet"),
 						    std::vector<HasClassIdNode *>{}, false, false, false);
-						return toSetCall->optimize(in_data);
+						toSetCall->copySpanFrom(this);
+						auto res = toSetCall->optimize(in_data);
+						if (res) res->copySpanFrom(this);
+						return res;
 					}
 					default:
 						break;
 				}
-				return resolvedArray->optimize(in_data);
+				auto res = resolvedArray->optimize(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdemptyArray:
 			case lexerIdemptyList: {
@@ -675,7 +768,10 @@ ExprNode *CallNode::optimize(in_func) {
 				}
 				auto arrayNode = context.createArrayPool.push(
 				    line, inputGenericArguments, std::vector<HasClassIdNode *>());
-				return arrayNode->optimize(in_data);
+				arrayNode->copySpanFrom(this);
+				auto res = arrayNode->optimize(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdSet:
 			case lexerIdsetOf:
@@ -695,8 +791,11 @@ ExprNode *CallNode::optimize(in_func) {
 				}
 				auto setNode =
 				    context.createSetPool.push(line, inputGenericArguments, std::move(vals));
+				setNode->copySpanFrom(this);
 				arguments.clear();
-				return setNode->optimize(in_data);
+				auto res = setNode->optimize(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdemptySet: {
 				if (!arguments.empty()) {
@@ -707,7 +806,10 @@ ExprNode *CallNode::optimize(in_func) {
 				}
 				auto setNode = context.createSetPool.push(
 				    line, inputGenericArguments, std::vector<HasClassIdNode *>());
-				return setNode->optimize(in_data);
+				setNode->copySpanFrom(this);
+				auto res = setNode->optimize(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdemptyMap: {
 				if (!arguments.empty()) {
@@ -720,7 +822,10 @@ ExprNode *CallNode::optimize(in_func) {
 				    line, inputGenericArguments,
 				    std::vector<
 				        std::pair<HasClassIdNode *, HasClassIdNode *>>());
-				return mapNode->optimize(in_data);
+				mapNode->copySpanFrom(this);
+				auto res = mapNode->optimize(in_data);
+				if (res) res->copySpanFrom(this);
+				return res;
 			}
 			case lexerIdMap:
 			case lexerIdmapOf:
@@ -738,13 +843,18 @@ ExprNode *CallNode::optimize(in_func) {
 					    line, inputGenericArguments,
 					    std::vector<
 					        std::pair<HasClassIdNode *, HasClassIdNode *>>());
-					return mapNode->optimize(in_data);
+					mapNode->copySpanFrom(this);
+					auto res = mapNode->optimize(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 				if (arguments.size() == 1 &&
 				    arguments[0]->kind == NodeType::CREATE_MAP) {
 					auto res = arguments[0];
 					arguments.clear();
-					return res->optimize(in_data);
+					auto optRes = res->optimize(in_data);
+					if (optRes) optRes->copySpanFrom(this);
+					return optRes;
 				}
 				bool allPairs = true;
 				for (auto *arg : arguments) {
@@ -762,8 +872,11 @@ ExprNode *CallNode::optimize(in_func) {
 					}
 					auto mapNode = context.createMapPool.push(
 					    line, inputGenericArguments, std::move(entries));
+					mapNode->copySpanFrom(this);
 					arguments.clear();
-					return mapNode->optimize(in_data);
+					auto res = mapNode->optimize(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 				if (arguments.size() % 2 == 0) {
 					std::vector<std::pair<HasClassIdNode *, HasClassIdNode *>>
@@ -774,8 +887,11 @@ ExprNode *CallNode::optimize(in_func) {
 					}
 					auto mapNode = context.createMapPool.push(
 					    line, inputGenericArguments, std::move(entries));
+					mapNode->copySpanFrom(this);
 					arguments.clear();
-					return mapNode->optimize(in_data);
+					auto res = mapNode->optimize(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 				throwError(
 				    "Invalid call: " + std::string(context.lexerString[nameId]) +
@@ -1067,9 +1183,13 @@ ExprNode *CallNode::optimize(in_func) {
 					}
 					if (shouldInfer) {
 						for (auto &arg : arguments) {
-							if (arg && arg->kind != NodeType::CREATE_CLOSURE &&
-							    arg->classId == DefaultClass::nullClassId) {
-								arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+							if (arg && arg->kind != NodeType::CREATE_CLOSURE) {
+								if (arg->classId == DefaultClass::nullClassId || !arg->classDeclaration) {
+									arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+								}
+								if (arg && !arg->classDeclaration && arg->kind == NodeType::FUNCTION_ACCESS) {
+									arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+								}
 							}
 						}
 						for (auto *candidateNode : *candidates) {
@@ -1078,7 +1198,7 @@ ExprNode *CallNode::optimize(in_func) {
 								size_t skip = (candidateNode->functionFlags & FunctionFlags::FUNC_IS_STATIC) ? 0 : 1;
 								auto inferredDecl = tryInferGenericArguments(
 								    in_data, candidateInfo->genericData,
-								    candidateNode->parameter, arguments, skip, nameId, caller, caller->classId);
+								    candidateNode->parameter, arguments, skip, nameId, caller, caller->classId, &cannotInferMemberFunc);
 								if (inferredDecl) {
 									std::string specializedName = inferredDecl->getName(in_data);
 									LexerStringId specializedNameId = context.createLexerStringIfNotExists(specializedName);
@@ -1198,6 +1318,16 @@ ExprNode *CallNode::optimize(in_func) {
 								}
 							}
 							if (shouldInfer) {
+								for (auto &arg : arguments) {
+									if (arg && arg->kind != NodeType::CREATE_CLOSURE) {
+										if (arg->classId == DefaultClass::nullClassId || !arg->classDeclaration) {
+											arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+										}
+										if (arg && !arg->classDeclaration && arg->kind == NodeType::FUNCTION_ACCESS) {
+											arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+										}
+									}
+								}
 								for (auto *candidateNode : git->second) {
 									auto candidateInfo = context.functionInfo[candidateNode->id];
 									if (candidateInfo->genericData) {
@@ -1237,17 +1367,28 @@ ExprNode *CallNode::optimize(in_func) {
 				} else {
 					if (!inputGenericArguments) {
 						ClassDeclaration *inferredDecl = nullptr;
+						bool cannotInferClass = false;
+						for (auto &arg : arguments) {
+							if (arg && arg->kind != NodeType::CREATE_CLOSURE) {
+								if (arg->classId == DefaultClass::nullClassId || !arg->classDeclaration) {
+									arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+								}
+								if (arg && !arg->classDeclaration && arg->kind == NodeType::FUNCTION_ACCESS) {
+									arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+								}
+							}
+						}
 						if (classInfo->primaryConstructor) {
 							inferredDecl = tryInferGenericArguments(
 							    in_data, classInfo->genericData,
 							    classInfo->primaryConstructor->parameter,
-							    arguments, 1, nameId);
+							    arguments, 1, nameId, nullptr, DefaultClass::nullClassId, &cannotInferClass);
 						}
 						if (!inferredDecl) {
 							for (auto *ctor : classInfo->secondaryConstructor) {
 								inferredDecl = tryInferGenericArguments(
 								    in_data, classInfo->genericData,
-								    ctor->parameter, arguments, 1, nameId);
+								    ctor->parameter, arguments, 1, nameId, nullptr, DefaultClass::nullClassId, &cannotInferClass);
 								if (inferredDecl) break;
 							}
 						}
@@ -1260,6 +1401,11 @@ ExprNode *CallNode::optimize(in_func) {
 							funcName = compile.classes[specializedClassId]->getName(compile) +
 							           '.' + compile.classes[specializedClassId]->getName(compile);
 						} else {
+							if (cannotInferClass) {
+								throwError("Cannot infer type argument for generic class '" + std::string(name) + "'",
+								           "Specify type arguments explicitly, e.g. " + std::string(name) + "<Type>(...)",
+								           "CANNOT_INFER_TYPE_PARAM");
+							}
 							funcName = name;
 						}
 					} else {
@@ -1311,9 +1457,13 @@ ExprNode *CallNode::optimize(in_func) {
 				}
 				if (shouldInfer) {
 					for (auto &arg : arguments) {
-						if (arg && arg->kind != NodeType::CREATE_CLOSURE &&
-						    arg->classId == DefaultClass::nullClassId) {
-							arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+						if (arg && arg->kind != NodeType::CREATE_CLOSURE) {
+							if (arg->classId == DefaultClass::nullClassId || !arg->classDeclaration) {
+								arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+							}
+							if (arg && !arg->classDeclaration && arg->kind == NodeType::FUNCTION_ACCESS) {
+								arg = static_cast<HasClassIdNode *>(arg->optimize(in_data));
+							}
 						}
 					}
 					for (auto *candidateNode : git->second) {
@@ -1323,7 +1473,7 @@ ExprNode *CallNode::optimize(in_func) {
 							              (candidateNode->contextCallClassId.has_value() ? 1 : 0);
 							auto inferredDecl = tryInferGenericArguments(
 							    in_data, candidateInfo->genericData,
-							    candidateNode->parameter, arguments, skip, nameId);
+							    candidateNode->parameter, arguments, skip, nameId, nullptr, DefaultClass::nullClassId, &cannotInferFunc);
 							if (inferredDecl) {
 								std::string specializedName = inferredDecl->getName(in_data);
 								LexerStringId specializedNameId = context.createLexerStringIfNotExists(specializedName);
@@ -1411,7 +1561,16 @@ ExprNode *CallNode::optimize(in_func) {
 				if (second.score < first.score)
 					continue;
 				if (second.score == first.score) {
-					ambitiousCall = true;
+					bool isFirstBuiltin = first.func && (first.func->functionFlags & FunctionFlags::FUNC_IS_BUILTIN) != 0;
+					bool isSecondBuiltin = second.func && (second.func->functionFlags & FunctionFlags::FUNC_IS_BUILTIN) != 0;
+					if (isFirstBuiltin && !isSecondBuiltin) {
+						first = second;
+						ambitiousCall = false;
+					} else if (!isFirstBuiltin && isSecondBuiltin) {
+						// Keep first (script/user candidate preferred over built-in)
+					} else {
+						ambitiousCall = true;
+					}
 					continue;
 				}
 				// foundIndex = j;
@@ -1570,11 +1729,22 @@ ExprNode *CallNode::optimize(in_func) {
 		}
 
 		if (mustCheckNullableDot) {
-			throwError("You can't use '.' with nullable value, you must "
-			           "use '?.'", "Use safe navigation operator '?.' "
-			           "when accessing members of a nullable object.");
+			if (caller) {
+				caller->throwError("You can't use '.' with nullable value, you must "
+				           "use '?.'", "Use safe navigation operator '?.' "
+				           "when accessing members of a nullable object.", "NULLABLE_NOT_CHECKED");
+			} else {
+				throwError("You can't use '.' with nullable value, you must "
+				           "use '?.'", "Use safe navigation operator '?.' "
+				           "when accessing members of a nullable object.", "NULLABLE_NOT_CHECKED");
+			}
 		}
-		throwError(errorMsg);
+		if (cannotInferFunc || cannotInferMemberFunc) {
+			throwError("Cannot infer type argument for generic function '" + targetName + "'",
+			           "Specify type arguments explicitly, e.g. " + targetName + "<Type>(...)",
+			           "CANNOT_INFER_TYPE_PARAM");
+		}
+		throwError(errorMsg, "", "OVERLOAD_NOT_FOUND");
 	}
 	if (ambitiousCall) {
 		std::string message = "Ambiguous Call : " + funcName;
@@ -1599,9 +1769,15 @@ ExprNode *CallNode::optimize(in_func) {
 	auto funcInfo = context.functionInfo[funcId];
 	if (mustCheckNullableDot) {
 		if (!(func->functionFlags & FunctionFlags::FUNC_NULLABLE_RECEIVER)) {
-			throwError("You can't use '.' with nullable value, you must "
-			           "use '?.'", "Use safe navigation operator '?.' "
-			           "when accessing members of a nullable object.");
+			if (caller) {
+				caller->throwError("You can't use '.' with nullable value, you must "
+				           "use '?.'", "Use safe navigation operator '?.' "
+				           "when accessing members of a nullable object.", "NULLABLE_NOT_CHECKED");
+			} else {
+				throwError("You can't use '.' with nullable value, you must "
+				           "use '?.'", "Use safe navigation operator '?.' "
+				           "when accessing members of a nullable object.", "NULLABLE_NOT_CHECKED");
+			}
 		}
 	}
 	if (funcInfo->returnClass && !funcInfo->returnClass->classId) {
@@ -1751,61 +1927,81 @@ ExprNode *CallNode::optimize(in_func) {
 				case DefaultClass::nullClassId: {
 					switch (argument->kind) {
 						case NodeType::CREATE_ARRAY: {
-							if (genericBaseClassId !=
-							    DefaultClass::arrayClassId) {
-								auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
-								if (converted) {
-									argument = converted;
-									first.errorNonNullIfMatchCount--;
-									break;
-								}
-								goto notFound;
+							if (genericBaseClassId == DefaultClass::arrayClassId) {
+								argument->classId = funcExpectClassId;
+								argument->optimize(in_data);
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
 							}
-							argument->classId = funcExpectClassId;
-							argument->optimize(in_data);
-							first.errorNonNullIfMatchCount--;
-							break;
+							auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
+							if (converted) {
+								argument = converted;
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							argument = static_cast<HasClassIdNode *>(argument->optimize(in_data));
+							if (funcExpectClassId == DefaultClass::anyClassId ||
+							    (argument->classId != DefaultClass::nullClassId &&
+							     compile.classes[argument->classId]->inheritance.get(funcExpectClassId))) {
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							goto notFound;
 						}
 						case NodeType::CREATE_MAP: {
-							if (genericBaseClassId !=
-							    DefaultClass::mapClassId) {
-								auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
-								if (converted) {
-									argument = converted;
-									first.errorNonNullIfMatchCount--;
-									break;
-								}
-								goto notFound;
+							if (genericBaseClassId == DefaultClass::mapClassId) {
+								argument->classId = funcExpectClassId;
+								argument->optimize(in_data);
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
 							}
-							argument->classId = funcExpectClassId;
-							argument->optimize(in_data);
-							first.errorNonNullIfMatchCount--;
-							break;
+							auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
+							if (converted) {
+								argument = converted;
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							argument = static_cast<HasClassIdNode *>(argument->optimize(in_data));
+							if (funcExpectClassId == DefaultClass::anyClassId ||
+							    (argument->classId != DefaultClass::nullClassId &&
+							     compile.classes[argument->classId]->inheritance.get(funcExpectClassId))) {
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							goto notFound;
 						}
 						case NodeType::CREATE_SET: {
-							if (genericBaseClassId !=
-							    DefaultClass::setClassId) {
-								if (genericBaseClassId ==
-								    DefaultClass::mapClassId) {
-									argument = context.createMapPool.push(
-									    argument->line, nullptr,
-									    std::vector<
-									        std::pair<HasClassIdNode *,
-									                  HasClassIdNode *>>{});
-								} else {
-									auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
-									if (converted) {
-										argument = converted;
-										first.errorNonNullIfMatchCount--;
-										break;
-									}
-									goto notFound;
-								}
+							if (genericBaseClassId == DefaultClass::setClassId) {
+								argument->classId = funcExpectClassId;
+								argument->optimize(in_data);
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
 							}
-							argument->classId = funcExpectClassId;
-							argument->optimize(in_data);
-							first.errorNonNullIfMatchCount--;
-							break;
+							if (genericBaseClassId == DefaultClass::mapClassId) {
+								argument = context.createMapPool.push(
+								    argument->line, nullptr,
+								    std::vector<
+								        std::pair<HasClassIdNode *,
+								                  HasClassIdNode *>>{});
+								argument->classId = funcExpectClassId;
+								argument->optimize(in_data);
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
+							if (converted) {
+								argument = converted;
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							argument = static_cast<HasClassIdNode *>(argument->optimize(in_data));
+							if (funcExpectClassId == DefaultClass::anyClassId ||
+							    (argument->classId != DefaultClass::nullClassId &&
+							     compile.classes[argument->classId]->inheritance.get(funcExpectClassId))) {
+								if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
+								break;
+							}
+							goto notFound;
 						}
 						case NodeType::WHEN:
 						case NodeType::IF: {
@@ -1813,7 +2009,7 @@ ExprNode *CallNode::optimize(in_func) {
 							argument->classId = funcExpectClassId;
 							n->nullable = funcExpectClass->nullable;
 							argument->optimize(in_data);
-							first.errorNonNullIfMatchCount--;
+							if (first.errorNonNullIfMatchCount > 0) first.errorNonNullIfMatchCount--;
 							break;
 						}
 						default:
@@ -1960,16 +2156,22 @@ void CallNode::matchFunction(in_func, bool mustInferenceGenericType) {
 
 	auto &inputClass = funcObject->classDeclaration->inputClassId;
 
-	classId = *inputClass[0]->classId;
-	if (classId == DefaultClass::functionClassId) {
-		classDeclaration = inputClass[0];
+	if (!inputClass.empty() && inputClass[0] && inputClass[0]->classId.has_value()) {
+		classId = *inputClass[0]->classId;
+		if (classId == DefaultClass::functionClassId) {
+			classDeclaration = inputClass[0];
+		}
+	} else {
+		classId = DefaultClass::voidClassId;
+		classDeclaration = nullptr;
 	}
 	nullable = funcObject->classDeclaration->nullable;
 
-	if (inputClass.size() - 1 != arguments.size()) {
+	size_t expectedArgs = inputClass.empty() ? 0 : inputClass.size() - 1;
+	if (expectedArgs != arguments.size()) {
 		throwError("Object " + std::string(context.lexerString[nameId]) + ": " +
 		           funcObject->classDeclaration->getName(in_data) +
-		           " expects " + std::to_string(inputClass.size() - 1) +
+		           " expects " + std::to_string(expectedArgs) +
 		           " argument but " + std::to_string(arguments.size()) +
 		           " were given", "Check the number of arguments passed to "
 		           "the function object.");
@@ -2218,7 +2420,7 @@ bool CallNode::match(in_func, MatchOverload &match,
 							    arguments[j]->classDeclaration);
 							if (!matched && arguments[j]->kind == NodeType::CREATE_CLOSURE) {
 								auto closure = static_cast<CreateClosureNode *>(arguments[j]);
-								if (closure->canImplicitIt && closure->parameter->parameters.empty() &&
+								if (closure->canImplicitIt && closure->parameter->parameters.size() == closure->objects.size() &&
 								    expectedDecl->inputClassId.size() == 2) {
 									matched = true;
 								}
@@ -2393,7 +2595,7 @@ bool CallNode::match(in_func, MatchOverload &match,
 							    argNode->classDeclaration);
 							if (!matched && argNode->kind == NodeType::CREATE_CLOSURE) {
 								auto closure = static_cast<CreateClosureNode *>(argNode);
-								if (closure->canImplicitIt && closure->parameter->parameters.empty() &&
+								if (closure->canImplicitIt && closure->parameter->parameters.size() == closure->objects.size() &&
 								    expectedDecl->inputClassId.size() == 2) {
 									matched = true;
 								}
@@ -2645,10 +2847,12 @@ ExprNode *CallNode::copy(in_func) {
 	auto newNode = context.callNodePool.push(
 	    line, tokenIndex, context.currentClassId, newCaller, nameId,
 	    std::move(newArguments), justFindStatic, nullable, accessNullable);
+	newNode->copySpanFrom(this);
 	newNode->argumentNames = argumentNames;
 	newNode->classId = classId;
 	newNode->classDeclaration = classDeclaration;
-	newNode->inputGenericArguments = inputGenericArguments;
+	newNode->inputGenericArguments =
+	    inputGenericArguments ? inputGenericArguments->copy(in_data) : nullptr;
 	newNode->isForceNonNull = isForceNonNull;
 	if (funcObject) {
 		newNode->funcObject =

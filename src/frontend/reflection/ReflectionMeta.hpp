@@ -10,6 +10,17 @@
 
 namespace Autolang {
 
+struct Diagnostic {
+	std::string file;
+	uint32_t line = 0;
+	uint32_t col = 0;
+	uint32_t endLine = 0;
+	uint32_t endCol = 0;
+	std::string code;
+	std::string message;
+	std::string severity = "error";
+};
+
 struct TypeMeta {
 	std::optional<uint32_t> classId;
 	std::string name;
@@ -27,6 +38,12 @@ struct VarMeta {
 	bool hasDefault = false;
 };
 
+struct GenericMeta {
+	std::string name;
+	bool mustBeExtends = false;
+	std::optional<uint32_t> extendClassId;
+};
+
 struct FunctionMeta {
 	uint32_t id = 0;
 	std::string name;
@@ -40,12 +57,7 @@ struct FunctionMeta {
 	TypeMeta returnType;
 	// Text of @description("...") on the function (empty if absent)
 	std::string description;
-};
-
-struct GenericMeta {
-	std::string name;
-	bool mustBeExtends = false;
-	std::optional<uint32_t> extendClassId;
+	std::vector<GenericMeta> generics;
 };
 
 struct ClassMeta {
@@ -58,6 +70,17 @@ struct ClassMeta {
 	std::vector<std::string> enumEntries;
 	// Text of @description("...") on the class (empty if absent)
 	std::string description;
+};
+
+struct CheckResult {
+	bool ok = true;
+	std::vector<Diagnostic> diagnostics;
+};
+
+struct ScriptSymbols {
+	std::vector<ClassMeta> classes;
+	std::vector<FunctionMeta> functions;
+	std::vector<VarMeta> globals;
 };
 
 struct LibraryMeta {

@@ -265,7 +265,7 @@ ExprNode *IfNode::resolve(in_func) {
 	for (auto &cast : trueCasts) cast.apply();
 	ifTrue.resolve(in_data);
 	for (auto &cast : trueCasts) cast.restore();
-	if (!ifTrue.nodes.empty()) {
+	if (!ifTrue.nodes.empty() && ifTrue.nodes.back()) {
 		auto lastKind = ifTrue.nodes.back()->kind;
 		if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
 			trueBranchReturns = true;
@@ -275,7 +275,7 @@ ExprNode *IfNode::resolve(in_func) {
 		for (auto &cast : falseCasts) cast.apply();
 		ifFalse->resolve(in_data);
 		for (auto &cast : falseCasts) cast.restore();
-		if (!ifFalse->nodes.empty()) {
+		if (!ifFalse->nodes.empty() && ifFalse->nodes.back()) {
 			auto falseLastKind = ifFalse->nodes.back()->kind;
 			if (falseLastKind == NodeType::RET || falseLastKind == NodeType::THROW || falseLastKind == NodeType::SKIP) {
 				falseBranchReturns = true;
@@ -356,8 +356,8 @@ ExprNode *IfNode::optimize(in_func) {
 		    trueClassId == DefaultClass::intClassId) {
 			ifTrue.autoCastToFloat = true;
 		}
-		bool trueEndsEarly = !ifTrue.nodes.empty() && (ifTrue.nodes.back()->kind == NodeType::THROW || ifTrue.nodes.back()->kind == NodeType::RET || ifTrue.nodes.back()->kind == NodeType::SKIP);
-		bool falseEndsEarly = ifFalse && !ifFalse->nodes.empty() && (ifFalse->nodes.back()->kind == NodeType::THROW || ifFalse->nodes.back()->kind == NodeType::RET || ifFalse->nodes.back()->kind == NodeType::SKIP);
+		bool trueEndsEarly = !ifTrue.nodes.empty() && ifTrue.nodes.back() && (ifTrue.nodes.back()->kind == NodeType::THROW || ifTrue.nodes.back()->kind == NodeType::RET || ifTrue.nodes.back()->kind == NodeType::SKIP);
+		bool falseEndsEarly = ifFalse && !ifFalse->nodes.empty() && ifFalse->nodes.back() && (ifFalse->nodes.back()->kind == NodeType::THROW || ifFalse->nodes.back()->kind == NodeType::RET || ifFalse->nodes.back()->kind == NodeType::SKIP);
 		if (loadReturnBlock && (ifTrue.hasValue() || trueEndsEarly) && (ifFalse && (ifFalse->hasValue() || falseEndsEarly)) && (ifTrue.hasValue() || (ifFalse && ifFalse->hasValue()))) {
 			mustReturnValue = true;
 			if (trueEndsEarly && ifFalse && ifFalse->hasValue()) {
@@ -387,6 +387,7 @@ ExprNode *IfNode::optimize(in_func) {
 
 ExprNode *IfNode::copy(in_func) {
 	auto newNode = context.ifPool.push(line, mustReturnValue);
+	newNode->copySpanFrom(this);
 	newNode->condition =
 	    static_cast<HasClassIdNode *>(condition->copy(in_data));
 	newNode->trueCasts = trueCasts;

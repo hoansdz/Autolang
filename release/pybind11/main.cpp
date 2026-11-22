@@ -542,6 +542,7 @@ class CompilerWrapper {
 	}
 
 	bool hasCompilerError() { return compiler.hasError(); }
+	bool hasError() { return compiler.hasError(); }
 
 	bool hasException() {
 		if (compiler.hasException()) {
@@ -707,6 +708,20 @@ class CompilerWrapper {
 	py::object getScopeFunctions() const {
 		return compiler.getScopeFunctionsPy();
 	}
+
+	// P13. API hỏi ngữ nghĩa cho mã người dùng
+	py::dict checkScript(const std::string &code) {
+		return compiler.checkScriptPy(code);
+	}
+	py::object getScriptSymbols(const std::string &code) {
+		return compiler.getScriptSymbolsPy(code);
+	}
+	py::object typeOf(const std::string &code, uint32_t line, uint32_t col) {
+		return compiler.typeOfPy(code, line, col);
+	}
+	py::list scopeAt(const std::string &code, uint32_t line, uint32_t col) {
+		return compiler.scopeAtPy(code, line, col);
+	}
 };
 
 PYBIND11_MODULE(autolang, m) {
@@ -857,6 +872,7 @@ PYBIND11_MODULE(autolang, m) {
 	    .def("isFunctionTrailingClosure", &CompilerWrapper::isFunctionTrailingClosure,
 	         py::arg("func_id"))
 	    .def("hasCompilerError", &CompilerWrapper::hasCompilerError)
+	    .def("hasError", &CompilerWrapper::hasError)
 	    .def("throwException", &CompilerWrapper::throwException,
 	         py::arg("message"))
 	    .def("getException", &CompilerWrapper::getException)
@@ -869,5 +885,31 @@ PYBIND11_MODULE(autolang, m) {
 	    .def("getFunction", &CompilerWrapper::getFunction, py::arg("func_id"))
 	    .def("getAliases", &CompilerWrapper::getAliases)
 	    .def("getIntrinsicFunctions", &CompilerWrapper::getIntrinsicFunctions)
-	    .def("getScopeFunctions", &CompilerWrapper::getScopeFunctions);
+	    .def("getScopeFunctions", &CompilerWrapper::getScopeFunctions)
+	    // P13. API hỏi ngữ nghĩa cho mã người dùng
+	    .def("checkScript", &CompilerWrapper::checkScript, py::arg("code"))
+	    .def("getScriptSymbols", &CompilerWrapper::getScriptSymbols, py::arg("code"))
+	    .def("typeOf", &CompilerWrapper::typeOf, py::arg("code"), py::arg("line"), py::arg("col"))
+	    .def("scopeAt", &CompilerWrapper::scopeAt, py::arg("code"), py::arg("line"), py::arg("col"));
+
+	// Cấp module
+	m.def("checkScript", [](const std::string &code) {
+		CompilerWrapper w;
+		return w.checkScript(code);
+	}, py::arg("code"));
+
+	m.def("getScriptSymbols", [](const std::string &code) {
+		CompilerWrapper w;
+		return w.getScriptSymbols(code);
+	}, py::arg("code"));
+
+	m.def("typeOf", [](const std::string &code, uint32_t line, uint32_t col) {
+		CompilerWrapper w;
+		return w.typeOf(code, line, col);
+	}, py::arg("code"), py::arg("line"), py::arg("col"));
+
+	m.def("scopeAt", [](const std::string &code, uint32_t line, uint32_t col) {
+		CompilerWrapper w;
+		return w.scopeAt(code, line, col);
+	}, py::arg("code"), py::arg("line"), py::arg("col"));
 }

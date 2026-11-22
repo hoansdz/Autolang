@@ -275,6 +275,13 @@ HasClassIdNode *loadSet(in_func, size_t &i, HasClassIdNode *firstExpression) {
 
 HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
                                        NodeType canBeNodeType) {
+	Lexer::Token openBrace = context.tokens[i];
+	auto finishLBrace = [&](HasClassIdNode *node) -> HasClassIdNode * {
+		if (node && node->kind != NodeType::CREATE_CLOSURE && i < context.tokens.size()) {
+			node->setSpan(openBrace, context.tokens[i]);
+		}
+		return node;
+	};
 	Lexer::Token *token;
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
@@ -289,18 +296,18 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 		case Lexer::TokenType::RBRACE: {
 			switch (canBeNodeType) {
 				case NodeType::CREATE_SET: {
-					return context.createSetPool.push(
-					    token->line, nullptr, std::vector<HasClassIdNode *>());
+					return finishLBrace(context.createSetPool.push(
+					    token->line, nullptr, std::vector<HasClassIdNode *>()));
 				}
 				case NodeType::CREATE_MAP: {
-					return context.createMapPool.push(
+					return finishLBrace(context.createMapPool.push(
 					    token->line, nullptr,
 					    std::vector<
-					        std::pair<HasClassIdNode *, HasClassIdNode *>>());
+					        std::pair<HasClassIdNode *, HasClassIdNode *>>()));
 				}
 				default: {
-					return context.createSetPool.push(
-					    token->line, nullptr, std::vector<HasClassIdNode *>());
+					return finishLBrace(context.createSetPool.push(
+					    token->line, nullptr, std::vector<HasClassIdNode *>()));
 				}
 			}
 			break;
@@ -402,12 +409,12 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 				std::vector<std::pair<HasClassIdNode *, HasClassIdNode *>> values;
 				values.emplace_back(pair->first, pair->second);
 				if (token->type == Lexer::TokenType::RBRACE) {
-					return context.createMapPool.push(token->line, nullptr,
-					                                  std::move(values));
+					return finishLBrace(context.createMapPool.push(token->line, nullptr,
+					                                               std::move(values)));
 				}
 				if (token->type == Lexer::TokenType::COMMA) {
 					--i;
-					return loadMapEntries(in_data, i, std::move(values));
+					return finishLBrace(loadMapEntries(in_data, i, std::move(values)));
 				}
 			}
 			switch (token->type) {
@@ -418,7 +425,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 						    "Expected Map<> but Set<> found", "Map "
 						    "elements must use 'key: value' pairs");
 					}
-					return loadSet(in_data, i, firstExpression);
+					return finishLBrace(loadSet(in_data, i, firstExpression));
 				}
 				case Lexer::TokenType::COLON: {
 					if (canBeNodeType == NodeType::CREATE_SET) {
@@ -427,7 +434,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 						    "Expected Set<> but Map<> found", "Set "
 						    "elements must be single values without ':'");
 					}
-					return loadMap(in_data, i, firstExpression);
+					return finishLBrace(loadMap(in_data, i, firstExpression));
 				}
 				case Lexer::TokenType::RPAREN:
 				case Lexer::TokenType::RBRACKET: {
@@ -436,9 +443,9 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 					    "Bug: Lexer did not ensure a closing bracket");
 				}
 				case Lexer::TokenType::RBRACE: {
-					return context.createSetPool.push(
+					return finishLBrace(context.createSetPool.push(
 					    token->line, nullptr,
-					    std::vector<HasClassIdNode *>{firstExpression});
+					    std::vector<HasClassIdNode *>{firstExpression}));
 				}
 			}
 			throw ParserError(

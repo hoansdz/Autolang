@@ -9,7 +9,8 @@
 
 namespace Autolang {
 
-ExprNode::ExprNode(NodeType kind, uint32_t line) : line(line), kind(kind) {
+ExprNode::ExprNode(NodeType kind, uint32_t line, uint32_t col, uint32_t endLine, uint32_t endCol)
+    : line(line), col(col), endLine(endLine ? endLine : line), endCol(endCol ? endCol : (col ? col : 1)), kind(kind) {
 	mode = ParserContext::mode;
 }
 
@@ -30,9 +31,14 @@ void ExprNode::loadOpcodeLine(in_func, std::vector<uint8_t> &bytecodes) {
 	    line, bytecodes.size() - context.currentBytecodePos);
 }
 
-void ExprNode::throwError(std::string message, std::string hint) {
+void ExprNode::throwError(std::string message, std::string hint, std::string code) {
 	ParserContext::mode = mode;
-	throw ParserError(line, std::move(message), std::move(hint));
+	if (code.empty()) {
+		code = classifyErrorCode(message);
+	}
+	throw ParserError(line, col ? col : 1, endLine ? endLine : line,
+	                  (col > 0 && endCol >= col) ? (endCol + 1) : (col ? col + 1 : 2),
+	                  std::move(message), std::move(hint), std::move(code));
 }
 
 void ExprNode::warning(in_func, std::string message) {

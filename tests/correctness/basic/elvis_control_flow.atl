@@ -113,11 +113,43 @@ fun testNestedElvisInClosure() {
     assert(backupStatus == "BACKUP_FULL")
 }
 
+// Bien lap nullable (phan tu Int?): elvis voi continue/break phai nhay, khong chay tiep voi null
+fun testElvisNullableLoopVariable() {
+    val xs = listOf<Int?>(1, null, 3)
+    var sumContinue = 0
+    for (x in xs) {
+        val v = x ?: continue
+        sumContinue += v + 1
+    }
+    assert(sumContinue == 6)
+
+    var sumBreak = 0
+    for (x in xs) {
+        val v = x ?: break
+        sumBreak += v
+    }
+    assert(sumBreak == 1)
+
+    var countDefault = 0
+    for (x in arrayOf<Int?>(null, 2)) {
+        countDefault += x ?: 10
+    }
+    assert(countDefault == 12)
+
+    var nonNull = 0
+    for (x in xs) {
+        if (x == null) continue
+        nonNull += x
+    }
+    assert(nonNull == 4)
+}
+
 testElvisBreak()
 testElvisReturn()
 testElvisThrow()
 testElvisContinue()
 testElvisComplexExpressions()
 testNestedElvisInClosure()
+testElvisNullableLoopVariable()
 println("Passed testElvisControlFlow")
 

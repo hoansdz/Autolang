@@ -1595,6 +1595,1353 @@ assert(res == 3, "1 + 2 == 3")
 		}
 	}
 
+	// ==================== P10. Lambda Return and If/When Branch Expressions ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		// 1. Untyped/typed lambda return in void/untyped function must fail compilation without crash
+		const char *p10ErrCodes[] = {
+			"fun f(x: Int) {\n    return {| y | x + y }\n}\n",
+			"fun f(x: Int) {\n    return { y: Int -> x + y }\n}\n",
+			"fun f() {\n    return { 42 }\n}\n",
+			"class C {\n    fun f(x: Int) {\n        return {| y | x + y }\n    }\n}\n"
+		};
+		for (size_t i = 0; i < sizeof(p10ErrCodes) / sizeof(p10ErrCodes[0]); ++i) {
+			comp.refresh();
+			bool res = comp.compile("test_p10_bug1.al", p10ErrCodes[i]);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P10: Expected compile error on lambda return in void function index " << i << "\n";
+			}
+		}
+
+		// Valid closure call
+		{
+			comp.refresh();
+			const char *codeValid = R"###(
+fun f(x: Int): (Int) -> Int {
+    return {| y | x + y }
+}
+val g = f(10)
+assert(g(20) == 30, "P10 top-level closure call")
+
+class Cls {
+    fun f(x: Int): (Int) -> Int {
+        return {| y | x + y }
+    }
+}
+val obj = Cls()
+val h = obj.f(100)
+assert(h(50) == 150, "P10 class method closure call")
+)###";
+			bool res = comp.compileAndRun("test_p10_bug1_call.al", codeValid);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P10: Failed valid closure call\n";
+			}
+		}
+
+		// 2. If/when branch expressions with map
+		{
+			comp.refresh();
+			const char *codeIf = R"###(
+val y = if (true) {
+    listOf(1).map { a -> a }
+} else {
+    listOf(2)
+}
+assert(y.size == 1 && y[0] == 1, "P10 if branch map lambda")
+)###";
+			bool res = comp.compileAndRun("test_p10_bug2_if.al", codeIf);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P10: Failed if expression ending with map\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *codeWhen = R"###(
+val x = 1
+val y = when (x) {
+    1 -> { listOf(1).map { a -> a } }
+    else -> listOf(2)
+}
+assert(y.size == 1 && y[0] == 1, "P10 when branch map lambda")
+)###";
+			bool res = comp.compileAndRun("test_p10_bug2_when.al", codeWhen);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P10: Failed when expression ending with map\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *codeVar = R"###(
+val z = listOf(1)
+val y = if (true) {
+    z.map { a -> a }
+} else {
+    listOf(2)
+}
+assert(y.size == 1 && y[0] == 1, "P10 var z map in if")
+)###";
+			bool res = comp.compileAndRun("test_p10_bug2_var.al", codeVar);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P10: Failed var z map in if\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *codeBefore = R"###(
+val y = if (true) {
+    val q = listOf(1).map { a -> a }
+    q
+} else {
+    listOf(2)
+}
+assert(y.size == 1 && y[0] == 1, "P10 statement before last expression")
+)###";
+			bool res = comp.compileAndRun("test_p10_bug2_before.al", codeBefore);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P10: Failed statement before last expression\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *codeNoVal = R"###(
+val y = if (true) {
+    println(1)
+} else {
+    2
+}
+)###";
+			bool res = comp.compile("test_p10_bug2_noval.al", codeNoVal);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P10: Expected rejection on if-branch truly without return value\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP10LambdaReturnAndIfBranchExpressions\n";
+		} else {
+			std::cerr << "Failed testP10LambdaReturnAndIfBranchExpressions\n";
+		}
+	}
+
+	// ==================== P11. Function as Value and Generic Inference ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		{
+			comp.refresh();
+			const char *code1 = "fun g(): Int {\n    return 1\n}\nfun <T> k(x: T) {\n    println(1)\n}\nk(g)\n";
+			bool res = comp.compile("test_p11_bug1.al", code1);
+			if (!res || comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected success on generic k(g)\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *codeColon = "fun g(): Int {\n    return 1\n}\nfun <T> k(x: T) {\n    println(1)\n}\nk(::g)\n";
+			bool res = comp.compile("test_p11_colon.al", codeColon);
+			if (!res || comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected success on generic k(::g)\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *code2 = "fun g(): Int {\n    return 1\n}\nval n = g + 1\n";
+			bool res = comp.compile("test_p11_bug2.al", code2);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected compile error on g + 1\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *code3 = "fun g(x: Int): Int {\n    return x\n}\nval b = [1, 2].contains(g)\n";
+			bool res = comp.compile("test_p11_bug3.al", code3);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected compile error on [1, 2].contains(g)\n";
+			}
+		}
+
+		// Neighbor errors
+		const char *neighborErrCodes[] = {
+			"fun g(): Int { return 1 }; val b = (g == g)",
+			"fun g(): Int { return 1 }; val b = g - 1",
+			"fun g(): Int { return 1 }; val b = -g",
+			"fun g(): Int { return 1 }; val b = !g",
+			"fun g(x: Int): Int { return x }; val idx = [1, 2].indexOf(g)",
+			"val m = mutableListOf(1); fun g(): Int { return 1 }; val r = m.remove(g)"
+		};
+		for (const auto &code : neighborErrCodes) {
+			comp.refresh();
+			bool res = comp.compile("test_p11_neighbor_err.al", code);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected compile error on: " << code << "\n";
+			}
+		}
+
+		// Neighbor valid
+		{
+			comp.refresh();
+			const char *codeNeighborValid = "fun g(): Int { return 1 }\nval s = \"a\" + g\nfun <T> k(x: List<T>) { println(1) }\nk(listOf(g))\nval c = listOf(g).contains(g)\n";
+			bool res = comp.compile("test_p11_neighbor_valid.al", codeNeighborValid);
+			if (!res || comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected success on \"a\" + g, k(listOf(g)) and listOf(g).contains(g)\n";
+			}
+		}
+
+		// Existing valid
+		{
+			comp.refresh();
+			const char *codeExistingValid = R"###(
+fun g(): Int { return 1 }
+val h = g
+val arr = [g]
+val lst = listOf(g)
+println("${g}")
+val x: () -> Int = g
+fun k(f: () -> Int) { assert(f() == 1, "f() == 1") }
+k(g)
+fun gFilter(x: Int): Boolean { return x > 1 }
+val resFilter = [1, 2].filter(gFilter)
+assert(resFilter.size == 1 && resFilter[0] == 2, "filter(g)")
+fun gFold(a: Int, b: Int): Int { return a + b }
+val resFold = [1, 2].fold(0, gFold)
+assert(resFold == 3, "fold(0, g)")
+)###";
+			bool res = comp.compileAndRun("test_p11_existing_valid.al", codeExistingValid);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P11: Existing valid cases must succeed\n";
+			}
+		}
+
+		// Existing invalid
+		const char *existingErrCodes[] = {
+			"fun g(): Int { return 1 }; fun k(x: Int) {}; k(g)",
+			"fun g(): Int { return 1 }; println(::g)",
+			"fun g(): Int { return 1 }; val n: Int = g",
+			"fun g(): Int { return 1 }; fun f(): Int { return g }",
+			"fun g(x: Int): Int { return x }; val res = [1, 2].filter(g)"
+		};
+		for (const auto &code : existingErrCodes) {
+			comp.refresh();
+			bool res = comp.compile("test_p11_existing_err.al", code);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P11: Expected rejection on existing invalid: " << code << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP11FunctionAsValueNoCrashAndGenericInference\n";
+		} else {
+			std::cerr << "Failed testP11FunctionAsValueNoCrashAndGenericInference\n";
+		}
+	}
+
+	// ==================== P12. Implicit It with Outer Capture ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		const char *mandatoryCodes[] = {
+			"fun f(xs: List<Int>) { xs.forEach { val y = xs } }",
+			"fun f(xs: List<Int>) { xs.forEach { println(\"a$xs\") } }",
+			"fun f(xs: List<Int>) { xs.forEach { val y = xs.toString() } }",
+			"fun f(xs: List<Int>) { xs.forEach { val y = \"a\"\nprintln(xs) } }",
+			"fun f(xs: List<Int>) { val n = 1\nxs.forEach { val y = \"a$n\" } }",
+			"fun f(xs: List<Int>) { xs.map { val y = \"a$xs\" } }"
+		};
+		for (const auto &code : mandatoryCodes) {
+			comp.refresh();
+			bool res = comp.compile("test_p12_mandatory.al", code);
+			if (!res || comp.hasError()) {
+				ok = false;
+				std::cerr << "P12: Expected compilation success on mandatory case: " << code << "\n";
+			}
+		}
+
+		const char *existingCodes[] = {
+			"fun f(xs: List<Int>) { xs.forEach { val y = \"a$it\" } }",
+			"fun f(xs: List<Int>) { xs.forEach { x -> val y = \"a$xs\" } }",
+			"fun f(xs: List<Int>) { xs.forEach { val y = \"a\" } }",
+			"fun f(xs: List<Int>) { val y = \"a$xs\" }"
+		};
+		for (const auto &code : existingCodes) {
+			comp.refresh();
+			bool res = comp.compile("test_p12_existing.al", code);
+			if (!res || comp.hasError()) {
+				ok = false;
+				std::cerr << "P12: Expected compilation success on existing case: " << code << "\n";
+			}
+		}
+
+		const char *additionalCodes[] = {
+			"fun f(xs: List<Int>) { val g: (Int) -> Unit = { println(xs) } }",
+			"fun h(f: (Int) -> Int) {}; fun f() { val n = 1; h { n } }",
+			"fun f(xs: List<Int>) { run { xs.size } }",
+			"fun f(xs: List<Int>) { xs.filter { xs.size > 1 } }",
+			"fun f(xs: List<Int>, ys: List<Int>) { xs.forEach { ys.forEach { println(xs) } } }"
+		};
+		for (const auto &code : additionalCodes) {
+			comp.refresh();
+			bool res = comp.compile("test_p12_additional.al", code);
+			if (!res || comp.hasError()) {
+				ok = false;
+				std::cerr << "P12: Expected compilation success on additional case: " << code << "\n";
+			}
+		}
+
+		const char *invalidCodes[] = {
+			"fun f() { val g: () -> Unit = { println(it) } }",
+			"fun f(xs: List<Int>) { xs.forEach { a, b, c -> println(xs) } }",
+			"fun f(xs: List<Int>) { xs.map { a, b -> println(xs) } }"
+		};
+		for (const auto &code : invalidCodes) {
+			comp.refresh();
+			bool res = comp.compile("test_p12_invalid.al", code);
+			if (res && !comp.hasError()) {
+				ok = false;
+				std::cerr << "P12: Expected compilation error on invalid case: " << code << "\n";
+			}
+		}
+
+		{
+			comp.refresh();
+			const char *runtimeCode = R"###(
+val xs = [1, 2]
+var sum = 0
+xs.forEach { val y = xs; sum += y.size }
+assert(sum == 4, "p12 runtime forEach capture xs")
+
+val ys = [10, 20]
+var nestedCount = 0
+xs.forEach { ys.forEach { nestedCount += xs.size } }
+assert(nestedCount == 8, "p12 runtime nested forEach")
+
+val mapped = xs.map { xs.size }
+assert(mapped.size == 2 && mapped[0] == 2 && mapped[1] == 2, "p12 runtime map capture xs")
+
+fun h(f: (Int) -> Int): Int {
+    return f(5)
+}
+val n = 100
+val hRes = h { n }
+assert(hRes == 100, "p12 runtime h { n }")
+
+val filtered = xs.filter { xs.size > 1 }
+assert(filtered.size == 2, "p12 runtime filter")
+
+val rVal = run { xs.size }
+assert(rVal == 2, "p12 runtime run")
+
+var gFlag = 0
+val g: (Int) -> Unit = { gFlag += xs.size }
+g(42)
+assert(gFlag == 2, "p12 runtime g closure call")
+)###";
+			bool res = comp.compileAndRun("test_p12_runtime.al", runtimeCode);
+			if (!res || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "P12: Failed runtime execution test\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP12ImplicitItWithOuterCapture\n";
+		} else {
+			std::cerr << "Failed testP12ImplicitItWithOuterCapture\n";
+		}
+	}
+
+	// ==================== P13. Semantic API ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		// 1. checkScript
+		{
+			auto res = comp.checkScript("val a: Int = 1\nval b: String = a\n");
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P13: checkScript expected ok=false\n";
+			}
+			if (res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "P13: checkScript expected at least 1 diagnostic\n";
+			} else {
+				const auto &d = res.diagnostics[0];
+				if (d.line != 2 || d.col != 17 || d.code != "TYPE_MISMATCH") {
+					ok = false;
+					std::cerr << "P13: Expected line=2, col=17, code=TYPE_MISMATCH, got line="
+					          << d.line << ", col=" << d.col << ", code=" << d.code << "\n";
+				}
+			}
+		}
+
+		// 2. getScriptSymbols
+		{
+			auto syms = comp.getScriptSymbols("class A { fun <T> m(x: T): T = x }\nfun g(): Int = 1\nfun h() = \"a\"\n");
+			if (!syms) {
+				ok = false;
+				std::cerr << "P13: getScriptSymbols returned null\n";
+			} else {
+				bool foundA = false, foundG = false, foundH = false;
+				for (const auto &c : syms->classes) {
+					if (c.name == "A") {
+						foundA = true;
+						auto itM = c.functions.find("m");
+						if (itM == c.functions.end() || itM->second.empty()) {
+							ok = false;
+							std::cerr << "P13: class A missing method m\n";
+						} else {
+							if (itM->second[0].generics.empty()) {
+								ok = false;
+								std::cerr << "P13: method m missing generic T\n";
+							}
+						}
+					}
+				}
+				if (!foundA) {
+					ok = false;
+					std::cerr << "P13: class A not found in script symbols\n";
+				}
+				for (const auto &f : syms->functions) {
+					if (f.name == "g") {
+						foundG = true;
+						if (f.returnType.name != "Int") {
+							ok = false;
+							std::cerr << "P13: function g returnType not Int, got: " << f.returnType.name << "\n";
+						}
+					}
+					if (f.name == "h") {
+						foundH = true;
+						if (f.returnType.name != "String") {
+							ok = false;
+							std::cerr << "P13: function h returnType not String, got: " << f.returnType.name << "\n";
+						}
+					}
+				}
+				if (!foundG || !foundH) {
+					ok = false;
+					std::cerr << "P13: function g or h not found in script symbols\n";
+				}
+			}
+		}
+
+		// 3. typeOf & diagnostics checks
+		{
+			auto t1 = comp.typeOf("listOf(1).map { it }", 1, 10);
+			if (!t1.has_value()) {
+				ok = false;
+				std::cerr << "P13: typeOf listOf(1).map { it } returned null\n";
+			} else if (t1->name != "List" && t1->name != "Array") {
+				ok = false;
+				std::cerr << "P13: typeOf listOf(1).map { it } expected List<Int>, got " << t1->name << "\n";
+			}
+
+			auto t2 = comp.typeOf("val n = 1 as Int?\nn\n", 2, 2);
+			if (!t2.has_value()) {
+				ok = false;
+				std::cerr << "P13: typeOf n returned null\n";
+			} else if (t2->name != "Int" || !t2->nullable) {
+				ok = false;
+				std::cerr << "P13: typeOf n expected Int?, got " << t2->name << ", nullable=" << t2->nullable << "\n";
+			}
+
+			// Diagnostic error codes
+			auto rUnres = comp.checkScript("val x = undefinedVar\n");
+			if (rUnres.diagnostics.empty() || rUnres.diagnostics[0].code != "UNRESOLVED_NAME") {
+				ok = false;
+				std::cerr << "P13: checkScript expected UNRESOLVED_NAME error\n";
+			} else if (rUnres.diagnostics[0].col != 9) {
+				ok = false;
+				std::cerr << "P13: UNRESOLVED_NAME expected col=9, got " << rUnres.diagnostics[0].col << "\n";
+			}
+
+			auto rNull = comp.checkScript("var s: String? = null\nval l = s.length\n");
+			if (rNull.diagnostics.empty() || rNull.diagnostics[0].code != "NULLABLE_NOT_CHECKED") {
+				ok = false;
+				std::cerr << "P13: checkScript expected NULLABLE_NOT_CHECKED error\n";
+			} else if (rNull.diagnostics[0].col != 9) {
+				ok = false;
+				std::cerr << "P13: NULLABLE_NOT_CHECKED expected col=9, got " << rNull.diagnostics[0].col << "\n";
+			}
+
+			auto rInfer = comp.checkScript("val f = { x -> x }\n");
+			if (rInfer.diagnostics.empty() || rInfer.diagnostics[0].code != "CANNOT_INFER_TYPE_PARAM") {
+				ok = false;
+				std::cerr << "P13: checkScript expected CANNOT_INFER_TYPE_PARAM error\n";
+			} else if (rInfer.diagnostics[0].col != 11) {
+				ok = false;
+				std::cerr << "P13: CANNOT_INFER_TYPE_PARAM expected col=11, got " << rInfer.diagnostics[0].col << "\n";
+			}
+
+			auto rMismatch = comp.checkScript("val f: (Int) -> Int = { a, b -> a + b }\n");
+			if (rMismatch.diagnostics.empty() || rMismatch.diagnostics[0].code != "TYPE_MISMATCH") {
+				ok = false;
+				std::cerr << "P13: checkScript expected lambda param count error\n";
+			}
+
+			// Position queries
+			auto tMap21 = comp.typeOf("listOf(1).map { it }", 1, 21);
+			if (!tMap21.has_value()) {
+				ok = false;
+				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 21) failed\n";
+			}
+			auto tMap20 = comp.typeOf("listOf(1).map { it }", 1, 20);
+			if (!tMap20.has_value()) {
+				ok = false;
+				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 20) failed\n";
+			}
+			auto tMap19 = comp.typeOf("listOf(1).map { it }", 1, 19);
+			if (!tMap19.has_value() || tMap19->name != "Int") {
+				ok = false;
+				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 19) expected Int, got "
+				          << (tMap19.has_value() ? tMap19->name : "null") << "\n";
+			}
+
+			const char *codeA = "val a = 1\nprintln(a)\n";
+			auto tA1 = comp.typeOf(codeA, 1, 5);
+			if (!tA1.has_value() || tA1->name != "Int") {
+				ok = false;
+				std::cerr << "P13 typeOf: val a at (1, 5) expected Int\n";
+			}
+			auto tA2 = comp.typeOf(codeA, 1, 10);
+			if (!tA2.has_value() || tA2->name != "Int") {
+				ok = false;
+				std::cerr << "P13 typeOf: 1 at (1, 10) expected Int\n";
+			}
+			auto tA3 = comp.typeOf(codeA, 2, 10);
+			if (!tA3.has_value() || tA3->name != "Int") {
+				ok = false;
+				std::cerr << "P13 typeOf: a at (2, 10) expected Int\n";
+			}
+
+			const char *codeS = "val s = \"ab\"\ns.length\n";
+			auto tSlen = comp.typeOf(codeS, 2, 9);
+			if (!tSlen.has_value() || tSlen->name != "Int") {
+				ok = false;
+				std::cerr << "P13 typeOf: s.length at (2, 9) expected Int\n";
+			}
+			auto tS = comp.typeOf(codeS, 2, 2);
+			if (!tS.has_value() || tS->name != "String") {
+				ok = false;
+				std::cerr << "P13 typeOf: s at (2, 2) expected String\n";
+			}
+
+			auto tGenericId = comp.typeOf("fun <T> id(x: T): T = x\nid(\"q\")\n", 2, 8);
+			if (!tGenericId.has_value() || tGenericId->name != "String") {
+				ok = false;
+				std::cerr << "P13 typeOf: id(\"q\") at (2, 8) expected String, got "
+				          << (tGenericId.has_value() ? tGenericId->name : "null") << "\n";
+			}
+
+			auto tWhitespace = comp.typeOf("val a = 1\n", 1, 8);
+			if (tWhitespace.has_value()) {
+				ok = false;
+				std::cerr << "P13 typeOf: whitespace (1, 8) expected null, got " << tWhitespace->name << "\n";
+			}
+
+			const char *codeOtherErr = "val a = 1\nval bad: Int = \"str\"\nprintln(a)\n";
+			auto tOther = comp.typeOf(codeOtherErr, 3, 10);
+			if (!tOther.has_value() || tOther->name != "Int") {
+				ok = false;
+				std::cerr << "P13 typeOf: error on other line returned wrong type\n";
+			}
+
+			// P13b ca nghiem thu:
+			const char *codeForG = "fun g(): List<Int?> = listOf(1, null)\nfor (x in g()) { val y = x }\n";
+			auto tForX = comp.typeOf(codeForG, 2, 32);
+			if (!tForX.has_value() || tForX->name != "Int" || !tForX->nullable) {
+				ok = false;
+				std::cerr << "P13b: typeOf for (x in g()) at (2, 32) expected Int?, got "
+				          << (tForX.has_value() ? tForX->name : "null") << "\n";
+			}
+
+			const char *codeSmartInside = "fun f(n: Int?) {\n if (n != null) { val y = n }\n}\n";
+			auto tSmartIn = comp.typeOf(codeSmartInside, 2, 30);
+			if (!tSmartIn.has_value() || tSmartIn->name != "Int" || tSmartIn->nullable) {
+				ok = false;
+				std::cerr << "P13b: smart cast in if expected Int (nullable=false), got nullable="
+				          << (tSmartIn.has_value() ? (tSmartIn->nullable ? "true" : "false") : "null") << "\n";
+			}
+
+			const char *codeSmartOutside = "fun f(n: Int?) {\n if (n != null) {\n  val y = n\n }\n val z = n\n}\n";
+			auto tSmartOut = comp.typeOf(codeSmartOutside, 5, 11);
+			if (!tSmartOut.has_value() || tSmartOut->name != "Int" || !tSmartOut->nullable) {
+				ok = false;
+				std::cerr << "P13b: outside if expected Int? (nullable=true)\n";
+			}
+
+			const char *codeUnclosed = "fun f() {\n  val a = 1\n";
+			auto tUnclosed = comp.typeOf(codeUnclosed, 2, 8);
+			if (!tUnclosed.has_value() || tUnclosed->name != "Int") {
+				ok = false;
+				std::cerr << "P13b: unclosed code expected Int\n";
+			}
+
+			// ScopeAt co ban
+			const char *codeScFe = "fun f(p: Int) { val a = \"s\"\n  listOf(1).forEach { \n";
+			auto scFe = comp.scopeAt(codeScFe, 2, 23);
+			bool hasP = false, hasA = false, hasIt = false;
+			for (const auto &v : scFe) {
+				if (v.name == "p" && v.type.name == "Int") hasP = true;
+				if (v.name == "a" && v.type.name == "String") hasA = true;
+				if (v.name == "it" && v.type.name == "Int") hasIt = true;
+			}
+			if (!hasP || !hasA || !hasIt) {
+				ok = false;
+				std::cerr << "P13c: scopeAt forEach expected p: Int, a: String, it: Int; got hasP="
+				          << hasP << ", hasA=" << hasA << ", hasIt=" << hasIt << "\n";
+			}
+
+			const char *codeScMap = "val mp: Map<String, Int?> = mapOf(\"k\" to 1)\nfor ((k, v) in mp) { \n";
+			auto scMap = comp.scopeAt(codeScMap, 2, 22);
+			bool hasK = false, hasV = false;
+			for (const auto &v : scMap) {
+				if (v.name == "k" && v.type.name == "String" && !v.type.nullable) hasK = true;
+				if (v.name == "v" && v.type.name == "Int" && v.type.nullable) hasV = true;
+			}
+			if (!hasK || !hasV) {
+				ok = false;
+				std::cerr << "P13c: scopeAt Map destructure expected k: String, v: Int?; got hasK="
+				          << hasK << ", hasV=" << hasV << "; varsMap.size=" << scMap.size() << "\n";
+				for (const auto &v : scMap) {
+					std::cerr << "  var: " << v.name << ", type: " << v.type.name << "\n";
+				}
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP13SemanticAPI\n";
+		} else {
+			std::cerr << "Failed testP13SemanticAPI\n";
+		}
+	}
+
+	// ==================== P13c. ScopeAt Semantic Tests ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		// Ca 1: fun f(p: Int) { val a = "s"\n  
+		{
+			const char *code1 = "fun f(p: Int) { val a = \"s\"\n  ";
+			auto vars1 = comp.scopeAt(code1, 2, 3);
+			bool c1P = false, c1A = false;
+			for (const auto &v : vars1) {
+				if (v.name == "p" && v.type.name == "Int") c1P = true;
+				if (v.name == "a" && v.type.name == "String") c1A = true;
+			}
+			if (!c1P || !c1A) {
+				ok = false;
+				std::cerr << "P13c: scopeAt Ca 1 expected p: Int, a: String; got c1P=" << c1P << ", c1A=" << c1A << "\n";
+			}
+		}
+
+		// Ca 2: fun f(x: String) {\n  val q = 1\n  \n}\n
+		{
+			const char *code2 = "fun f(x: String) {\n  val q = 1\n  \n}\n";
+			auto vars2 = comp.scopeAt(code2, 3, 3);
+			bool c2X = false, c2Q = false;
+			for (const auto &v : vars2) {
+				if (v.name == "x" && v.type.name == "String") c2X = true;
+				if (v.name == "q" && v.type.name == "Int") c2Q = true;
+			}
+			if (!c2X || !c2Q) {
+				ok = false;
+				std::cerr << "P13c: scopeAt Ca 2 expected x: String, q: Int; got c2X=" << c2X << ", c2Q=" << c2Q << "\n";
+			}
+		}
+
+		// Ca 3: val x = 1\nfun f(x: String) { 
+		{
+			const char *code3 = "val x = 1\nfun f(x: String) { ";
+			auto vars3 = comp.scopeAt(code3, 2, 20);
+			bool c3XStr = false, c3XInt = false;
+			for (const auto &v : vars3) {
+				if (v.name == "x" && v.type.name == "String") c3XStr = true;
+				if (v.name == "x" && v.type.name == "Int") c3XInt = true;
+			}
+			if (!c3XStr || c3XInt) {
+				ok = false;
+				std::cerr << "P13c: scopeAt Ca 3 expected x: String (shadowing x: Int); got c3XStr=" << c3XStr << ", c3XInt=" << c3XInt << "\n";
+			}
+		}
+
+		// Ca 4: val x = 1\nfun f() {\n val x = "s"\n \n}\n
+		{
+			const char *code4 = "val x = 1\nfun f() {\n val x = \"s\"\n \n}\n";
+			auto vars4 = comp.scopeAt(code4, 4, 2);
+			bool c4XStr = false, c4XInt = false;
+			for (const auto &v : vars4) {
+				if (v.name == "x" && v.type.name == "String") c4XStr = true;
+				if (v.name == "x" && v.type.name == "Int") c4XInt = true;
+			}
+			if (!c4XStr || c4XInt) {
+				ok = false;
+				std::cerr << "P13c: scopeAt Ca 4 expected x: String (shadowing x: Int); got c4XStr=" << c4XStr << ", c4XInt=" << c4XInt << "\n";
+			}
+		}
+
+		// Smart cast tại dòng trống trong if
+		{
+			const char *codeIf = "fun f(n: Int?) {\n  if (n != null) {\n    \n  }\n}\n";
+			auto varsIf = comp.scopeAt(codeIf, 3, 5);
+			bool ifN = false;
+			for (const auto &v : varsIf) {
+				if (v.name == "n" && v.type.name == "Int" && !v.type.nullable) ifN = true;
+			}
+			if (!ifN) {
+				ok = false;
+				std::cerr << "P13c: scopeAt empty line in if expected n: Int (nullable=false)\n";
+			}
+		}
+
+		// Biến lặp tại dòng trống trong for
+		{
+			const char *codeFor = "fun f() {\n  for (item in listOf(1, 2)) {\n    \n  }\n}\n";
+			auto varsFor = comp.scopeAt(codeFor, 3, 5);
+			bool forItem = false;
+			for (const auto &v : varsFor) {
+				if (v.name == "item" && v.type.name == "Int") forItem = true;
+			}
+			if (!forItem) {
+				ok = false;
+				std::cerr << "P13c: scopeAt empty line in for expected item: Int\n";
+			}
+		}
+
+		// Biến lambda nhiều dòng tại dòng trống
+		{
+			const char *codeLam = "fun f() {\n  listOf(\"hello\").forEach {\n    \n  }\n}\n";
+			auto varsLam = comp.scopeAt(codeLam, 3, 5);
+			bool lamIt = false;
+			for (const auto &v : varsLam) {
+				if (v.name == "it" && v.type.name == "String") lamIt = true;
+			}
+			if (!lamIt) {
+				ok = false;
+				std::cerr << "P13c: scopeAt empty line in multiline lambda expected it: String\n";
+			}
+		}
+
+		// Vị trí sau '}' đóng hàm không thấy tham số hoặc biến hàm
+		{
+			const char *codeAfter = "fun f(p: Int) {\n  val a = 1\n}\n\n";
+			auto varsAfter = comp.scopeAt(codeAfter, 4, 1);
+			bool hasAfterP = false, hasAfterA = false;
+			for (const auto &v : varsAfter) {
+				if (v.name == "p") hasAfterP = true;
+				if (v.name == "a") hasAfterA = true;
+			}
+			if (hasAfterP || hasAfterA) {
+				ok = false;
+				std::cerr << "P13c: scopeAt after closing brace of function should not contain parameter p or local a\n";
+			}
+		}
+
+		// Ca nghiệm thu: Smart cast không rò ra ngoài if
+		{
+			const char *codeNoLeak = "fun f(n: Int?) {\n if (n != null) { }\n val z = n\n}\n";
+			auto tNoLeak = comp.typeOf(codeNoLeak, 3, 11);
+			if (!tNoLeak.has_value() || tNoLeak->name != "Int" || !tNoLeak->nullable) {
+				ok = false;
+				std::cerr << "P13c: smart cast leaked outside if, expected Int?, nullable=true\n";
+			}
+		}
+
+		// Ca nghiệm thu: Smart cast sau ?: return
+		{
+			const char *codeElvis = "fun f(n: Int?) {\n val x = n ?: return\n val z = n\n}\n";
+			auto tElvis = comp.typeOf(codeElvis, 3, 11);
+			if (!tElvis.has_value() || tElvis->name != "Int" || tElvis->nullable) {
+				ok = false;
+				std::cerr << "P13c: smart cast after ?: return expected Int, nullable=false\n";
+			}
+		}
+
+		// Ca nghiệm thu: Smart cast sau if (n == null) return
+		{
+			const char *codeGuard = "fun f(n: Int?) {\n if (n == null) return\n val z = n\n}\n";
+			auto tGuard = comp.typeOf(codeGuard, 3, 11);
+			if (!tGuard.has_value() || tGuard->name != "Int" || tGuard->nullable) {
+				ok = false;
+				std::cerr << "P13c: smart cast after if == null return expected Int, nullable=false\n";
+			}
+		}
+
+		// Ca nghiệm thu: scopeAt và typeOf trong for ở cấp file
+		{
+			const char *codeFileXs = "val xs = listOf<Int?>(1)\nfor (x in xs) {\n  \n}\n";
+			auto vars = comp.scopeAt(codeFileXs, 3, 3);
+			bool hasXs = false, hasX = false;
+			for (const auto &v : vars) {
+				if (v.name == "xs") hasXs = true;
+				if (v.name == "x" && v.type.name == "Int" && v.type.nullable) hasX = true;
+			}
+			if (!hasXs || !hasX) {
+				ok = false;
+				std::cerr << "P13c: scopeAt in file scope for expected xs, x: Int? (nullable=true)\n";
+			}
+			auto tX = comp.typeOf(codeFileXs, 2, 6);
+			if (!tX.has_value() || tX->name != "Int" || !tX->nullable) {
+				ok = false;
+				std::cerr << "P13c: typeOf x in file scope for expected Int? (nullable=true)\n";
+			}
+		}
+
+		// Ca nghiệm thu: scopeAt và typeOf trong for trong hàm
+		{
+			const char *codeFnXs = "fun f() {\n  val xs = listOf<Int?>(1)\n  for (x in xs) {\n    \n  }\n}\n";
+			auto vars = comp.scopeAt(codeFnXs, 4, 5);
+			bool hasXs = false, hasX = false;
+			for (const auto &v : vars) {
+				if (v.name == "xs") hasXs = true;
+				if (v.name == "x" && v.type.name == "Int" && v.type.nullable) hasX = true;
+			}
+			if (!hasXs || !hasX) {
+				ok = false;
+				std::cerr << "P13c: scopeAt in function scope for expected xs, x: Int? (nullable=true)\n";
+			}
+			auto tX = comp.typeOf(codeFnXs, 3, 8);
+			if (!tX.has_value() || tX->name != "Int" || !tX->nullable) {
+				ok = false;
+				std::cerr << "P13c: typeOf x in function scope for expected Int? (nullable=true)\n";
+			}
+		}
+
+		// Ca nghiệm thu: scopeAt và typeOf với g() và mp
+		{
+			const char *codeFileG = "fun g(): List<Int?> = listOf(1, null)\nfor (x in g()) {\n  \n}\n";
+			auto varsG = comp.scopeAt(codeFileG, 3, 3);
+			bool hasXG = false;
+			for (const auto &v : varsG) {
+				if (v.name == "x" && v.type.name == "Int" && v.type.nullable) hasXG = true;
+			}
+			if (!hasXG) {
+				ok = false;
+				std::cerr << "P13c: scopeAt in for (x in g()) expected x: Int? (nullable=true)\n";
+			}
+
+			const char *codeFileMp = "val mp: Map<String, Int?> = mapOf(\"k\" to 1)\nfor ((k, v) in mp) {\n  \n}\n";
+			auto varsMp = comp.scopeAt(codeFileMp, 3, 3);
+			bool hasKMp = false, hasVMp = false;
+			for (const auto &v : varsMp) {
+				if (v.name == "k" && v.type.name == "String" && !v.type.nullable) hasKMp = true;
+				if (v.name == "v" && v.type.name == "Int" && v.type.nullable) hasVMp = true;
+			}
+			if (!hasKMp || !hasVMp) {
+				ok = false;
+				std::cerr << "P13c: scopeAt in file scope for Map destructure expected k: String, v: Int?\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP13cScopeAt\n";
+		} else {
+			std::cerr << "Failed testP13cScopeAt\n";
+		}
+	}
+
+	// ==================== P14. Leading Binary Operator Tests ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		// Ca 1: fun main() {\n    val n = 1\n        && true\n}\n (khong segfault, loi kieu Int && Bool)
+		{
+			const char *code1 = "fun main() {\n    val n = 1\n        && true\n}\n";
+			auto res = comp.checkScript(code1);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P14: Ca 1 expected compile error for 1 && true but succeeded\n";
+			}
+		}
+
+		// Ca 2: val n = 1\n    && true\n (khong segfault, loi kieu cap file)
+		{
+			const char *code2 = "val n = 1\n    && true\n";
+			auto res = comp.checkScript(code2);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P14: Ca 2 expected compile error for top-level 1 && true but succeeded\n";
+			}
+		}
+
+		// Ca 3: fun main() {\n    val xs = listOf(1)\n    val n = xs.first\n        + 1\n    println(n)\n}\n (chap nhan, noi dong truoc)
+		{
+			const char *code3 = "fun main() {\n    val xs = listOf(1)\n    val n = xs.first\n        + 1\n    println(n)\n}\n";
+			auto res = comp.checkScript(code3);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P14: Ca 3 expected compile success for xs.first + 1 but got error\n";
+			}
+		}
+
+		// Ca 4: fun main() {\n    val b = true\n    val c = b\n        || false\n    println(c)\n}\n (chap nhan)
+		{
+			const char *code4 = "fun main() {\n    val b = true\n    val c = b\n        || false\n    println(c)\n}\n";
+			auto res = comp.checkScript(code4);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P14: Ca 4 expected compile success for b || false but got error\n";
+			}
+		}
+
+		// Ca 5: fun main() {\n    val n = 1\n    * 2\n}\n (chap nhan 1 * 2)
+		{
+			const char *code5 = "fun main() {\n    val n = 1\n    * 2\n}\n";
+			auto res = comp.checkScript(code5);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P14: Ca 5 expected compile success for 1 * 2 but got error\n";
+			}
+		}
+
+		// Ca 6: fun main() {\n    println(1)\n    && true\n}\n (loi Void && Bool, khong segfault)
+		{
+			const char *code6 = "fun main() {\n    println(1)\n    && true\n}\n";
+			auto res = comp.checkScript(code6);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P14: Ca 6 expected compile error for println(1) && true but succeeded\n";
+			}
+		}
+
+		// Bien the: cac toan tu ||, *, /, %, ==, <, ?:, .. dau dong
+		{
+			// 1 || true -> error Int || Bool
+			auto rOr = comp.checkScript("fun main() {\n    val n = 1\n        || true\n}\n");
+			if (rOr.ok) { ok = false; std::cerr << "P14: expected error for 1 || true\n"; }
+
+			// true && 1 -> error Bool && Int
+			auto rAndInt = comp.checkScript("fun main() {\n    val n = true\n        && 1\n}\n");
+			if (rAndInt.ok) { ok = false; std::cerr << "P14: expected error for true && 1\n"; }
+
+			// true || 1 -> error Bool || Int
+			auto rOrInt = comp.checkScript("fun main() {\n    val n = true\n        || 1\n}\n");
+			if (rOrInt.ok) { ok = false; std::cerr << "P14: expected error for true || 1\n"; }
+
+			// 1 / 2, 1 % 2, 1 == 2, 1 < 2, 1 ?: 2, 1 .. 2 -> compile success
+			auto rDiv = comp.checkScript("fun main() {\n    val n = 1\n        / 2\n}\n");
+			if (!rDiv.ok) { ok = false; std::cerr << "P14: expected success for 1 / 2\n"; }
+
+			auto rMod = comp.checkScript("fun main() {\n    val n = 1\n        % 2\n}\n");
+			if (!rMod.ok) { ok = false; std::cerr << "P14: expected success for 1 % 2\n"; }
+
+			auto rEq = comp.checkScript("fun main() {\n    val n = 1\n        == 2\n}\n");
+			if (!rEq.ok) { ok = false; std::cerr << "P14: expected success for 1 == 2\n"; }
+
+			auto rLt = comp.checkScript("fun main() {\n    val n = 1\n        < 2\n}\n");
+			if (!rLt.ok) { ok = false; std::cerr << "P14: expected success for 1 < 2\n"; }
+
+			auto rElvis = comp.checkScript("fun main() {\n    val n = 1\n        ?: 2\n}\n");
+			if (!rElvis.ok) { ok = false; std::cerr << "P14: expected success for 1 ?: 2\n"; }
+
+			auto rRange = comp.checkScript("fun main() {\n    val n = 1\n        .. 2\n}\n");
+			if (!rRange.ok) { ok = false; std::cerr << "P14: expected success for 1 .. 2\n"; }
+
+			// Cap file: val n = 1 * 2
+			auto rFileMul = comp.checkScript("val n = 1\n    * 2\n");
+			if (!rFileMul.ok) { ok = false; std::cerr << "P14: expected success for file level 1 * 2\n"; }
+
+			// Sau return co bieu thuc
+			auto rRetExpr = comp.checkScript("fun f(): Int {\n    return 1\n        + 2\n}\n");
+			if (!rRetExpr.ok) { ok = false; std::cerr << "P14: expected success for return 1 + 2\n"; }
+
+			// Sau return khong co bieu thuc (cau lenh khong the noi) -> loi cu phap co dong/cot
+			auto rRetBare = comp.checkScript("fun f() {\n    return\n    && true\n}\n");
+			if (rRetBare.ok || rRetBare.diagnostics.empty() || rRetBare.diagnostics[0].line == 0) {
+				ok = false;
+				std::cerr << "P14: expected syntax error with line/col for bare return && true\n";
+			}
+
+			// Sau break (cau lenh khong the noi) -> loi cu phap co dong/cot
+			auto rBreak = comp.checkScript("fun main() {\n    while (true) {\n        break\n        && true\n    }\n}\n");
+			if (rBreak.ok || rBreak.diagnostics.empty() || rBreak.diagnostics[0].line == 0) {
+				ok = false;
+				std::cerr << "P14: expected syntax error with line/col for break && true\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP14LeadOp\n";
+		} else {
+			std::cerr << "Failed testP14LeadOp\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+
+		const char *casesOk[] = {
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = listOf(g(1))\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    println(listOf(g(1)))\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val p = Pair(listOf(g(1)), 2)\n    println(p.first)\n}\n",
+			"fun main() {\n    val p = Pair(listOf(maxOf(1, 2)), 2)\n    println(p.first)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val p = Pair(listOf(1), g(2))\n    println(p.first)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val f: () -> Any = { listOf(g(1)) }\n    println(f())\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = mutableListOf(g(1))\n    println(a)\n}\n",
+			"fun main() {\n    val a: Any = listOf(maxOf(1, 2))\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = setOf(g(1))\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = when (g(1)) {\n        1 -> listOf(g(1))\n        else -> 2\n    }\n    println(a)\n}\n",
+			"fun main() {\n    val a: Any = listOf(1)\n    println(a)\n}\n",
+			"fun main() {\n    println(listOf(1))\n}\n",
+			"fun main() {\n    val p = Pair(listOf(1), 2)\n    println(p.first)\n}\n",
+			"fun main() {\n    val a: Any = listOf(minOf(1, 2))\n    val b: Any = listOf(abs(-5))\n}\n",
+			"fun gs(): String = \"hi\"\nfun gb(): Bool = true\nfun gl(): List<Int> = listOf(1, 2)\nfun main() {\n    val a: Any = listOf(gs())\n    val b: Any = listOf(gb())\n    val c: Any = listOf(gl())\n}\n",
+			"fun main() {\n    val s = \"hello\"\n    val a: Any = listOf(s.length)\n    val xs = listOf(1, 2)\n    val b: Any = listOf(xs.size)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = mapOf(g(1) to \"a\")\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = arrayOf(g(1))\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any? = listOf(g(1))\n    println(a)\n}\n",
+			"fun consume(x: Any) {}\nfun g(x: Int): Int = x\nfun main() {\n    consume(listOf(g(1)))\n}\n",
+			"fun g(x: Int): Int = x\nfun main() { val a = listOf(g(1)) }\n",
+			"fun g(x: Int): Int = x\nfun main() { val p = Pair(g(1), 2) }\n",
+			"fun g(x: Int): Int = x\nfun main() { val xs = listOf(g(1)); val p = Pair(xs, 2) }\n",
+			"fun g(x: Int): Int = x\nfun main() { val ll = listOf(listOf(g(1))) }\n",
+			"fun main() { val a: Any = 1 }\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesOk) / sizeof(casesOk[0]); i++) {
+			auto res = comp.checkScript(casesOk[i]);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P15: Case " << i << " expected compile success but failed\n";
+			}
+		}
+
+		const char *casesFail[] = {
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: List<String> = listOf(g(1))\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val p: Pair<Int, Int> = Pair(listOf(g(1)), 2)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    println(listOf(g(1)).first.length)\n}\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesFail) / sizeof(casesFail[0]); i++) {
+			auto res = comp.checkScript(casesFail[i]);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P15: Expected compile error for invalid case " << i << " but succeeded\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP15GenInfer\n";
+		} else {
+			std::cerr << "Failed testP15GenInfer\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+
+		const char *casesFail[] = {
+			"fun f() {\n    return listOf(1)\n}\n",
+			"fun f(): Unit {\n    return listOf(1)\n}\n",
+			"fun f() {\n    return setOf(1)\n}\n",
+			"fun f() {\n    return arrayOf(1)\n}\n",
+			"fun f(): Int {\n    return listOf(1)\n}\n",
+			"fun f(): String = listOf(1)\n",
+			"fun main() {\n    val x: Int = if (true) listOf(1) else 1\n}\n",
+			"fun main() {\n    val f: () -> Int = { listOf(1) }\n}\n",
+			"fun f(): Int = if (true) listOf(1) else 2\n",
+			"fun main() {\n    val x: Int = when (1) {\n        1 -> listOf(1)\n        else -> 2\n    }\n}\n",
+			"fun f(): Int {\n    return mapOf(1 to 2)\n}\n",
+			"fun f(): Int {\n    return mutableListOf(1)\n}\n",
+			"fun f(): Int {\n    return mutableSetOf(1)\n}\n",
+			"fun f(): Int {\n    return mutableMapOf(1 to 2)\n}\n",
+			"fun g(x: Int): Int = x\nfun f() {\n    return listOf(g(1))\n}\n",
+			"fun main() {\n    var x = 1\n    x = listOf(1)\n}\n",
+			"fun k(x: Int) {}\nfun main() {\n    k(listOf(1))\n}\n",
+			"fun main() {\n    val xs: List<String> = listOf(listOf(1))\n}\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesFail) / sizeof(casesFail[0]); i++) {
+			auto res = comp.checkScript(casesFail[i]);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P15b: Expected compile error for invalid case " << i << " but succeeded\n";
+			}
+		}
+
+		const char *casesPass[] = {
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = listOf(g(1))\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = if (true) listOf(g(1)) else 1\n    println(a)\n}\n",
+			"fun g(x: Int): Int = x\nfun main() {\n    val a: Any = when (g(1)) {\n        1 -> listOf(g(1))\n        else -> 2\n    }\n    println(a)\n}\n",
+			"fun main() {\n    val a: List<Int> = if (true) listOf(1) else listOf(2)\n    println(a.size)\n}\n",
+			"fun main() {\n    val f: () -> Any = { listOf(1) }\n    println(f())\n}\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesPass) / sizeof(casesPass[0]); i++) {
+			auto res = comp.checkScript(casesPass[i]);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P15b: Case " << i << " expected compile success but failed\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP15bCollectionTypeChecking\n";
+		} else {
+			std::cerr << "Failed testP15bCollectionTypeChecking\n";
+		}
+	}
+
+	// Test P16: Expression body reading inferred global var & script function shadowing built-in
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+
+		const char *casesPassP16[] = {
+			// Issue A: expression body reading inferred global var
+			"val c = 1\nfun g(): Int = c\nfun main() { println(g()) }\n",
+			"val c = 1\nfun g() = c\nfun main() { println(g()) }\n",
+			"val c = 1\nclass A {\n    fun m(): Int = c\n}\nfun main() { println(A().m()) }\n",
+			"val c = 1\nfun g(x: Int): Int = c\nfun main() { println(g(1)) }\n",
+			"val c = 1\nfun g(): Int = c * 2\nfun main() { println(g()) }\n",
+			"val c = 1\nfun g(): Int = c + 1\nfun main() { println(g()) }\n",
+			"val c = 1\nfun g(): Int = if (c > 0) c else 0\nfun main() { println(g()) }\n",
+			"var c = 1\nfun g(): Int = c\nfun main() { println(g()) }\n",
+			"val c = 2.5\nfun g(): Double = c\nfun main() { println(g()) }\n",
+			"val c = listOf(1, 2)\nfun g(): List<Int> = c\nfun main() { println(g().size) }\n",
+			"val c = listOf(1, 2)\nfun g(): Int = c.size\nfun main() { println(g()) }\n",
+			"val c = \"a\".length\nfun g(): Int = c * 2\nfun main() { println(g()) }\n",
+			// Issue B: script function shadowing built-in overload
+			"fun max(a: Int, b: Int): Int = if (a > b) a + 100 else b + 100\nfun main() { println(max(1, 2)) }\n",
+			"fun min(a: Int, b: Int): Int = if (a < b) a - 100 else b - 100\nfun main() { println(min(3, 4)) }\n",
+			"fun maxOf(a: Int, b: Int): Int = a + b\nfun main() { println(maxOf(3, 4)) }\n",
+			"fun minOf(a: Int, b: Int): Int = a * b\nfun main() { println(minOf(3, 4)) }\n",
+			"fun sqrt(x: Int): Int = x * x\nfun main() { println(sqrt(3)) }\n",
+			"fun sum(xs: List<Int>): Int = 12\nfun main() { println(sum(listOf(1, 2, 3))) }\n",
+			"fun max(a: Int, b: Int, c: Int): Int = a + b + c\nfun main() { println(max(1, 2)) }\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesPassP16) / sizeof(casesPassP16[0]); i++) {
+			auto res = comp.checkScript(casesPassP16[i]);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P16: Case " << i << " expected compile success but failed\n";
+			}
+		}
+
+		const char *casesFailP16[] = {
+			// Issue A invalid cases
+			"val c = \"a\"\nfun g(): Int = c\nfun main() { println(g()) }\n",
+			"val c: Int? = 1\nfun g(): Int = c\nfun main() { println(g()) }\n",
+			"val c = 1\nfun g(): String = c\nfun main() { println(g()) }\n",
+			"val c = listOf(1)\nfun g(): Int = c\nfun main() { println(g()) }\n",
+			"val c = 1\nfun g(): Int = c.length\nfun main() { println(g()) }\n",
+			"val c = 1.5\nfun g(): Int = c\nfun main() { println(g()) }\n",
+			"val c = true\nfun g(): String = c\nfun main() { println(g()) }\n",
+			"val c = 1\nfun g(): Unit = c\n",
+			// Issue B invalid cases: duplicate script functions
+			"fun max(a: Int, b: Int): Int = a\nfun max(a: Int, b: Int): Int = b\nfun main() { println(max(1, 2)) }\n",
+			"fun max(a: Int, b: Int): Int = a\nfun main() { max(1, \"x\") }\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesFailP16) / sizeof(casesFailP16[0]); i++) {
+			auto res = comp.checkScript(casesFailP16[i]);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P16: Expected compile error for invalid case " << i << " but succeeded\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP16GlobalVarAndOverload\n";
+		} else {
+			std::cerr << "Failed testP16GlobalVarAndOverload\n";
+		}
+	}
+
+	{
+		totalCount++;
+		Autolang::ACompiler comp;
+		bool ok = true;
+
+		const char *casesFailP16b[] = {
+			"val a = Array { it }\n",
+			"val a = listOf { it }\n",
+			"val a = Array(3) { it }\n",
+			"val a = List { it }\n",
+			"val a = mapOf { it }\n",
+			"println(Array { it })\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesFailP16b) / sizeof(casesFailP16b[0]); i++) {
+			auto res = comp.checkScript(casesFailP16b[i]);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P16b: Expected compile error for invalid case " << i << " but succeeded\n";
+			}
+		}
+
+		const char *casesPassP16b[] = {
+			"val a = Array { 1 }\n",
+			"val a = Array()\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesPassP16b) / sizeof(casesPassP16b[0]); i++) {
+			auto res = comp.checkScript(casesPassP16b[i]);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P16b: Expected compile success for valid case " << i << " but failed\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP16bTrailingLambdaNoCrash\n";
+		} else {
+			std::cerr << "Failed testP16bTrailingLambdaNoCrash\n";
+		}
+	}
+
+	{
+		totalCount++;
+		Autolang::ACompiler comp;
+		bool ok = true;
+
+		const char *casesPassP17[] = {
+			"class S<T> { val items = mutableListOf<T>() }\nval s = S<Int>()\n",
+			"class S<T> { val items = listOf<T>() }\nval s = S<Int>()\n",
+			"class S<T> { val items = ArrayList<T>() }\nval s = S<Int>()\n",
+			"class S<K, V> { val m = mutableMapOf<K, V>() }\nval s = S<String, Int>()\n",
+			"class S<T> { fun f() { val xs = mutableListOf<T>(); println(xs.size) } }\nS<Int>().f()\n",
+			"fun <T> mk(): MutableList<T> = mutableListOf<T>()\nval a = mk<Int>()\nprintln(a)\n",
+			"class Stack<T> { private val items = mutableListOf<T>()\nfun push(x: T) { items.add(x) }\nfun pop(): T? = if (items.isEmpty()) null else items.removeAt(items.size - 1) }\nval s = Stack<Int>()\ns.push(1)\nprintln(s.pop())\n",
+			"class S<T> { val items = mutableListOf<T>() }\nval s1 = S<Int>()\nval s2 = S<String>()\n",
+			"class S<T> { val items = mutableListOf<T>() }\n",
+			"class S<T> { val items: MutableList<T> = mutableListOf() }\nval s = S<Int>()\n",
+			"class Box<T>\nclass S<T> { val b = Box<T>() }\nval s = S<Int>()\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesPassP17) / sizeof(casesPassP17[0]); i++) {
+			auto res = comp.checkScript(casesPassP17[i]);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P17: Expected compile success for valid case " << i << " but failed: "
+				          << (res.diagnostics.empty() ? "" : res.diagnostics[0].message) << "\n";
+			}
+		}
+
+		const char *casesFailP17[] = {
+			"val a = mutableListOf<Q>()\n",
+			"class S<T> { val x: Int = mutableListOf<T>() }\nval s = S<Int>()\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesFailP17) / sizeof(casesFailP17[0]); i++) {
+			auto res = comp.checkScript(casesFailP17[i]);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P17: Expected compile error for invalid case " << i << " but succeeded\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP17BuiltinGenericCallInGenericClassOrFunc\n";
+		} else {
+			std::cerr << "Failed testP17BuiltinGenericCallInGenericClassOrFunc\n";
+		}
+	}
+
+	{
+		totalCount++;
+		Autolang::ACompiler comp;
+		bool ok = true;
+
+		const char *casesPassP16c[] = {
+			"val pair = 1 to 2\nval (x, y) = pair\n",
+			"val p = Pair(1, 2)\nval (x, y) = p\nprintln(x)\n",
+			"val t = Triple(1, 2, 3)\nval (a, b, c) = t\n",
+			"val xs = listOf(1, 2)\nval (a, b) = xs\n",
+			"val (a, b) = \"A\" to 1\nval pair = 1 to 2\nval (x, y) = pair\nval (first, _, third) = [10, 20, 30]\n",
+			"fun main() {\nval pair = 1 to 2\nval (x, y) = pair\n}\n",
+			"val m = mapOf(\"a\" to 1, \"b\" to 2)\nfor ((k, v) in m) {\nprintln(k)\n}\n",
+			"val nested = (1 to 2) to 3\nval (pair, three) = nested\nval (x, y) = pair\nprintln(x)\n",
+			"val pair = 1 to 2\nfun test() {\n    val (x, y) = pair\n    println(x)\n}\ntest()\n",
+			"val pair = 1 to 2\nval (x, y) = pair\nfun foo(): Int = x\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesPassP16c) / sizeof(casesPassP16c[0]); i++) {
+			auto res = comp.checkScript(casesPassP16c[i]);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "P16c: Expected compile success for valid case " << i << " but failed: "
+				          << (res.diagnostics.empty() ? "" : res.diagnostics[0].message) << "\n";
+			}
+		}
+
+		const char *casesFailP16c[] = {
+			"val n = 1\nval (a, b) = n\n",
+			"val xs = listOf(null)\nprintln(xs[0].length)\n"
+		};
+
+		for (size_t i = 0; i < sizeof(casesFailP16c) / sizeof(casesFailP16c[0]); i++) {
+			auto res = comp.checkScript(casesFailP16c[i]);
+			if (res.ok) {
+				ok = false;
+				std::cerr << "P16c: Expected compile error for invalid case " << i << " but succeeded\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testP16cGlobalDestructureWithoutType\n";
+		} else {
+			std::cerr << "Failed testP16cGlobalDestructureWithoutType\n";
+		}
+	}
+
 	totalCount += AutolangTests::runAllCompileTimeRules(sharedCompiler, "tests/rule/compile_time", passedCount);
 	totalCount += AutolangTests::runAllRuntimeRules(sharedCompiler, "tests/rule/runtime", passedCount);
 

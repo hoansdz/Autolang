@@ -18,8 +18,15 @@ struct ParserContext;
 struct ClassInfo;
 
 struct ParserError : Autolang::Lexer::LexerError {
-	ParserError(uint32_t line, std::string msg, std::string hint = "")
-	    : Autolang::Lexer::LexerError(line, msg, std::move(hint)) {}
+	ParserError(uint32_t line, std::string msg, std::string hint = "", std::string code = "")
+	    : Autolang::Lexer::LexerError(line, std::move(msg), std::move(hint), std::move(code)) {}
+	ParserError(uint32_t line, uint32_t col, uint32_t endLine, uint32_t endCol,
+	            std::string msg, std::string hint = "", std::string code = "")
+	    : Autolang::Lexer::LexerError(line, col, endLine, endCol, std::move(msg), std::move(hint), std::move(code)) {}
+	ParserError(const Lexer::Token &tok, std::string msg, std::string hint = "", std::string code = "")
+	    : Autolang::Lexer::LexerError(tok.line, tok.col ? tok.col : 1, tok.endLine ? tok.endLine : tok.line,
+	                                  tok.endCol ? tok.endCol : (tok.col ? tok.col + 1 : 2),
+	                                  std::move(msg), std::move(hint), std::move(code)) {}
 };
 
 inline void lexerData(in_func, ACompiler &compiler, LibraryData *library,
@@ -94,7 +101,7 @@ bool nextTokenIfMarkNonNull(in_func, size_t &i);
 void loadAnnotations(in_func, size_t &i);
 template <bool loadedLBrace>
 bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
-              bool createScope = true);
+              bool createScope = true, BlockNode *block = nullptr);
 IfNode *loadIf(in_func, size_t &i, bool mustReturnValue);
 HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue);
 ExprNode *loadFor(in_func, size_t &i);

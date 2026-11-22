@@ -38,8 +38,11 @@ public:
 		new (newObj) T(std::forward<Args>(args)...);
 		return newObj;
 	}
-	inline size_t getSize() {
+	inline size_t getSize() const {
 		return index + vecs.size();
+	}
+	inline const T* operator[](size_t idx) const {
+		return idx < size ? &objects[idx] : vecs[idx - size];
 	}
 	inline T* operator[](size_t idx) {
 		return idx < size ? &objects[idx] : vecs[idx - size];

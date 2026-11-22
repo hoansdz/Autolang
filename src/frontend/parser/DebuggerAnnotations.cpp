@@ -12,8 +12,10 @@ void loadAnnotations(in_func, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
 	if (!nextTokenSameLine(&token, context.tokens, i, firstLine)) {
-		std::cerr << ((int)(token->type == Lexer::TokenType::AT_SIGN)) << " "
-		          << token->line << "\n";
+		if (!context.suppressErrorOutput) {
+			std::cerr << ((int)(token->type == Lexer::TokenType::AT_SIGN)) << " "
+			          << token->line << "\n";
+		}
 		--i;
 		throw ParserError(
 		    firstLine, "Expected annotation name after '@'", "Write a "

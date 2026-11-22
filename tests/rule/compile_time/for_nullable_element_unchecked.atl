@@ -1,0 +1,7 @@
+// Phan tu Int? lam bien lap: dung trong phep cong khi chua kiem null phai bi tu choi
+fun testForNullableElementUnchecked(): Void {
+	val xs = listOf<Int?>(1, null, 3)
+	for (x in xs) {
+		val y = x + 1
+	}
+}

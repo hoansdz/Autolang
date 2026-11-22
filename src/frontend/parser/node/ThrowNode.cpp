@@ -42,8 +42,10 @@ void ThrowNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 void ThrowNode::rewrite(in_func, uint8_t *bytecodes) {}
 
 ExprNode *ThrowNode::copy(in_func) {
-	return context.throwPool.push(
+	auto newNode = context.throwPool.push(
 	    line, static_cast<HasClassIdNode *>(value->copy(in_data)));
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 ThrowNode::~ThrowNode() { deleteNode(value); }

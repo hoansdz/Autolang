@@ -28,7 +28,9 @@ void SkipNode::rewrite(in_func, uint8_t *bytecodes) {
 }
 
 ExprNode *SkipNode::copy(in_func) {
-	return context.skipNodePool.push(type, line);
+	auto newNode = context.skipNodePool.push(type, line);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 void CanBreakContinueNode::rewrite(in_func, uint8_t *bytecodes) {

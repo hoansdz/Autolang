@@ -3,6 +3,7 @@
 
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/IntrinsicFunctions.hpp"
 #include <rapidfuzz/fuzz.hpp>
 
 namespace Autolang {
@@ -38,6 +39,8 @@ void loadFunctionGenerics(in_func, std::string &name,
 			return;
 		}
 	}
+
+	ParserContext::SaveMustReturnValueNode mustReturnGuard(context);
 
 	auto &allCreateFuncNode = it->second;
 
@@ -109,12 +112,19 @@ void loadFunctionGenerics(in_func, std::string &name,
 				newClassDeclaration->classId = inputClassId;
 				newClassDeclaration->nullable = inputClass->nullable;
 				newClassDeclaration->line = genericDeclaration->line;
+				newClassDeclaration->isGeneric = true;
+				if (inputClass->baseClassLexerStringId != 0) {
+					newClassDeclaration->baseClassLexerStringId = inputClass->baseClassLexerStringId;
+				} else {
+					newClassDeclaration->baseClassLexerStringId = context.createLexerStringIfNotExists(
+					    compile.classes[inputClassId]->getName(compile));
+				}
 				if (!inputClass->inputClassId.empty()) {
 					newClassDeclaration->inputClassId.reserve(
 					    inputClass->inputClassId.size());
 					for (auto classDeclaration : inputClass->inputClassId) {
 						newClassDeclaration->inputClassId.push_back(
-						    classDeclaration->copy(in_data));
+						    classDeclaration ? classDeclaration->copy(in_data) : nullptr);
 					}
 				}
 			} else {
@@ -164,6 +174,7 @@ void loadFunctionGenerics(in_func, std::string &name,
 		    createFuncNode->contextCallClassId,
 		    context.createLexerStringIfNotExists(name), nullptr,
 		    funcInfo->parameter->copy(in_data), functionFlags);
+		newCreateFuncNode->mode = createFuncNode->mode;
 
 		if (createFuncNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 			newCreateFuncNode->pushNativeFunction(
@@ -178,14 +189,44 @@ void loadFunctionGenerics(in_func, std::string &name,
 		newFunc->returnId = compile.functions[funcId]->returnId;
 		context.gotoFunction(newCreateFuncNode->id);
 
+		struct MustRenameSnapshot {
+			ClassDeclaration *decl;
+			std::optional<ClassId> classId;
+			bool nullable;
+			LexerStringId baseClassLexerStringId;
+			std::vector<ClassDeclaration *> inputClassId;
+			bool isFunction;
+			ExprNode *node;
+			LexerStringId nodeNameId;
+		};
+		std::vector<MustRenameSnapshot> mustRenameSnapshots;
+		mustRenameSnapshots.reserve(funcInfo->genericData->mustRenameNodes.size());
+		for (auto &[cd, n] : funcInfo->genericData->mustRenameNodes) {
+			LexerStringId nid = 0;
+			if (n->kind == NodeType::CALL) {
+				nid = static_cast<CallNode *>(n)->nameId;
+			} else if (n->kind == NodeType::UNKNOW) {
+				nid = static_cast<UnknowNode *>(n)->nameId;
+			}
+			mustRenameSnapshots.push_back({cd, cd->classId, cd->nullable, cd->baseClassLexerStringId, cd->inputClassId, cd->isFunction, n, nid});
+		}
+
 		for (auto &[classDeclaration, node] :
 		     funcInfo->genericData->mustRenameNodes) {
 			if (!classDeclaration->classId) {
+				bool isKnownTypeOrIntrinsic =
+				    context.defaultClassMap.find(
+				        classDeclaration->baseClassLexerStringId) !=
+				        context.defaultClassMap.end() ||
+				    context.typealiasMap.find(
+				        classDeclaration->baseClassLexerStringId) !=
+				        context.typealiasMap.end() ||
+				    findIntrinsicByLexerId(
+				        classDeclaration->baseClassLexerStringId) != nullptr;
+
 				if (node->kind == NodeType::CALL &&
 				    static_cast<CallNode *>(node)->caller == nullptr &&
-				    context.defaultClassMap.find(
-				        classDeclaration->baseClassLexerStringId) ==
-				        context.defaultClassMap.end()) {
+				    !isKnownTypeOrIntrinsic) {
 					classDeclaration->template load<false, true, false, true>(in_data);
 					if (!classDeclaration->classId) {
 						classDeclaration->template load<true, true, false, true>(in_data);
@@ -208,23 +249,21 @@ void loadFunctionGenerics(in_func, std::string &name,
 				case NodeType::UNKNOW: {
 					auto unknowNode = static_cast<UnknowNode *>(node);
 					auto it = context.lexerStringMap.find(targetNodeName);
-					if (it == context.lexerStringMap.end()) {
-						classDeclaration->throwError(
-						    "Unsolved " + targetNodeName +
-						    "", "Symbol or type name cannot be resolved");
+					if (it != context.lexerStringMap.end()) {
+						unknowNode->nameId = it->second;
+					} else {
+						unknowNode->nameId = context.createLexerStringIfNotExists(targetNodeName);
 					}
-					unknowNode->nameId = it->second;
 					break;
 				}
 				case NodeType::CALL: {
 					auto callNode = static_cast<CallNode *>(node);
 					auto it = context.lexerStringMap.find(targetNodeName);
-					if (it == context.lexerStringMap.end()) {
-						classDeclaration->throwError(
-						    "Unsolved " + targetNodeName +
-						    "", "Called symbol or type cannot be resolved");
+					if (it != context.lexerStringMap.end()) {
+						callNode->nameId = it->second;
+					} else {
+						callNode->nameId = context.createLexerStringIfNotExists(targetNodeName);
 					}
-					callNode->nameId = it->second;
 					break;
 				}
 				default:
@@ -349,6 +388,19 @@ void loadFunctionGenerics(in_func, std::string &name,
 			}
 		}
 
+		for (auto &snap : mustRenameSnapshots) {
+			snap.decl->classId = snap.classId;
+			snap.decl->nullable = snap.nullable;
+			snap.decl->baseClassLexerStringId = snap.baseClassLexerStringId;
+			snap.decl->inputClassId = snap.inputClassId;
+			snap.decl->isFunction = snap.isFunction;
+			if (snap.node->kind == NodeType::CALL) {
+				static_cast<CallNode *>(snap.node)->nameId = snap.nodeNameId;
+			} else if (snap.node->kind == NodeType::UNKNOW) {
+				static_cast<UnknowNode *>(snap.node)->nameId = snap.nodeNameId;
+			}
+		}
+
 		for (auto &[declarationNode, value] : funcInfo->reflectDeclarationMap) {
 			if (declarationNode && declarationNode->classDeclaration) {
 				resetClassDeclTree(declarationNode->classDeclaration);
@@ -405,6 +457,8 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 			return;
 		}
 	}
+
+	ParserContext::SaveMustReturnValueNode mustReturnGuard(context);
 
 	auto it = callerClassInfo->genericFunctionMap.find(baseNameId);
 	if (it == callerClassInfo->genericFunctionMap.end()) {
@@ -566,12 +620,19 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 				newClassDeclaration->classId = inputClassId;
 				newClassDeclaration->nullable = inputClass->nullable;
 				newClassDeclaration->line = genericDeclaration->line;
+				newClassDeclaration->isGeneric = true;
+				if (inputClass->baseClassLexerStringId != 0) {
+					newClassDeclaration->baseClassLexerStringId = inputClass->baseClassLexerStringId;
+				} else {
+					newClassDeclaration->baseClassLexerStringId = context.createLexerStringIfNotExists(
+					    compile.classes[inputClassId]->getName(compile));
+				}
 				if (!inputClass->inputClassId.empty()) {
 					newClassDeclaration->inputClassId.reserve(
 					    inputClass->inputClassId.size());
 					for (auto inputChildDecl : inputClass->inputClassId) {
 						newClassDeclaration->inputClassId.push_back(
-						    inputChildDecl->copy(in_data));
+						    inputChildDecl ? inputChildDecl->copy(in_data) : nullptr);
 					}
 				}
 			} else {
@@ -636,6 +697,11 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 					auto &inputClass = classDeclaration->inputClassId[gi];
 					cd->classId = *inputClass->classId;
 					if (cd->mustInference) cd->nullable = inputClass->nullable;
+					if (!genericTypeId[gi]->isGenericDeclaration) {
+						cd->isGenericDeclaration = false;
+						cd->isGeneric = genericTypeId[gi]->isGeneric;
+						cd->baseClassLexerStringId = genericTypeId[gi]->baseClassLexerStringId;
+					}
 					cd->inputClassId = genericTypeId[gi]->inputClassId;
 					return;
 				}
@@ -651,6 +717,11 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 							if (typeDecl && typeDecl->classId) {
 								cd->classId = *typeDecl->classId;
 								if (cd->mustInference) cd->nullable = typeDecl->nullable;
+								if (!typeDecl->isGenericDeclaration) {
+									cd->isGenericDeclaration = false;
+									cd->isGeneric = typeDecl->isGeneric;
+									cd->baseClassLexerStringId = typeDecl->baseClassLexerStringId;
+								}
 								cd->inputClassId = typeDecl->inputClassId;
 								return;
 							}
@@ -688,6 +759,7 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 		    resolvedCreateFuncNode->line, resolvedCreateFuncNode->tokenIndex,
 		    callerClassId, nameId, returnClassCopy,
 		    paramCopy, functionFlags);
+		newCreateFuncNode->mode = resolvedCreateFuncNode->mode;
 
 		if (resolvedCreateFuncNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 			newCreateFuncNode->pushNativeFunction(
@@ -702,14 +774,44 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 		newFunc->returnId = compile.functions[resolvedFuncId]->returnId;
 		context.gotoFunction(newCreateFuncNode->id);
 
+		struct MemberMustRenameSnapshot {
+			ClassDeclaration *decl;
+			std::optional<ClassId> classId;
+			bool nullable;
+			LexerStringId baseClassLexerStringId;
+			std::vector<ClassDeclaration *> inputClassId;
+			bool isFunction;
+			ExprNode *node;
+			LexerStringId nodeNameId;
+		};
+		std::vector<MemberMustRenameSnapshot> memberMustRenameSnapshots;
+		memberMustRenameSnapshots.reserve(funcInfo->genericData->mustRenameNodes.size());
+		for (auto &[cd, n] : funcInfo->genericData->mustRenameNodes) {
+			LexerStringId nid = 0;
+			if (n->kind == NodeType::CALL) {
+				nid = static_cast<CallNode *>(n)->nameId;
+			} else if (n->kind == NodeType::UNKNOW) {
+				nid = static_cast<UnknowNode *>(n)->nameId;
+			}
+			memberMustRenameSnapshots.push_back({cd, cd->classId, cd->nullable, cd->baseClassLexerStringId, cd->inputClassId, cd->isFunction, n, nid});
+		}
+
 		for (auto &[classDeclarationNode, node] :
 		     funcInfo->genericData->mustRenameNodes) {
 			if (!classDeclarationNode->classId) {
+				bool isKnownTypeOrIntrinsic =
+				    context.defaultClassMap.find(
+				        classDeclarationNode->baseClassLexerStringId) !=
+				        context.defaultClassMap.end() ||
+				    context.typealiasMap.find(
+				        classDeclarationNode->baseClassLexerStringId) !=
+				        context.typealiasMap.end() ||
+				    findIntrinsicByLexerId(
+				        classDeclarationNode->baseClassLexerStringId) != nullptr;
+
 				if (node->kind == NodeType::CALL &&
 				    static_cast<CallNode *>(node)->caller == nullptr &&
-				    context.defaultClassMap.find(
-				        classDeclarationNode->baseClassLexerStringId) ==
-				        context.defaultClassMap.end()) {
+				    !isKnownTypeOrIntrinsic) {
 					classDeclarationNode->template load<false, true, false, true>(in_data);
 					if (!classDeclarationNode->classId) {
 						classDeclarationNode->template load<true, true, false, true>(in_data);
@@ -731,23 +833,21 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 				case NodeType::UNKNOW: {
 					auto unknowNode = static_cast<UnknowNode *>(node);
 					auto itName = context.lexerStringMap.find(targetNodeName);
-					if (itName == context.lexerStringMap.end()) {
-						classDeclarationNode->throwError(
-						    "Unsolved " + targetNodeName +
-						    "", "Symbol or type name cannot be resolved");
+					if (itName != context.lexerStringMap.end()) {
+						unknowNode->nameId = itName->second;
+					} else {
+						unknowNode->nameId = context.createLexerStringIfNotExists(targetNodeName);
 					}
-					unknowNode->nameId = itName->second;
 					break;
 				}
 				case NodeType::CALL: {
 					auto callNode = static_cast<CallNode *>(node);
 					auto itName = context.lexerStringMap.find(targetNodeName);
-					if (itName == context.lexerStringMap.end()) {
-						classDeclarationNode->throwError(
-						    "Unsolved " + targetNodeName +
-						    "", "Called symbol or type cannot be resolved");
+					if (itName != context.lexerStringMap.end()) {
+						callNode->nameId = itName->second;
+					} else {
+						callNode->nameId = context.createLexerStringIfNotExists(targetNodeName);
 					}
-					callNode->nameId = itName->second;
 					break;
 				}
 				default:
@@ -906,6 +1006,19 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 				cdSnap.cd->nullable = cdSnap.nullable;
 				cdSnap.cd->baseClassLexerStringId = cdSnap.baseClassLexerStringId;
 				cdSnap.cd->inputClassId = cdSnap.inputClassId;
+			}
+		}
+
+		for (auto &snap : memberMustRenameSnapshots) {
+			snap.decl->classId = snap.classId;
+			snap.decl->nullable = snap.nullable;
+			snap.decl->baseClassLexerStringId = snap.baseClassLexerStringId;
+			snap.decl->inputClassId = snap.inputClassId;
+			snap.decl->isFunction = snap.isFunction;
+			if (snap.node->kind == NodeType::CALL) {
+				static_cast<CallNode *>(snap.node)->nameId = snap.nodeNameId;
+			} else if (snap.node->kind == NodeType::UNKNOW) {
+				static_cast<UnknowNode *>(snap.node)->nameId = snap.nodeNameId;
 			}
 		}
 

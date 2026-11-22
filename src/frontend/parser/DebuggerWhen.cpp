@@ -30,18 +30,24 @@ HasClassIdNode *loadWhenExpression(in_func, size_t &i, HasClassIdNode *value) {
 				    "when block is properly closed with '}'");
 			}
 			auto right = loadExpression(in_data, 0, i);
-			return context.binaryNodePool.push(token->line, tokenIndex,
-			                                   context.currentClassId, op,
-			                                   value, right);
+			auto bin = context.binaryNodePool.push(token->line, tokenIndex,
+			                                       context.currentClassId, op,
+			                                       value, right);
+			bin->col = 0;
+			bin->endCol = 0;
+			return bin;
 		}
 		default: {
 			auto condition = loadExpression(in_data, 0, i);
 			if (!value || condition->kind == NodeType::BINARY) {
 				return condition;
 			}
-			return context.binaryNodePool.push(
+			auto bin = context.binaryNodePool.push(
 			    token->line, tokenIndex, context.currentClassId,
 			    Lexer::TokenType::EQEQ, value, condition);
+			bin->col = 0;
+			bin->endCol = 0;
+			return bin;
 		}
 	}
 }
@@ -64,6 +70,8 @@ HasClassIdNode *loadWhenCondition(in_func, size_t &i, HasClassIdNode *value) {
 				left = context.binaryNodePool.push(
 				    token->line, tokenIndex, context.currentClassId,
 				    Lexer::TokenType::OR_OR, left, right);
+				left->col = 0;
+				left->endCol = 0;
 				break;
 			}
 			case Lexer::TokenType::MINUS_GT: {
@@ -88,6 +96,7 @@ HasClassIdNode *loadWhenCondition(in_func, size_t &i, HasClassIdNode *value) {
 
 HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token startTok = *token;
 	uint32_t firstLine = token->line;
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
@@ -161,7 +170,9 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 					    "value", "Add an 'else -> ...' branch to handle "
 					    "unmatched cases when evaluated as an expression");
 				}
-				return context.whenNodePool.push(firstLine, value, mainIfNode);
+				auto whenNode = context.whenNodePool.push(firstLine, value, mainIfNode);
+				whenNode->setSpan(startTok, *token);
+				return whenNode;
 			}
 			case Lexer::TokenType::ELSE: {
 				if (loadedElse) {
@@ -187,10 +198,14 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 				loadedElse = true;
 				if (currentIfNode == nullptr) {
 					IfNode *ifNode = context.ifPool.push(token->line, false);
+					ifNode->col = 0;
+					ifNode->endCol = 0;
 					currentIfNode = ifNode;
 					mainIfNode = ifNode;
 					ifNode->condition =
 					    context.constValuePool.push(token->line, true);
+					ifNode->condition->col = 0;
+					ifNode->condition->endCol = 0;
 					loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true);
 					break;
 				}
@@ -218,6 +233,8 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 				token = &context.tokens[i];
 				IfNode *ifNode =
 				    context.ifPool.push(token->line, mustReturnValue);
+				ifNode->col = 0;
+				ifNode->endCol = 0;
 				ifNode->condition = condition;
 				if (currentIfNode == nullptr) {
 					mainIfNode = ifNode;
@@ -232,7 +249,7 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 				for (auto &cast : ifNode->trueCasts) cast.apply();
 				loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true);
 				for (auto &cast : ifNode->trueCasts) cast.restore();
-				if (!ifNode->ifTrue.nodes.empty()) {
+				if (!ifNode->ifTrue.nodes.empty() && ifNode->ifTrue.nodes.back()) {
 					auto lastKind = ifNode->ifTrue.nodes.back()->kind;
 					if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
 						ifNode->trueBranchReturns = true;

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include "Node.hpp"
+#include "frontend/parser/ImplicitConversion.hpp"
 #include "frontend/parser/ParserContext.hpp"
 
 namespace Autolang {
@@ -42,7 +43,7 @@ enum class VarBranchStatus {
 
 template <typename Container>
 static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, DeclarationNode *targetDecl) {
-	if (nodes.empty()) return VarBranchStatus::UNMODIFIED;
+	if (nodes.empty() || !nodes.back()) return VarBranchStatus::UNMODIFIED;
 	auto lastKind = nodes.back()->kind;
 	if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
 		return VarBranchStatus::EXITS_EARLY;
@@ -62,12 +63,58 @@ static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, Decla
 static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCastInfo, 4> &activeGuardCasts) {
 	if (!node) return;
 
+	// Null coalescing guard analysis (e.g., val x = n ?: return)
+	auto extractElvisNodeLocal = [](ExprNode *n) -> NullCoalescingNode * {
+		if (!n) return nullptr;
+		if (n->kind == NodeType::NULL_COALESCING) {
+			return static_cast<NullCoalescingNode *>(n);
+		}
+		if (n->kind == NodeType::SET) {
+			auto *sn = static_cast<SetNode *>(n);
+			if (sn->value && sn->value->kind == NodeType::NULL_COALESCING) {
+				return static_cast<NullCoalescingNode *>(sn->value);
+			}
+		}
+		return nullptr;
+	};
+
+	auto *nc = extractElvisNodeLocal(node);
+	if (nc && nc->right) {
+		bool rightEndsEarly = (nc->right->kind == NodeType::SKIP || nc->right->kind == NodeType::RET || nc->right->kind == NodeType::THROW);
+		if (!rightEndsEarly && nc->right->kind == NodeType::BLOCK) {
+			auto *block = static_cast<BlockNode *>(nc->right);
+			if (!block->nodes.empty() && block->nodes.back()) {
+				auto lastKind = block->nodes.back()->kind;
+				rightEndsEarly = (lastKind == NodeType::SKIP || lastKind == NodeType::RET || lastKind == NodeType::THROW);
+			}
+		}
+		if (rightEndsEarly) {
+			auto extractRootVar = [](ExprNode *expr) -> DeclarationNode * {
+				if (!expr) return nullptr;
+				if (expr->kind == NodeType::VAR) return static_cast<VarNode *>(expr)->declaration;
+				if (expr->kind == NodeType::OPTIONAL_ACCESS) {
+					auto *opt = static_cast<OptionalAccessNode *>(expr);
+					if (opt->value && opt->value->kind == NodeType::VAR) return static_cast<VarNode *>(opt->value)->declaration;
+				}
+				return nullptr;
+			};
+			auto *targetDecl = extractRootVar(nc->left);
+			if (targetDecl) {
+				SmartCastInfo info;
+				info.declaration = targetDecl;
+				info.targetNullable = false;
+				info.apply();
+				activeGuardCasts.push_back(info);
+			}
+		}
+	}
+
 	// If statement flow analysis
 	if (node->kind == NodeType::IF) {
 		auto ifNode = static_cast<IfNode *>(node);
 		if (!ifNode->ifFalse) {
 			bool returns = ifNode->trueBranchReturns;
-			if (!returns && !ifNode->ifTrue.nodes.empty()) {
+			if (!returns && !ifNode->ifTrue.nodes.empty() && ifNode->ifTrue.nodes.back()) {
 				auto lastKind = ifNode->ifTrue.nodes.back()->kind;
 				returns = (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP);
 			}
@@ -86,7 +133,7 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 			}
 		} else if (ifNode->ifFalse) {
 			bool returns = ifNode->falseBranchReturns;
-			if (!returns && !ifNode->ifFalse->nodes.empty()) {
+			if (!returns && !ifNode->ifFalse->nodes.empty() && ifNode->ifFalse->nodes.back()) {
 				auto falseLastKind = ifNode->ifFalse->nodes.back()->kind;
 				returns = (falseLastKind == NodeType::RET || falseLastKind == NodeType::THROW || falseLastKind == NodeType::SKIP);
 			}
@@ -166,15 +213,25 @@ ExprNode *BlockNode::resolve(in_func) {
 			nodes.erase(nodes.begin() + i);
 			continue;
 		}
-		nodes[i] = nodes[i]->resolve(in_data);
-		if (nodes[i]->kind == NodeType::BLOCK) {
+		try {
+			nodes[i] = nodes[i]->resolve(in_data);
+		} catch (const ParserError &err) {
+			context.hasError = true;
+			context.logError(err);
+			nodes[i] = nullptr;
+			++i;
+			continue;
+		}
+		if (nodes[i] && nodes[i]->kind == NodeType::BLOCK) {
 			auto subBlock = static_cast<BlockNode *>(nodes[i]);
 			auto subNodes = std::move(subBlock->nodes);
 			nodes.erase(nodes.begin() + i);
 			nodes.insert(nodes.begin() + i, subNodes.begin(), subNodes.end());
 			continue;
 		}
-		checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts);
+		if (nodes[i]) {
+			checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts);
+		}
 		++i;
 	}
 	for (auto it = activeGuardCasts.rbegin(); it != activeGuardCasts.rend(); ++it) {
@@ -184,8 +241,10 @@ ExprNode *BlockNode::resolve(in_func) {
 }
 
 void BlockNode::rewrite(in_func, uint8_t *bytecodes) {
-	for (auto *node : nodes)
+	for (auto *node : nodes) {
+		if (!node) continue;
 		node->rewrite(in_data, bytecodes);
+	}
 }
 
 void BlockNode::refresh() {
@@ -231,6 +290,7 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
                               std::optional<ClassId> &currentClassId,
                               bool &nullable, bool &isStatic, bool &hasValue,
                               ClassDeclaration *&newClassDeclaration) {
+	if (!node) return;
 	switch (node->kind) {
 		case NodeType::CALL: {
 			node = node->optimize(in_data);
@@ -277,35 +337,74 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 			if (!hasValue) {
 				hasValue = true;
 			}
+			ClassId targetExpectedClassId = DefaultClass::nullClassId;
+			if (context.mustReturnValueNode) {
+				if (context.mustReturnValueNode->kind == NodeType::IF) {
+					targetExpectedClassId = static_cast<IfNode *>(context.mustReturnValueNode)->classId;
+				} else if (context.mustReturnValueNode->kind == NodeType::TRY_CATCH) {
+					targetExpectedClassId = static_cast<TryCatchNode *>(context.mustReturnValueNode)->classId;
+				} else if (context.mustReturnValueNode->kind == NodeType::CREATE_CLOSURE) {
+					auto *cn = static_cast<CreateClosureNode *>(context.mustReturnValueNode);
+					if (cn->classDeclaration && !cn->classDeclaration->inputClassId.empty() && cn->classDeclaration->inputClassId[0]) {
+						if (cn->classDeclaration->inputClassId[0]->classId) {
+							targetExpectedClassId = *cn->classDeclaration->inputClassId[0]->classId;
+						}
+					}
+				}
+			}
+			auto checkExpectedTarget = [&](HasClassIdNode *targetNode) {
+				if (targetExpectedClassId != DefaultClass::nullClassId && targetExpectedClassId != DefaultClass::anyClassId) {
+					bool ok = (targetNode->classId == targetExpectedClassId);
+					if (!ok && targetNode->classId != DefaultClass::nullClassId && targetExpectedClassId < compile.classes.size() && compile.classes[targetNode->classId]) {
+						ok = compile.classes[targetNode->classId]->inheritance.get(targetExpectedClassId) ||
+						     canImplicitConvert(in_data, targetExpectedClassId, targetNode);
+					}
+					if (!ok) {
+						targetNode->throwError("Type mismatch: expected '" +
+						              compile.classes[targetExpectedClassId]->getName(compile) +
+						              "' but found '" +
+						              compile.classes[targetNode->classId]->getName(compile) + "'",
+						              "Assigned expression type does not match target type.", "TYPE_MISMATCH");
+					}
+				}
+			};
 			if (!currentClassId) {
 				node = n->optimize(in_data);
 				n = static_cast<HasClassIdNode *>(node);
+				checkExpectedTarget(n);
 				currentClassId = n->classId;
 				break;
 			}
 			if (n->classDeclaration) {
 				node = n->optimize(in_data);
 				n = static_cast<HasClassIdNode *>(node);
+				checkExpectedTarget(n);
 				loadReturnValueClassId(in_data, line, currentClassId,
 				                       n->classId);
 				break;
 			}
 			if (n->classId == DefaultClass::nullClassId) {
-				if (compile.classes[*currentClassId]->genericBaseClassId ==
-				    DefaultClass::mapClassId) {
+				if (*currentClassId < compile.classes.size() && compile.classes[*currentClassId] &&
+				    compile.classes[*currentClassId]->genericBaseClassId == DefaultClass::mapClassId) {
 					node = context.createMapPool.push(
 					    node->line, nullptr,
 					    std::vector<
 					        std::pair<HasClassIdNode *, HasClassIdNode *>>{});
 					n = static_cast<HasClassIdNode *>(node);
+					n->classId = *currentClassId;
+				} else if (*currentClassId < compile.classes.size() && compile.classes[*currentClassId] &&
+				           compile.classes[*currentClassId]->genericBaseClassId == DefaultClass::setClassId) {
+					n->classId = *currentClassId;
 				}
-				n->classId = *currentClassId;
 				node = n->optimize(in_data);
 				n = static_cast<HasClassIdNode *>(node);
+				checkExpectedTarget(n);
+				loadReturnValueClassId(in_data, line, currentClassId, n->classId);
 				break;
 			}
 			node = n->optimize(in_data);
 			n = static_cast<HasClassIdNode *>(node);
+			checkExpectedTarget(n);
 			loadReturnValueClassId(in_data, line, currentClassId, n->classId);
 			break;
 		}
@@ -315,27 +414,67 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 			if (!hasValue) {
 				hasValue = true;
 			}
+			ClassId targetExpectedClassId = DefaultClass::nullClassId;
+			if (context.mustReturnValueNode) {
+				if (context.mustReturnValueNode->kind == NodeType::IF) {
+					targetExpectedClassId = static_cast<IfNode *>(context.mustReturnValueNode)->classId;
+				} else if (context.mustReturnValueNode->kind == NodeType::TRY_CATCH) {
+					targetExpectedClassId = static_cast<TryCatchNode *>(context.mustReturnValueNode)->classId;
+				} else if (context.mustReturnValueNode->kind == NodeType::CREATE_CLOSURE) {
+					auto *cn = static_cast<CreateClosureNode *>(context.mustReturnValueNode);
+					if (cn->classDeclaration && !cn->classDeclaration->inputClassId.empty() && cn->classDeclaration->inputClassId[0]) {
+						if (cn->classDeclaration->inputClassId[0]->classId) {
+							targetExpectedClassId = *cn->classDeclaration->inputClassId[0]->classId;
+						}
+					}
+				}
+			}
+			auto checkExpectedTarget = [&](HasClassIdNode *targetNode) {
+				if (targetExpectedClassId != DefaultClass::nullClassId && targetExpectedClassId != DefaultClass::anyClassId) {
+					bool ok = (targetNode->classId == targetExpectedClassId);
+					if (!ok && targetNode->classId != DefaultClass::nullClassId && targetExpectedClassId < compile.classes.size() && compile.classes[targetNode->classId]) {
+						ok = compile.classes[targetNode->classId]->inheritance.get(targetExpectedClassId) ||
+						     canImplicitConvert(in_data, targetExpectedClassId, targetNode);
+					}
+					if (!ok) {
+						targetNode->throwError("Type mismatch: expected '" +
+						              compile.classes[targetExpectedClassId]->getName(compile) +
+						              "' but found '" +
+						              compile.classes[targetNode->classId]->getName(compile) + "'",
+						              "Assigned expression type does not match target type.", "TYPE_MISMATCH");
+					}
+				}
+			};
 			if (!currentClassId) {
 				node = n->optimize(in_data);
 				n = static_cast<HasClassIdNode *>(node);
+				checkExpectedTarget(n);
 				currentClassId = n->classId;
 				break;
 			}
 			if (n->classDeclaration) {
 				node = n->optimize(in_data);
 				n = static_cast<HasClassIdNode *>(node);
+				checkExpectedTarget(n);
 				loadReturnValueClassId(in_data, line, currentClassId,
 				                       n->classId);
 				break;
 			}
 			if (n->classId == DefaultClass::nullClassId) {
-				n->classId = *currentClassId;
+				ClassId expectedBase = (node->kind == NodeType::CREATE_ARRAY) ? DefaultClass::arrayClassId : DefaultClass::mapClassId;
+				if (*currentClassId < compile.classes.size() && compile.classes[*currentClassId] &&
+				    compile.classes[*currentClassId]->genericBaseClassId == expectedBase) {
+					n->classId = *currentClassId;
+				}
 				node = n->optimize(in_data);
 				n = static_cast<HasClassIdNode *>(node);
+				checkExpectedTarget(n);
+				loadReturnValueClassId(in_data, line, currentClassId, n->classId);
 				return;
 			}
 			node = n->optimize(in_data);
 			n = static_cast<HasClassIdNode *>(node);
+			checkExpectedTarget(n);
 			loadReturnValueClassId(in_data, line, currentClassId, n->classId);
 			break;
 		}
@@ -545,7 +684,7 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				break;
 			}
 
-			if (context.mustReturnValueNode->kind != NodeType::CREATE_CLOSURE) {
+			if (!context.mustReturnValueNode || context.mustReturnValueNode->kind != NodeType::CREATE_CLOSURE) {
 				auto &closureBody = context.currentClosureNode->body;
 				if (n->value) {
 					if (closureBody.autoCastToFloat) {
@@ -678,13 +817,16 @@ void BlockNode::loadClassAndOptimize(in_func) {
 	SmallVector<SmartCastInfo, 4> activeGuardCasts;
 	for (size_t i = 0; i < nodes.size(); ++i) {
 		auto *&node = nodes[i];
+		if (!node) continue;
 		if (i < nodes.size() - 1) {
 			node = node->optimize(in_data);
 		} else {
 			loadClassNode(in_data, node, currentClassId, nullable, isStatic,
 			              hasValue, newClassDeclaration);
 		}
-		checkAndApplyGuardCasts(in_data, node, activeGuardCasts);
+		if (node) {
+			checkAndApplyGuardCasts(in_data, node, activeGuardCasts);
+		}
 	}
 	for (auto it = activeGuardCasts.rbegin(); it != activeGuardCasts.rend(); ++it) {
 		it->restore();
@@ -712,7 +854,7 @@ void BlockNode::loadClassAndOptimize(in_func) {
 			if (nullable) {
 				n->nullable = true;
 			}
-			bool branchEndsEarly = !nodes.empty() && (nodes.back()->kind == NodeType::THROW || nodes.back()->kind == NodeType::RET || nodes.back()->kind == NodeType::SKIP);
+			bool branchEndsEarly = !nodes.empty() && nodes.back() && (nodes.back()->kind == NodeType::THROW || nodes.back()->kind == NodeType::RET || nodes.back()->kind == NodeType::SKIP);
 			if (!currentClassId) {
 				if (!n->mustReturnValue || nullable || branchEndsEarly) {
 					return;
@@ -744,7 +886,7 @@ void BlockNode::loadClassAndOptimize(in_func) {
 			if (nullable) {
 				n->nullable = true;
 			}
-			bool branchEndsEarly = !nodes.empty() && (nodes.back()->kind == NodeType::THROW || nodes.back()->kind == NodeType::RET || nodes.back()->kind == NodeType::SKIP);
+			bool branchEndsEarly = !nodes.empty() && nodes.back() && (nodes.back()->kind == NodeType::THROW || nodes.back()->kind == NodeType::RET || nodes.back()->kind == NodeType::SKIP);
 			if (!currentClassId) {
 				if (!n->mustReturnValue || nullable || branchEndsEarly) {
 					return;
@@ -840,13 +982,20 @@ ExprNode *BlockNode::optimize(in_func) {
 	}
 	SmallVector<SmartCastInfo, 4> activeGuardCasts;
 	for (size_t i = 0; i < nodes.size(); ++i) {
-		nodes[i] = nodes[i]->optimize(in_data);
-		checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts);
+		if (!nodes[i]) continue;
+		try {
+			nodes[i] = nodes[i]->optimize(in_data);
+			checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts);
+		} catch (const ParserError &err) {
+			context.hasError = true;
+			context.logError(err);
+			nodes[i] = nullptr;
+		}
 	}
 	for (auto it = activeGuardCasts.rbegin(); it != activeGuardCasts.rend(); ++it) {
 		it->restore();
 	}
-	if (!nodes.empty()) {
+	if (!nodes.empty() && nodes.back() != nullptr) {
 		auto *lastNode = nodes.back();
 		switch (lastNode->kind) {
 			case NodeType::VAR:
@@ -935,6 +1084,7 @@ void BlockNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	if (context.mustReturnValueNode) {
 		for (size_t i = 0; i < nodes.size(); ++i) {
 			auto *node = nodes[i];
+			if (!node) continue;
 			if (i < nodes.size() - 1) {
 				node->putBytecodesIfMustBeCalled(in_data, bytecodes);
 				continue;
@@ -1341,16 +1491,18 @@ void BlockNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		return;
 	}
 	for (auto *node : nodes) {
+		if (!node) continue;
 		node->putBytecodesIfMustBeCalled(in_data, bytecodes);
 	}
 }
 
 ExprNode *BlockNode::copy(in_func) {
 	BlockNode *newNode = context.blockNodePool.push(line);
+	newNode->copySpanFrom(this);
 	newNode->mode = mode;
 	newNode->nodes.reserve(nodes.size());
 	for (auto &node : nodes) {
-		newNode->nodes.push_back(node->copy(in_data));
+		newNode->nodes.push_back(node ? node->copy(in_data) : nullptr);
 	}
 	newNode->hasValueAllCases = hasValueAllCases;
 	newNode->autoCastToFloat = autoCastToFloat;

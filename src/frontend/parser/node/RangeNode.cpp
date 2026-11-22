@@ -66,9 +66,11 @@ void RangeNode::rewrite(in_func, uint8_t *bytecodes) {
 }
 
 ExprNode *RangeNode::copy(in_func) {
-	return context.rangeNode.push(
+	auto newNode = context.rangeNode.push(
 	    line, static_cast<HasClassIdNode *>(from->copy(in_data)),
 	    static_cast<HasClassIdNode *>(to->copy(in_data)), lessThan);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 RangeNode::~RangeNode() {

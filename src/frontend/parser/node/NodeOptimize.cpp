@@ -20,6 +20,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 				    globalNode->declaration->tokenIndex <= tokenIndex) {
 					if (static_cast<AccessNode *>(globalNode)->nullable)
 						static_cast<AccessNode *>(globalNode)->nullable = nullable;
+					globalNode->copySpanFrom(this);
 					ExprNode::deleteNode(this);
 					return globalNode;
 				}
@@ -31,15 +32,19 @@ ExprNode *UnknowNode::resolve(in_func) {
 			auto it = context.globalFunction.find(nameId);
 			if (it != context.globalFunction.end()) {
 				funcs[0] = &it->second;
-				return context.functionAccessPool.push(line, nullptr, nameId, 1,
-				                                       nullptr, funcs);
+				auto res = context.functionAccessPool.push(line, nullptr, nameId, 1,
+				                                           nullptr, funcs);
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 
 		{
 			auto it = context.constValue.find(nameId);
 			if (it != context.constValue.end()) {
-				return it->second;
+				auto res = context.constValuePool.push(line, it->second->obj, it->second->id);
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 
@@ -52,6 +57,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 		auto it = context.defaultClassMap.find(nameId);
 		if (it != context.defaultClassMap.end()) {
 			auto result = context.classAccessPool.push(line, it->second, this->explicitNullable);
+			result->copySpanFrom(this);
 			return result;
 		}
 	}
@@ -60,6 +66,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 		auto it = context.typealiasMap.find(nameId);
 		if (it != context.typealiasMap.end()) {
 			auto result = context.classAccessPool.push(line, *(it->second->classDeclaration->classId), this->explicitNullable);
+			result->copySpanFrom(this);
 			return result;
 		}
 	}
@@ -68,6 +75,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 		auto it = context.classAliasMap.find(context.lexerString[nameId]);
 		if (it != context.classAliasMap.end()) {
 			auto result = context.classAccessPool.push(line, it->second, this->explicitNullable);
+			result->copySpanFrom(this);
 			return result;
 		}
 	}
@@ -86,6 +94,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 				// }
 				if (static_cast<AccessNode *>(correctNode)->nullable)
 					static_cast<AccessNode *>(correctNode)->nullable = nullable;
+				correctNode->copySpanFrom(this);
 				ExprNode::deleteNode(this);
 				return correctNode;
 			}
@@ -94,7 +103,11 @@ ExprNode *UnknowNode::resolve(in_func) {
 		{
 			auto it = classInfo->constValue.find(nameId);
 			if (it != classInfo->constValue.end()) {
-				return it->second;
+				auto *srcConst = it->second;
+				auto *res = context.constValuePool.push(line, srcConst->obj, srcConst->id);
+				res->classId = srcConst->classId;
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 
@@ -110,6 +123,8 @@ ExprNode *UnknowNode::resolve(in_func) {
 					funcs[count++] = &it->second;
 					caller = context.varPool.push(
 					    line, classInfo->declarationThis, false, false);
+					caller->col = 0;
+					caller->endCol = 0;
 				}
 			}
 
@@ -121,8 +136,10 @@ ExprNode *UnknowNode::resolve(in_func) {
 			}
 
 			if (count) {
-				return context.functionAccessPool.push(line, caller, nameId,
-				                                       count, nullptr, funcs);
+				auto res = context.functionAccessPool.push(line, caller, nameId,
+				                                           count, nullptr, funcs);
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 
@@ -135,6 +152,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 				    globalNode->declaration->tokenIndex <= tokenIndex) {
 					if (static_cast<AccessNode *>(globalNode)->nullable)
 						static_cast<AccessNode *>(globalNode)->nullable = nullable;
+					globalNode->copySpanFrom(this);
 					ExprNode::deleteNode(this);
 					return globalNode;
 				}
@@ -146,15 +164,19 @@ ExprNode *UnknowNode::resolve(in_func) {
 			auto it = context.globalFunction.find(nameId);
 			if (it != context.globalFunction.end()) {
 				funcs[0] = &it->second;
-				return context.functionAccessPool.push(line, nullptr, nameId, 1,
-				                                       nullptr, funcs);
+				auto res = context.functionAccessPool.push(line, nullptr, nameId, 1,
+				                                           nullptr, funcs);
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 
 		{
 			auto it = context.constValue.find(nameId);
 			if (it != context.constValue.end()) {
-				return it->second;
+				auto res = context.constValuePool.push(line, it->second->obj, it->second->id);
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 
@@ -167,6 +189,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 				    globalNode->declaration->tokenIndex <= tokenIndex) {
 					if (static_cast<AccessNode *>(globalNode)->nullable)
 						static_cast<AccessNode *>(globalNode)->nullable = nullable;
+					globalNode->copySpanFrom(this);
 					ExprNode::deleteNode(this);
 					return globalNode;
 				}
@@ -185,6 +208,7 @@ ExprNode *UnknowNode::resolve(in_func) {
 				} else {
 					if (static_cast<AccessNode *>(varNode)->nullable)
 						static_cast<AccessNode *>(varNode)->nullable = nullable;
+					varNode->copySpanFrom(this);
 					ExprNode::deleteNode(this);
 					return varNode;
 				}
@@ -202,15 +226,24 @@ ExprNode *UnknowNode::resolve(in_func) {
 		auto declNode = context.makeDeclarationNode(
 		    in_data, line, nameId, name, nullptr, /*isVal=*/false,
 		    isGlobal, /*nullable=*/true, /*addToScope=*/true, /*loadId=*/true);
+		declNode->copySpanFrom(this);
 		declNode->tokenIndex = tokenIndex;
 		declNode->mustInferenceNullable = true;
 		auto varNode = context.varPool.push(line, declNode, true, true);
 		varNode->isInitDeclaration = true;
+		varNode->copySpanFrom(this);
 		ExprNode::deleteNode(this);
 		return varNode;
 	}
-	throwError("Cannot find variable or symbol '" + std::string(context.lexerString[nameId]) +
-	           "'", "Check symbol spelling, ensure it is in scope or declared before usage.");
+	uint32_t errLine = (tokenIndex < context.tokens.size()) ? context.tokens[tokenIndex].line : line;
+	uint32_t errCol = (tokenIndex < context.tokens.size()) ? context.tokens[tokenIndex].col : (col ? col : 1);
+	uint32_t errEndLine = (tokenIndex < context.tokens.size()) ? context.tokens[tokenIndex].endLine : (endLine ? endLine : errLine);
+	uint32_t errEndCol = (tokenIndex < context.tokens.size()) ? context.tokens[tokenIndex].endCol : (endCol ? endCol : errCol + 1);
+	ParserContext::mode = mode;
+	throw ParserError(errLine, errCol, errEndLine, errEndCol,
+	    "Cannot find variable or symbol '" + std::string(context.lexerString[nameId]) + "'",
+	    "Check symbol spelling, ensure it is in scope or declared before usage.",
+	    "UNRESOLVED_NAME");
 }
 
 ExprNode *UnknowNode::copy(in_func) {
@@ -219,27 +252,34 @@ ExprNode *UnknowNode::copy(in_func) {
 		auto funcInfo = context.functionInfo[contextCallFuncId];
 		auto genericDeclaration = funcInfo->findGenericDeclaration(nameId);
 		if (genericDeclaration) {
-			return context.classAccessPool.push(line,
-			                                    genericDeclaration->classId);
+			auto res = context.classAccessPool.push(line,
+			                                        genericDeclaration->classId);
+			res->copySpanFrom(this);
+			return res;
 		}
 	}
 	if (contextCallClassId) {
 		switch (nameId) {
 			case lexerId__CLASS__: {
-				return context.constValuePool.push(
-				    0, context.getCurrentClass(in_data)->getName(compile));
+				auto res = context.constValuePool.push(
+				    line, context.getCurrentClass(in_data)->getName(compile));
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 		auto classInfo = context.classInfo[*contextCallClassId];
 		auto genericDeclaration = classInfo->findGenericDeclaration(nameId);
 		if (genericDeclaration) {
-			return context.classAccessPool.push(line,
-			                                    genericDeclaration->classId);
+			auto res = context.classAccessPool.push(line,
+			                                        genericDeclaration->classId);
+			res->copySpanFrom(this);
+			return res;
 		}
 	}
 	auto newNode = context.unknowNodePool.push(line, tokenIndex, context.currentClassId,
 	                                           contextCallFuncId, nameId, nullable,
 	                                           justFindStaticMember, forceGlobal);
+	newNode->copySpanFrom(this);
 	newNode->autoDeclare = autoDeclare;
 	return newNode;
 }
@@ -262,23 +302,35 @@ ExprNode *WhileNode::optimize(in_func) {
 		case Autolang::DefaultClass::intClassId: {
 			auto zeroNode =
 			    context.constValuePool.push(condition->line, (int64_t)0);
+			zeroNode->col = 0;
+			zeroNode->endCol = 0;
 			auto binaryNode = context.binaryNodePool.push(
 			    condition->line, 0, context.currentClassId,
 			    Lexer::TokenType::NOTEQ, condition, zeroNode);
+			binaryNode->col = 0;
+			binaryNode->endCol = 0;
 			auto resolved = binaryNode->resolve(in_data);
 			condition =
 			    static_cast<HasClassIdNode *>(resolved->optimize(in_data));
+			condition->col = 0;
+			condition->endCol = 0;
 			break;
 		}
 		case Autolang::DefaultClass::floatClassId: {
 			auto zeroNode =
 			    context.constValuePool.push(condition->line, (double)0.0);
+			zeroNode->col = 0;
+			zeroNode->endCol = 0;
 			auto binaryNode = context.binaryNodePool.push(
 			    condition->line, 0, context.currentClassId,
 			    Lexer::TokenType::NOTEQ, condition, zeroNode);
+			binaryNode->col = 0;
+			binaryNode->endCol = 0;
 			auto resolved = binaryNode->resolve(in_data);
 			condition =
 			    static_cast<HasClassIdNode *>(resolved->optimize(in_data));
+			condition->col = 0;
+			condition->endCol = 0;
 			break;
 		}
 		default:
@@ -296,6 +348,7 @@ ExprNode *WhileNode::optimize(in_func) {
 
 ExprNode *WhileNode::copy(in_func) {
 	auto newNode = context.whilePool.push(line);
+	newNode->copySpanFrom(this);
 	newNode->condition =
 	    static_cast<HasClassIdNode *>(condition->copy(in_data));
 	newNode->trueCasts = trueCasts;
@@ -364,6 +417,10 @@ ExprNode *ReturnNode::optimize(in_func) {
 						    value->line, nullptr,
 						    std::vector<std::pair<HasClassIdNode *,
 						                          HasClassIdNode *>>{});
+						value->classId = func->returnId;
+					} else if (compile.classes[func->returnId]->genericBaseClassId ==
+					           DefaultClass::setClassId) {
+						value->classId = func->returnId;
 					} else if (canImplicitConvert(in_data, func->returnId, value)) {
 						auto converted = tryImplicitConversion(in_data, func->returnId, value, line);
 						if (converted) {
@@ -371,9 +428,8 @@ ExprNode *ReturnNode::optimize(in_func) {
 							return this;
 						}
 					}
-					value->classId = func->returnId;
 					value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-					return this;
+					break;
 				}
 				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 				break;
@@ -390,22 +446,24 @@ ExprNode *ReturnNode::optimize(in_func) {
 					break;
 				}
 				if (value->classId == DefaultClass::nullClassId) {
-					if (canImplicitConvert(in_data, func->returnId, value)) {
+					ClassId expectedBase = (value->kind == NodeType::CREATE_ARRAY) ? DefaultClass::arrayClassId : DefaultClass::mapClassId;
+					if (compile.classes[func->returnId]->genericBaseClassId == expectedBase) {
+						value->classId = func->returnId;
+					} else if (canImplicitConvert(in_data, func->returnId, value)) {
 						auto converted = tryImplicitConversion(in_data, func->returnId, value, line);
 						if (converted) {
 							value = converted;
 							return this;
 						}
 					}
-					value->classId = func->returnId;
 					value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-					return this;
+					break;
 				}
 				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 				break;
 			}
 			case NodeType::FUNCTION_ACCESS: {
-				if (func->returnId != DefaultClass::nullClassId) {
+				if (func->returnId == DefaultClass::functionClassId && funcInfo->returnClass != nullptr) {
 					value->classDeclaration = funcInfo->returnClass;
 					value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 					return this;
@@ -416,7 +474,8 @@ ExprNode *ReturnNode::optimize(in_func) {
 			case NodeType::CREATE_CLOSURE: {
 				auto n = static_cast<CreateClosureNode *>(value);
 				if (n->mustInfer &&
-				    func->returnId != DefaultClass::nullClassId) {
+				    func->returnId == DefaultClass::functionClassId &&
+				    funcInfo->returnClass != nullptr) {
 					n->inferFrom(in_data, funcInfo->returnClass);
 					value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 					return this;
@@ -435,7 +494,9 @@ ExprNode *ReturnNode::optimize(in_func) {
 					}
 					return this;
 				}
-				value->classId = func->returnId;
+				if (func->returnId != DefaultClass::anyClassId) {
+					value->classId = func->returnId;
+				}
 				n->nullable =
 				    func->functionFlags & FunctionFlags::FUNC_RETURN_NULLABLE;
 
@@ -456,7 +517,9 @@ ExprNode *ReturnNode::optimize(in_func) {
 					}
 					return this;
 				}
-				value->classId = func->returnId;
+				if (func->returnId != DefaultClass::anyClassId) {
+					value->classId = func->returnId;
+				}
 				n->nullable =
 				    func->functionFlags & FunctionFlags::FUNC_RETURN_NULLABLE;
 				if (func->returnId == DefaultClass::functionClassId) {
@@ -519,10 +582,18 @@ ExprNode *ReturnNode::optimize(in_func) {
 		if (compile.classes[value->classId]->inheritance.get(func->returnId)) {
 			return this;
 		}
-		if ((value->classId == DefaultClass::intClassId &&
-		     func->returnId == DefaultClass::floatClassId) ||
-		    (value->classId == DefaultClass::floatClassId &&
-		     func->returnId == DefaultClass::intClassId)) {
+		if (value->classId == DefaultClass::intClassId &&
+		    func->returnId == DefaultClass::floatClassId) {
+			auto castNode = context.castPool.push(value, func->returnId);
+			value = static_cast<HasClassIdNode *>(castNode->resolve(in_data));
+			if (value != castNode) {
+				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+			}
+			return this;
+		}
+		if (funcInfo->inferenceNode != this &&
+		    value->classId == DefaultClass::floatClassId &&
+		    func->returnId == DefaultClass::intClassId) {
 			auto castNode = context.castPool.push(value, func->returnId);
 			value = static_cast<HasClassIdNode *>(castNode->resolve(in_data));
 			if (value != castNode) {
@@ -547,9 +618,11 @@ ExprNode *ReturnNode::optimize(in_func) {
 }
 
 ExprNode *ReturnNode::copy(in_func) {
-	return context.returnPool.push(
+	auto newNode = context.returnPool.push(
 	    line, context.currentFunctionId,
 	    value ? static_cast<HasClassIdNode *>(value->copy(in_data)) : nullptr);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 } // namespace Autolang

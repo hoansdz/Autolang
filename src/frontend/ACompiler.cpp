@@ -138,7 +138,7 @@ void ACompiler::loadSource(LibraryData *library) {
 		}
 		state = CompilerState::CT_ANALYZED;
 	} catch (const ParserError &err) {
-		context.logError(err.line, err.message, err.hint);
+		context.logError(err);
 		state = CompilerState::CT_ERROR;
 	}
 }
@@ -290,6 +290,18 @@ void ACompiler::loadMainSource(LibraryData *library) {
 	lexerData(in_data, *this, library, &importOffset);
 	library->rawData.clear();
 
+	if (!autoImportStr.empty()) {
+		uint32_t autoImportLen = static_cast<uint32_t>(autoImportStr.size());
+		for (auto &tok : library->lexerContext.tokens) {
+			if (tok.line == 1 && tok.col > autoImportLen) {
+				tok.col -= autoImportLen;
+				if (tok.endCol > autoImportLen) {
+					tok.endCol -= autoImportLen;
+				}
+			}
+		}
+	}
+
 	if (mainSource->lexerContext.hasError) {
 		state = CompilerState::CT_ERROR;
 		return;
@@ -308,7 +320,7 @@ void ACompiler::loadMainSource(LibraryData *library) {
 			library->dependencies[lib->path] = lib;
 		}
 	} catch (const ParserError &err) {
-		context.logError(err.line, err.message, err.hint);
+		context.logError(err);
 		state = CompilerState::CT_ERROR;
 		context.currentClassId = std::nullopt;
 		context.currentFunctionId = context.mainFunctionId;
@@ -477,12 +489,19 @@ void ACompiler::generateBytecodes() {
 			std::cerr << "Unexpected exception: " << err.what() << '\n';
 		} catch (const ParserError &err) {
 			context.hasError = true;
-			context.logError(err.line, err.message, err.hint);
+			context.logError(err);
+			context.annotationFlags = 0;
+			context.modifierflags = 0;
 			if (i >= context.tokens.size())
 				break;
 			uint32_t line = context.tokens[i].line;
-			Lexer::Token *token;
+			Lexer::Token *token = &context.tokens[i];
 			int32_t countScope = 0;
+			
+			// Check current token
+			if (token->type == Lexer::TokenType::LBRACE) ++countScope;
+			else if (token->type == Lexer::TokenType::RBRACE) --countScope;
+			
 			while (nextTokenSameLine(&token, context.tokens, i, line)) {
 				switch (token->type) {
 					case Lexer::TokenType::LBRACE: {
@@ -511,6 +530,12 @@ void ACompiler::generateBytecodes() {
 							break;
 						}
 					}
+				}
+			} else {
+				// Nếu không nằm trong khối lệnh, tìm đến cuối dòng
+				uint32_t line = context.tokens[i].line;
+				Lexer::Token *nextTokenPtr;
+				while (nextTokenSameLine(&nextTokenPtr, context.tokens, i, line)) {
 				}
 			}
 		finishedCatch:;
@@ -549,6 +574,8 @@ void ACompiler::generateBytecodes() {
 				auto callMainNode = context.callNodePool.push(
 				    1, 0, std::nullopt, nullptr, mainNameId,
 				    std::vector<HasClassIdNode *>(), false, false, false);
+				callMainNode->col = 0;
+				callMainNode->endCol = 0;
 				mainFuncInfo->body.nodes.push_back(callMainNode);
 			}
 		}
@@ -674,6 +701,10 @@ void ACompiler::generateBytecodes() {
 			ParserContext::mode = node->mode;
 			node = node->resolve(in_data);
 			node = node->optimize(in_data);
+		}
+		if (context.hasError) {
+			state = CompilerState::CT_ERROR;
+			return;
 		}
 
 		printDebug("Start put bytecodes constructor");
@@ -801,12 +832,22 @@ void ACompiler::generateBytecodes() {
 		auto mainFuncInfo = context.getMainFunctionInfo(in_data);
 		mainFunc->path = mainSource->path.c_str();
 		for (auto *&node : mainFuncInfo->body.nodes) {
+			if (!node) continue;
 			ParserContext::mode = node->mode;
-			node = node->resolve(in_data);
+			try {
+				node = node->resolve(in_data);
+			} catch (const ParserError &err) {
+				context.hasError = true;
+				context.logError(err);
+				node = nullptr;
+			}
 		}
 		context.currentAllOpcodeLine = &compile.allOpcodeLines;
 		mainFuncInfo->body.optimize(in_data);
-		printDebug("Start put bytecodes in functions");
+		if (context.hasError) {
+			state = CompilerState::CT_ERROR;
+			return;
+		}
 		for (size_t i = 0; i < context.newFunctions.getSize(); ++i) {
 			auto *node = context.newFunctions[i];
 			if (node->contextCallClassId) {
@@ -846,6 +887,29 @@ void ACompiler::generateBytecodes() {
 					funcInfo->body.nodes[0] = funcInfo->inferenceNode->value;
 				}
 			}
+			context.currentClassId = std::nullopt;
+		}
+		if (context.hasError) {
+			state = CompilerState::CT_ERROR;
+			return;
+		}
+		printDebug("Start put bytecodes in functions");
+		for (size_t i = 0; i < context.newFunctions.getSize(); ++i) {
+			auto *node = context.newFunctions[i];
+			if (node->contextCallClassId) {
+				auto classInfo = context.classInfo[*node->contextCallClassId];
+				if (classInfo->genericData)
+					continue;
+			}
+			auto func = compile.functions[node->id];
+			auto funcInfo = context.functionInfo[node->id];
+			if (func->functionFlags & FunctionFlags::FUNC_SKIP_LOAD) {
+				continue;
+			}
+			if (func->functionFlags & FunctionFlags::FUNC_IS_NATIVE)
+				continue;
+			context.currentFunctionId = func->id;
+			context.currentClassId = node->contextCallClassId;
 			context.currentBytecodePos = compile.allBytecodes.size();
 			context.currentOpcodeIndex = compile.allOpcodeLines.size();
 			func->bytecodes.offset = context.currentBytecodePos;
@@ -938,7 +1002,7 @@ void ACompiler::generateBytecodes() {
 		// printDebug("TOTAL FUNC IN MAP: " + std::to_string(total));
 	} catch (const ParserError &err) {
 		context.hasError = true;
-		context.logError(err.line, err.message, err.hint);
+		context.logError(err);
 	} catch (const std::exception &err) {
 		context.hasError = true;
 		std::cerr << "Unexpected exception: " << err.what() << '\n';
@@ -1100,6 +1164,12 @@ void ACompiler::setFileBasePath(const std::string &path) {
 
 void ACompiler::refresh() {
 	AUTOLANG_PROFILE_MARK("Cleanup: Refresh Start");
+	// ParserContext::refresh khôi phục lexerString từ stdLexerString, vốn chỉ
+	// được chụp trong loadBuiltInFunctions. Gọi refresh() trên compiler chưa
+	// nạp thư viện sẵn có sẽ xóa trắng bảng chuỗi -> nạp trước.
+	if (!loadedBuiltIn && state != CompilerState::CT_ERROR) {
+		loadBuiltInFunctions();
+	}
 	parserContext.refresh(vm.data);
 	freeData(vm.data, parserContext);
 	if (mainSource) {
@@ -1158,6 +1228,8 @@ ACompiler::ACompiler(ACompilerConfig config) {
 	    static_cast<uint32_t>(FunctionFlags::FUNC_IS_STATIC));
 	parserContext.functionInfo.push_back(
 	    parserContext.functionInfoAllocator.push());
+	parserContext.mainFunctionId = vm.data.mainFunctionId;
+	parserContext.gotoFunction(vm.data.mainFunctionId);
 	// Autolang::DefaultClass::init(vm.data);
 	// Autolang::DefaultFunction::init(vm.data);
 
@@ -1210,6 +1282,7 @@ ACompiler::~ACompiler() {
 	parserContext.refresh(vm.data);
 	if (mainSource) {
 		mainSource->lexerContext.refresh();
+		mainSource = nullptr;
 	}
 	vm.data.destroy();
 	if (exceptionMessage) {
@@ -2226,6 +2299,22 @@ std::vector<ScopeFunctionMeta> ACompiler::getScopeFunctions() const {
 	return ReflectionEngine::getScopeFunctions<NativeReflectionAdapter>(*this);
 }
 
+CheckResult ACompiler::checkScript(const std::string &code) {
+	return ReflectionEngine::checkScript<NativeReflectionAdapter>(*this, code);
+}
+
+std::optional<ScriptSymbols> ACompiler::getScriptSymbols(const std::string &code) {
+	return ReflectionEngine::getScriptSymbols<NativeReflectionAdapter>(*this, code);
+}
+
+std::optional<TypeMeta> ACompiler::typeOf(const std::string &code, uint32_t line, uint32_t col) {
+	return ReflectionEngine::typeOf<NativeReflectionAdapter>(*this, code, line, col);
+}
+
+std::vector<VarMeta> ACompiler::scopeAt(const std::string &code, uint32_t line, uint32_t col) {
+	return ReflectionEngine::scopeAt<NativeReflectionAdapter>(*this, code, line, col);
+}
+
 #ifdef __PYBIND11__
 py::object ACompiler::getLibrariesPy() const {
 	return ReflectionEngine::getLibraries<PyReflectionAdapter>(*this);
@@ -2257,6 +2346,22 @@ py::object ACompiler::getIntrinsicFunctionsPy() const {
 
 py::object ACompiler::getScopeFunctionsPy() const {
 	return ReflectionEngine::getScopeFunctions<PyReflectionAdapter>(*this);
+}
+
+py::dict ACompiler::checkScriptPy(const std::string &code) {
+	return ReflectionEngine::checkScript<PyReflectionAdapter>(*this, code);
+}
+
+py::object ACompiler::getScriptSymbolsPy(const std::string &code) {
+	return ReflectionEngine::getScriptSymbols<PyReflectionAdapter>(*this, code);
+}
+
+py::object ACompiler::typeOfPy(const std::string &code, uint32_t line, uint32_t col) {
+	return ReflectionEngine::typeOf<PyReflectionAdapter>(*this, code, line, col);
+}
+
+py::list ACompiler::scopeAtPy(const std::string &code, uint32_t line, uint32_t col) {
+	return ReflectionEngine::scopeAt<PyReflectionAdapter>(*this, code, line, col);
 }
 #endif
 

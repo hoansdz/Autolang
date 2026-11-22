@@ -91,6 +91,7 @@ ExprNode *PairNode::copy(in_func) {
 	auto newNode = context.pairPool.push(
 	    line, static_cast<HasClassIdNode *>(first->copy(in_data)),
 	    static_cast<HasClassIdNode *>(second->copy(in_data)));
+	newNode->copySpanFrom(this);
 	newNode->classDeclaration = nullptr;
 	newNode->classId = 0;
 	newNode->constructorFuncId = 0;

@@ -61,7 +61,7 @@ ExprNode *NullCoalescingNode::optimize(in_func) {
 	bool rightEndsEarly = (right->kind == NodeType::SKIP || right->kind == NodeType::RET || right->kind == NodeType::THROW);
 	if (!rightEndsEarly && right->kind == NodeType::BLOCK) {
 		auto block = static_cast<BlockNode *>(right);
-		if (!block->nodes.empty()) {
+		if (!block->nodes.empty() && block->nodes.back()) {
 			auto lastKind = block->nodes.back()->kind;
 			rightEndsEarly = (lastKind == NodeType::SKIP || lastKind == NodeType::RET || lastKind == NodeType::THROW);
 		}
@@ -111,7 +111,7 @@ void NullCoalescingNode::putBytecodes(in_func,
 	if (right->kind == NodeType::BLOCK) {
 		auto block = static_cast<BlockNode *>(right);
 		bool rightEndsEarly = false;
-		if (!block->nodes.empty()) {
+		if (!block->nodes.empty() && block->nodes.back()) {
 			auto lastKind = block->nodes.back()->kind;
 			rightEndsEarly = (lastKind == NodeType::SKIP || lastKind == NodeType::RET || lastKind == NodeType::THROW);
 		}
@@ -119,6 +119,7 @@ void NullCoalescingNode::putBytecodes(in_func,
 			block->putBytecodes(in_data, bytecodes);
 		} else {
 			for (size_t idx = 0; idx < block->nodes.size(); ++idx) {
+				if (!block->nodes[idx]) continue;
 				if (idx + 1 < block->nodes.size()) {
 					block->nodes[idx]->putBytecodesIfMustBeCalled(in_data, bytecodes);
 				} else {
@@ -157,9 +158,11 @@ void NullCoalescingNode::rewrite(in_func, uint8_t *bytecodes) {
 }
 
 ExprNode *NullCoalescingNode::copy(in_func) {
-	return context.nullCoalescingPool.push(
+	auto newNode = context.nullCoalescingPool.push(
 	    line, static_cast<HasClassIdNode *>(left->copy(in_data)),
 	    static_cast<HasClassIdNode *>(right->copy(in_data)));
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 NullCoalescingNode::~NullCoalescingNode() {

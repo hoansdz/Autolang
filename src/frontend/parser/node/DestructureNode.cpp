@@ -144,6 +144,7 @@ ExprNode *DestructureNode::copy(in_func) {
 	}
 	auto *newNode = context.destructurePool.push(
 	    line, static_cast<HasClassIdNode *>(sourceExpr->copy(in_data)), newTargets, newTempDecl);
+	newNode->copySpanFrom(this);
 	return newNode;
 }
 

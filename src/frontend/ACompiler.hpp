@@ -318,7 +318,7 @@ class ACompiler {
 		return parserContext.allowImplicitVarDeclaration;
 	}
 	inline bool hasError() {
-		return state == Autolang::CompilerState::CT_ERROR;
+		return state == Autolang::CompilerState::CT_ERROR || parserContext.hasError;
 	}
 	inline bool hasException() {
 		return exceptionMessage != nullptr;
@@ -372,6 +372,12 @@ class ACompiler {
 	std::vector<IntrinsicMeta> getIntrinsicFunctions() const;
 	std::vector<ScopeFunctionMeta> getScopeFunctions() const;
 
+	// P13. API hỏi ngữ nghĩa cho mã người dùng
+	CheckResult checkScript(const std::string &code);
+	std::optional<ScriptSymbols> getScriptSymbols(const std::string &code);
+	std::optional<TypeMeta> typeOf(const std::string &code, uint32_t line, uint32_t col);
+	std::vector<VarMeta> scopeAt(const std::string &code, uint32_t line, uint32_t col);
+
 #ifdef __PYBIND11__
 	py::object getLibrariesPy() const;
 	py::object getClassesPy() const;
@@ -381,6 +387,11 @@ class ACompiler {
 	py::object getAliasesPy() const;
 	py::object getIntrinsicFunctionsPy() const;
 	py::object getScopeFunctionsPy() const;
+
+	py::dict checkScriptPy(const std::string &code);
+	py::object getScriptSymbolsPy(const std::string &code);
+	py::object typeOfPy(const std::string &code, uint32_t line, uint32_t col);
+	py::list scopeAtPy(const std::string &code, uint32_t line, uint32_t col);
 #endif
 
   private:

@@ -4,6 +4,7 @@
 #include "Node.hpp"
 #include "frontend/parser/ClassDeclaration.hpp"
 #include "frontend/parser/Debugger.hpp"
+#include "frontend/parser/ImplicitConversion.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/DefaultClass.hpp"
 
@@ -23,10 +24,26 @@ ExprNode *CreateArrayNode::optimize(in_func) {
 		}
 		classId = *classDeclaration->classId;
 	}
-	if (classId == DefaultClass::nullClassId) {
+	ClassId targetExpectedId = classId;
+	if (classId == DefaultClass::nullClassId ||
+	    (!classDeclaration && compile.classes[classId]->genericBaseClassId != DefaultClass::arrayClassId)) {
 		// throwError("Cannot infer element type for Array initialization", "		// Provide an explicit type annotation or add typed elements to the
 		// Array.");
 		optimizeAndInferenceType(in_data);
+		if (targetExpectedId != DefaultClass::nullClassId && targetExpectedId != DefaultClass::anyClassId) {
+			bool ok = (classId == targetExpectedId);
+			if (!ok && targetExpectedId < compile.classes.size() && compile.classes[classId]) {
+				ok = compile.classes[classId]->inheritance.get(targetExpectedId) ||
+				     canImplicitConvert(in_data, targetExpectedId, this);
+			}
+			if (!ok) {
+				throwError("Type mismatch: Expected " +
+				           compile.classes[targetExpectedId]->getName(compile) +
+				           " but '" +
+				           compile.classes[classId]->getName(compile) +
+				           "' found", "Ensure target variable type is compatible with Array.");
+			}
+		}
 		return this;
 	}
 	auto clazz = compile.classes[classId];
@@ -181,18 +198,22 @@ void CreateArrayNode::optimizeAndInferenceType(in_func) {
 		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 	doneOptimizeValue:;
 		if (!valueMustBeClassId) {
-			valueMustBeClassId = value->classId;
-			if (value->classDeclaration) {
-				valueClassDeclaration = value->classDeclaration;
+			if (value->classId == DefaultClass::nullClassId) {
+				nullable = true;
 			} else {
-				valueClassDeclaration =
-				    context.classDeclarationAllocator.push();
-				valueClassDeclaration->classId = value->classId;
-				valueClassDeclaration->baseClassLexerStringId =
-				    context.createLexerStringIfNotExists(
-				        compile.classes[value->classId]->getName(compile));
-				valueClassDeclaration->line = line;
-				valueClassDeclaration->isGeneric = false;
+				valueMustBeClassId = value->classId;
+				if (value->classDeclaration) {
+					valueClassDeclaration = value->classDeclaration;
+				} else {
+					valueClassDeclaration =
+					    context.classDeclarationAllocator.push();
+					valueClassDeclaration->classId = value->classId;
+					valueClassDeclaration->baseClassLexerStringId =
+					    context.createLexerStringIfNotExists(
+					        compile.classes[value->classId]->getName(compile));
+					valueClassDeclaration->line = line;
+					valueClassDeclaration->isGeneric = false;
+				}
 			}
 			continue;
 		}
@@ -365,6 +386,7 @@ void CreateArrayNode::rewrite(in_func, uint8_t *bytecodes) {
 ExprNode *CreateArrayNode::copy(in_func) {
 	auto *newNode = context.createArrayPool.push(
 	    line, nullptr, std::vector<HasClassIdNode *>());
+	newNode->copySpanFrom(this);
 	for (auto *value : values) {
 		newNode->values.push_back(
 		    static_cast<HasClassIdNode *>(value->copy(in_data)));

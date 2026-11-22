@@ -806,6 +806,7 @@ createFunc:;
 	CreateFuncNode *node = context.newFunctions.push(
 	    firstLine, tokenIndex, context.currentClassId, nameId, classDeclaration,
 	    parameter, functionFlags);
+	node->col = context.tokens[tokenIndex].col;
 	node->description = std::move(currentDescription);
 	if (functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 		auto &token =
@@ -886,7 +887,9 @@ createFunc:;
 	try {
 		context.justFindStaticMember =
 		    (func->functionFlags & FunctionFlags::FUNC_IS_STATIC);
-		bool finished = loadBody<false>(in_data, funcInfo->body.nodes, i);
+		bool finished = loadBody<false>(in_data, funcInfo->body.nodes, i, true, &funcInfo->body);
+		node->endLine = funcInfo->body.endLine;
+		node->endCol = funcInfo->body.endCol;
 		context.justFindStaticMember = false;
 		context.gotoFunction(context.mainFunctionId);
 		context.preloadGenericData = nullptr;
@@ -964,6 +967,7 @@ createFunc:;
 
 template <bool hasParams> CreateClosureNode *loadClosure(in_func, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token startTok = *token;
 	uint32_t firstLine = token->line;
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
@@ -1060,7 +1064,7 @@ template <bool hasParams> CreateClosureNode *loadClosure(in_func, size_t &i) {
 					const auto &itName = context.lexerString[itNameId];
 					auto itDeclaration = context.makeDeclarationNode(
 					    in_data, firstLine, itNameId, itName, nullptr, true,
-					    false, false, false, false);
+					    false, false, false, false, 0, firstLine, 0);
 					parameter->parameters.push_back(itDeclaration);
 				} else {
 					canImplicitIt = true;
@@ -1152,10 +1156,16 @@ createClosure:;
 	context.currentClosureNode = createClosureNode;
 	context.closureScopes.push_back(createClosureNode);
 	if (loadedLBrace) {
-		loadBody<true>(in_data, createClosureNode->body.nodes, i);
+		loadBody<true>(in_data, createClosureNode->body.nodes, i, true, &createClosureNode->body);
 	} else {
-		loadBody<false>(in_data, createClosureNode->body.nodes, i);
+		loadBody<false>(in_data, createClosureNode->body.nodes, i, true, &createClosureNode->body);
 		nextToken(&token, context.tokens, i);
+	}
+	if (i < context.tokens.size()) {
+		createClosureNode->setSpan(startTok, context.tokens[i]);
+	} else {
+		createClosureNode->endLine = createClosureNode->body.endLine;
+		createClosureNode->endCol = createClosureNode->body.endCol;
 	}
 	context.currentClosureNode = lastCurrentClosureNode;
 	context.closureScopes.pop_back();
@@ -1164,6 +1174,7 @@ createClosure:;
 
 ReturnNode *loadReturn(in_func, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token startTok = *token;
 	uint32_t firstLine = token->line;
 	auto func = context.getCurrentFunction(in_data);
 	if (context.currentClassId &&
@@ -1182,16 +1193,22 @@ ReturnNode *loadReturn(in_func, size_t &i) {
 		if (context.currentClassId) {
 			auto declarartionThis =
 			    context.getCurrentClassInfo(in_data)->declarationThis;
-			auto value =
-			    (func->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR)
-			        ? context.varPool.push(firstLine, declarartionThis, false,
-			                               false)
-			        : nullptr;
-			return context.returnPool.push(firstLine, context.currentFunctionId,
-			                               value);
+			HasClassIdNode *value = nullptr;
+			if (func->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR) {
+				auto v = context.varPool.push(firstLine, declarartionThis, false, false);
+				v->col = 0;
+				v->endCol = 0;
+				value = v;
+			}
+			auto retNode = context.returnPool.push(firstLine, context.currentFunctionId,
+			                                       value);
+			if (i < context.tokens.size()) retNode->setSpan(startTok, context.tokens[i]);
+			return retNode;
 		}
-		return context.returnPool.push(firstLine, context.currentFunctionId,
-		                               nullptr);
+		auto retNode = context.returnPool.push(firstLine, context.currentFunctionId,
+		                                       nullptr);
+		if (i < context.tokens.size()) retNode->setSpan(startTok, context.tokens[i]);
+		return retNode;
 	}
 	if (func->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR)
 		throw ParserError(token->line,
@@ -1204,8 +1221,10 @@ ReturnNode *loadReturn(in_func, size_t &i) {
 		    "Cannot return value from top-level script", "Use empty "
 		    "'return' without a return value");
 	}
-	return context.returnPool.push(firstLine, context.currentFunctionId,
-	                               loadExpression(in_data, 0, i));
+	auto retNode = context.returnPool.push(firstLine, context.currentFunctionId,
+	                                       loadExpression(in_data, 0, i));
+	if (i < context.tokens.size()) retNode->setSpan(startTok, context.tokens[i]);
+	return retNode;
 }
 
 template CreateClosureNode *loadClosure<false>(in_func, size_t &i);

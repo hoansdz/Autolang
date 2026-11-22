@@ -120,14 +120,14 @@ void load(ParserContext *mainContext, LibraryData *library,
 				loadNextTokenNoCloseBracket(context, i);
 			}
 		} catch (const LexerError &err) {
-			context.mainContext->logError(err.line, err.message);
+			context.mainContext->logError(err);
 			while (!isEndOfLine(context, i)) {
 				++i;
 			}
 			context.hasError = true;
 		}
 	}
-	context.tokens.emplace_back(context.linePos + 1, TokenType::END_IMPORT);
+	context.tokens.emplace_back(context.linePos + 1, 1, context.linePos + 1, 1, TokenType::END_IMPORT);
 }
 
 bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
@@ -146,14 +146,18 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 	if (std::isdigit(chr)) {
 		context.pos = i;
 		++i;
+		auto numStr = pushLexerString(context, loadNumber(context, i));
+		uint32_t startCol = byteOffsetToCol(context.line, context.pos);
+		uint32_t endCol = byteOffsetToCol(context.line, i);
 		context.tokens.emplace_back(
-		    context.linePos, TokenType::NUMBER,
-		    pushLexerString(context, loadNumber(context, i)));
+		    context.linePos, startCol, context.linePos, endCol, TokenType::NUMBER,
+		    numStr);
 		return true;
 	}
 	switch (chr) {
 		case '@': {
-			context.tokens.emplace_back(context.linePos, TokenType::AT_SIGN);
+			uint32_t startCol = byteOffsetToCol(context.line, i);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::AT_SIGN);
 			++i;
 			return true;
 		}
@@ -185,56 +189,63 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 		case ')': {
 			if (context.bracketStack.empty() ||
 			    context.bracketStack.back() != '(')
-				throw LexerError(context.linePos,
+				throw LexerError(context.linePos, byteOffsetToCol(context.line, i), context.linePos, byteOffsetToCol(context.line, i) + 1,
 				                 "Unexpected ')', you must use '(' before", "Remove extra ')' or add matching '(' before");
 			context.bracketStack.pop_back();
-			context.tokens.emplace_back(context.linePos, TokenType::RPAREN);
+			uint32_t startCol = byteOffsetToCol(context.line, i);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::RPAREN);
 			// ++i;
 			return false;
 		}
 		case ']': {
 			if (context.bracketStack.empty() ||
 			    context.bracketStack.back() != '[')
-				throw LexerError(context.linePos,
+				throw LexerError(context.linePos, byteOffsetToCol(context.line, i), context.linePos, byteOffsetToCol(context.line, i) + 1,
 				                 "Unexpected ']', you must use '[' before", "Remove extra ']' or add matching '[' before");
 			context.bracketStack.pop_back();
-			context.tokens.emplace_back(context.linePos, TokenType::RBRACKET);
+			uint32_t startCol = byteOffsetToCol(context.line, i);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::RBRACKET);
 			// ++i;
 			return false;
 		}
 		case '}': {
 			if (context.bracketStack.empty() ||
 			    context.bracketStack.back() != '{')
-				throw LexerError(context.linePos,
+				throw LexerError(context.linePos, byteOffsetToCol(context.line, i), context.linePos, byteOffsetToCol(context.line, i) + 1,
 				                 "Unexpected '}', you must use '{' before", "Remove extra '}' or add matching '{' before");
 			context.bracketStack.pop_back();
-			context.tokens.emplace_back(context.linePos, TokenType::RBRACE);
+			uint32_t startCol = byteOffsetToCol(context.line, i);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::RBRACE);
 			// ++i;
 			return false;
 		}
 		case ',': {
-			context.tokens.emplace_back(context.linePos, TokenType::COMMA);
+			uint32_t startCol = byteOffsetToCol(context.line, i);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::COMMA);
 			++i;
 			return true;
 		}
 		case ':': {
+			uint32_t startCol = byteOffsetToCol(context.line, i);
 			if (!isEndOfLine(context, i + 1) && context.line[i + 1] == ':') {
-				context.tokens.emplace_back(context.linePos, TokenType::COLON_COLON);
+				context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 2, TokenType::COLON_COLON);
 				i += 2;
 				return true;
 			}
-			context.tokens.emplace_back(context.linePos, TokenType::COLON);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::COLON);
 			++i;
 			return true;
 		}
 		case ';': {
-			context.tokens.emplace_back(context.linePos, TokenType::SEMI_COLON);
+			uint32_t startCol = byteOffsetToCol(context.line, i);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::SEMI_COLON);
 			++i;
 			return true;
 		}
 	}
 
 	if (isOperator(chr)) {
+		uint32_t startByte = i;
 		auto op = loadOp(context, i);
 		switch (op) {
 			// ESTIMATE_CASE_ADD(EQUAL, setNode)
@@ -271,11 +282,13 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 			default:
 				break;
 		}
-		context.tokens.emplace_back(context.linePos, op);
+		uint32_t startCol = byteOffsetToCol(context.line, startByte);
+		uint32_t endCol = byteOffsetToCol(context.line, i);
+		context.tokens.emplace_back(context.linePos, startCol, context.linePos, endCol, op);
 		return true;
 	}
 	throw LexerError(
-	    context.linePos,
+	    context.linePos, byteOffsetToCol(context.line, i), context.linePos, byteOffsetToCol(context.line, i) + 1,
 	    std::string("Unknown character: '") + chr +
 	        "' - ASCII value: " + std::to_string(static_cast<int>(chr)) +
 	        "", "Remove or replace invalid character");
@@ -283,15 +296,16 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 
 void pushAndEnsureBracket(Context &context, uint32_t &i) {
 	char chr = context.line[i];
+	uint32_t startCol = byteOffsetToCol(context.line, i);
 	switch (chr) {
 		case '(':
-			context.tokens.emplace_back(context.linePos, TokenType::LPAREN);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::LPAREN);
 			break;
 		case '{':
-			context.tokens.emplace_back(context.linePos, TokenType::LBRACE);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::LBRACE);
 			break;
 		case '[': {
-			context.tokens.emplace_back(context.linePos, TokenType::LBRACKET);
+			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::LBRACKET);
 			break;
 		}
 	}
@@ -428,16 +442,19 @@ TokenType loadOp(Context &context, uint32_t &i) {
 			}
 			return TokenType::COLON;
 		default:
-			throw LexerError(context.linePos, std::string("Cannot find operator: ") + first + "", "Check operator syntax");
+			throw LexerError(context.linePos, byteOffsetToCol(context.line, i - 1), context.linePos, byteOffsetToCol(context.line, i),
+			                 std::string("Cannot find operator: ") + first + "", "Check operator syntax");
 	}
 }
 
 void pushIdentifier(Context &context, uint32_t &i) {
 	std::string_view identifier = loadIdentifierView(context, i);
+	uint32_t startCol = byteOffsetToCol(context.line, context.pos);
+	uint32_t endCol = byteOffsetToCol(context.line, i);
 	auto it = KEYWORDS.find(identifier);
 	if (it == KEYWORDS.end()) {
 		context.tokens.emplace_back(
-		    context.linePos, TokenType::IDENTIFIER,
+		    context.linePos, startCol, context.linePos, endCol, TokenType::IDENTIFIER,
 		    pushLexerString(context, identifier));
 		return;
 	}
@@ -445,14 +462,14 @@ void pushIdentifier(Context &context, uint32_t &i) {
 		case TokenType::NOT:
 		case TokenType::TO: {
 			context.tokens.emplace_back(
-			    context.linePos, it->second,
+			    context.linePos, startCol, context.linePos, endCol, it->second,
 			    pushLexerString(context, identifier));
 			return;
 		}
 		case TokenType::VAL: {
 			if (identifier == "let") {
 				context.tokens.emplace_back(
-				    context.linePos, it->second,
+				    context.linePos, startCol, context.linePos, endCol, it->second,
 				    pushLexerString(context, identifier));
 				return;
 			}
@@ -471,7 +488,8 @@ void pushIdentifier(Context &context, uint32_t &i) {
 					break;
 				}
 				++i;
-				context.tokens.emplace_back(context.linePos, SAFE_CAST);
+				uint32_t safeEndCol = byteOffsetToCol(context.line, i);
+				context.tokens.emplace_back(context.linePos, startCol, context.linePos, safeEndCol, SAFE_CAST);
 				return;
 			}
 			break;
@@ -480,7 +498,7 @@ void pushIdentifier(Context &context, uint32_t &i) {
 			if (context.tokens.empty() ||
 			    context.tokens.back().type != TokenType::AT_SIGN) {
 				context.tokens.emplace_back(
-				    context.linePos, TokenType::IDENTIFIER,
+				    context.linePos, startCol, context.linePos, endCol, TokenType::IDENTIFIER,
 				    pushLexerString(context, identifier));
 				return;
 			}
@@ -490,7 +508,7 @@ void pushIdentifier(Context &context, uint32_t &i) {
 			if (context.tokens.empty() ||
 			    context.tokens.back().type != TokenType::AT_SIGN) {
 				if (!context.mainContext || !context.mainContext->ignoreForeignImports) {
-					throw LexerError(context.linePos,
+					throw LexerError(context.linePos, startCol, context.linePos, endCol,
 					                 "import must have @ in prefix", "Write '@import' instead of 'import'");
 				}
 				size_t start = i;
@@ -517,7 +535,7 @@ void pushIdentifier(Context &context, uint32_t &i) {
 			// 	throw LexerError(context.linePos, "@import isn't allowed here");
 			// }
 			if (!context.bracketStack.empty()) {
-				throw LexerError(context.linePos,
+				throw LexerError(context.linePos, startCol, context.linePos, endCol,
 				                 "@import is only allowed at file scope", "Move @import statement to the top of the file outside any function or class");
 			}
 			context.importOffset->push_back(context.tokens.size());
@@ -544,7 +562,7 @@ void pushIdentifier(Context &context, uint32_t &i) {
 		default:
 			break;
 	}
-	context.tokens.emplace_back(context.linePos, it->second);
+	context.tokens.emplace_back(context.linePos, startCol, context.linePos, endCol, it->second);
 }
 
 std::string_view loadIdentifierView(Context &context, uint32_t &i) {

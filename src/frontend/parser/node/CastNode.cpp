@@ -35,18 +35,21 @@ ExprNode *CastNode::resolve(in_func) {
 				switch (classId) {
 					case Autolang::DefaultClass::intClassId: {
 						auto result = toInt(in_data, node);
+						if (result) result->copySpanFrom(this->col > 0 ? static_cast<const ExprNode *>(this) : node);
 						value = nullptr;
 						ExprNode::deleteNode(this);
 						return result;
 					}
 					case Autolang::DefaultClass::floatClassId: {
 						auto result = toFloat(in_data, node);
+						if (result) result->copySpanFrom(this->col > 0 ? static_cast<const ExprNode *>(this) : node);
 						value = nullptr;
 						ExprNode::deleteNode(this);
 						return result;
 					}
 					case Autolang::DefaultClass::boolClassId: {
 						auto result = toBool(in_data, node);
+						if (result) result->copySpanFrom(this->col > 0 ? static_cast<const ExprNode *>(this) : node);
 						value = nullptr;
 						ExprNode::deleteNode(this);
 						return result;
@@ -55,6 +58,7 @@ ExprNode *CastNode::resolve(in_func) {
 						if (node->classId == Autolang::DefaultClass::intClassId) {
 							auto result = context.constValuePool.push(
 							    node->line, static_cast<char32_t>(node->i));
+							result->copySpanFrom(this->col > 0 ? static_cast<const ExprNode *>(this) : node);
 							value = nullptr;
 							ExprNode::deleteNode(this);
 							return result;
@@ -238,8 +242,10 @@ void CastNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 }
 
 ExprNode *CastNode::copy(in_func) {
-	return context.castPool.push(
+	auto newNode = context.castPool.push(
 	    static_cast<HasClassIdNode *>(value->copy(in_data)), classId);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 CastNode::~CastNode() { deleteNode(value); }
@@ -288,8 +294,10 @@ void RuntimeCastNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 }
 
 ExprNode *RuntimeCastNode::copy(in_func) {
-	return context.runtimeCastPool.push(
+	auto newNode = context.runtimeCastPool.push(
 	    static_cast<HasClassIdNode *>(value->copy(in_data)), classId, isSafeCast, isTargetNullable);
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 RuntimeCastNode::~RuntimeCastNode() { deleteNode(value); }

@@ -11,6 +11,10 @@ namespace Autolang {
 template <bool addToGlobalScope> void CreateFuncNode::pushFunction(in_func) {
 	AClass *clazz =
 	    contextCallClassId ? compile.classes[*contextCallClassId] : nullptr;
+	if ((mode && (mode->flags & LibraryFlags::IS_BUILT_IN)) ||
+	    (functionFlags & FunctionFlags::FUNC_IS_BUILTIN)) {
+		functionFlags |= FunctionFlags::FUNC_IS_BUILTIN;
+	}
 	id = compile.registerFunction(
 	    mode->path.c_str(), clazz, std::string(context.lexerString[nameId]),
 	    new ClassId[parameter->parameters.size()]{},
@@ -50,6 +54,10 @@ template <bool addToGlobalScope>
 void CreateFuncNode::pushNativeFunction(in_func, ANativeFunctionData *native) {
 	AClass *clazz =
 	    contextCallClassId ? compile.classes[*contextCallClassId] : nullptr;
+	if ((mode && (mode->flags & LibraryFlags::IS_BUILT_IN)) ||
+	    (functionFlags & FunctionFlags::FUNC_IS_BUILTIN)) {
+		functionFlags |= FunctionFlags::FUNC_IS_BUILTIN;
+	}
 	id = compile.registerFunction(
 	    mode->path.c_str(), clazz, std::string(context.lexerString[nameId]),
 	    new ClassId[parameter->parameters.size()]{},

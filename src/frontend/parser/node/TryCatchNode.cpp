@@ -56,13 +56,13 @@ ExprNode *TryCatchNode::optimize(in_func) {
 		    bodyClassId == DefaultClass::intClassId) {
 			body.autoCastToFloat = true;
 		}
-		bool bodyEndsEarly = !body.nodes.empty() &&
+		bool bodyEndsEarly = !body.nodes.empty() && body.nodes.back() &&
 		                     (body.nodes.back()->kind == NodeType::THROW ||
 		                      body.nodes.back()->kind == NodeType::RET);
 		bool allCatchesEndEarly = hasCatch && !catchClauses.empty();
 		CatchClause *firstCatchWithValue = nullptr;
 		for (auto &clause : catchClauses) {
-			bool clauseEndsEarly = !clause.body.nodes.empty() &&
+			bool clauseEndsEarly = !clause.body.nodes.empty() && clause.body.nodes.back() &&
 			                       (clause.body.nodes.back()->kind == NodeType::THROW ||
 			                        clause.body.nodes.back()->kind == NodeType::RET);
 			if (!clauseEndsEarly) {
@@ -268,6 +268,7 @@ void TryCatchNode::rewrite(in_func, uint8_t *bytecodes) {
 
 ExprNode *TryCatchNode::copy(in_func) {
 	auto newNode = context.tryCatchPool.push(line, mustReturnValue);
+	newNode->copySpanFrom(this);
 	newNode->hasCatch = hasCatch;
 	newNode->hasFinally = hasFinally;
 	newNode->classId = classId;

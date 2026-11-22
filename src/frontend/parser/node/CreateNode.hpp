@@ -28,6 +28,9 @@ struct DeclarationNode : HasClassIdNode {
 	bool isCapturedByClosure = false;
 	bool hasInitialValue = true;
 	uint32_t tokenIndex = 0;
+	ExprNode *initNode = nullptr;
+	bool isInferring = false;
+	void inferGlobalType(in_func);
 	DeclarationNode(uint32_t line, std::optional<ClassId> contextCallClassId,
 	                LexerStringId baseName, std::string_view name,
 	                ClassDeclaration *classDeclaration, bool isVal,
@@ -38,6 +41,8 @@ struct DeclarationNode : HasClassIdNode {
 	      nullable(nullable),
 	      declaredNullable(nullable || (classDeclaration && classDeclaration->nullable)),
 	      hasInitialValue(true) {}
+	bool isNullable() override { return nullable; }
+	void setNullable(bool n) override { nullable = n; }
 	ExprNode *optimize(in_func) override;
 	ExprNode *copy(in_func) override;
 	std::string toString(in_func, bool isStatic = false);

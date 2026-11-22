@@ -13,9 +13,13 @@ namespace Autolang {
 
 ClassDeclaration::ClassDeclaration() { mode = ParserContext::mode; }
 
-void ClassDeclaration::throwError(std::string message, std::string hint) {
+void ClassDeclaration::throwError(std::string message, std::string hint, std::string code) {
 	ParserContext::mode = mode;
-	throw ParserError(line, std::move(message), std::move(hint));
+	if (code.empty()) {
+		code = classifyErrorCode(message);
+	}
+	throw ParserError(line, col ? col : 1, endLine ? endLine : line, endCol ? endCol : (col ? col + 1 : 2),
+	                  std::move(message), std::move(hint), std::move(code));
 }
 
 bool hasUnresolvedGenericDecl(ClassDeclaration *cd, int depth) {
@@ -25,17 +29,25 @@ bool hasUnresolvedGenericDecl(ClassDeclaration *cd, int depth) {
 		return true;
 	}
 	for (auto *child : cd->inputClassId) {
+		if (!child) return true;
 		if (hasUnresolvedGenericDecl(child, depth + 1)) return true;
 	}
 	return false;
 }
 
 bool ClassDeclaration::isSame(ClassDeclaration *classDeclaration) {
+	if (!this || !classDeclaration) {
+		return this == classDeclaration;
+	}
 	if (classId != classDeclaration->classId ||
 	    inputClassId.size() != classDeclaration->inputClassId.size()) {
 		return false;
 	}
 	for (int i = 0; i < inputClassId.size(); ++i) {
+		if (!inputClassId[i] || !classDeclaration->inputClassId[i]) {
+			if (inputClassId[i] != classDeclaration->inputClassId[i]) return false;
+			continue;
+		}
 		if (inputClassId[i]->classId !=
 		    classDeclaration->inputClassId[i]->classId) {
 			return false;
@@ -45,6 +57,9 @@ bool ClassDeclaration::isSame(ClassDeclaration *classDeclaration) {
 }
 
 bool ClassDeclaration::isMatch(ClassDeclaration *classDeclaration) {
+	if (!this || !classDeclaration) {
+		return this == classDeclaration;
+	}
 	if (inputClassId.size() != classDeclaration->inputClassId.size()) {
 		return false;
 	}
@@ -70,6 +85,9 @@ bool ClassDeclaration::isMatch(ClassDeclaration *classDeclaration) {
 }
 
 ClassDeclaration *ClassDeclaration::copy(in_func, bool eagerLoad, int depth) {
+	if (!this) {
+		return nullptr;
+	}
 	if (depth > 20) {
 		return this;
 	}
@@ -82,7 +100,9 @@ ClassDeclaration *ClassDeclaration::copy(in_func, bool eagerLoad, int depth) {
 		load<true>(in_data);
 	}
 	if (!classId && !isUnresolvedGeneric && !isGeneric && eagerLoad) {
-		std::cerr << getName(in_data) << "\n";
+		if (!context.suppressErrorOutput) {
+			std::cerr << getName(in_data) << "\n";
+		}
 		throwError(
 		    "Cannot copy class declaration because class not exists", ""
 		    "Ensure target class is declared before copying its declaration");
@@ -269,6 +289,7 @@ void ClassDeclaration::load(in_func) {
 		if (classId == DefaultClass::functionClassId) {
 			for (size_t i = 0; i < inputClassId.size(); ++i) {
 				auto *classDeclaration = inputClassId[i];
+				if (!classDeclaration) continue;
 				if (classDeclaration->classId) {
 					if (classDeclaration->classId ==
 					    DefaultClass::functionClassId) {
@@ -581,6 +602,7 @@ void ClassDeclaration::load(in_func) {
 		std::unique_ptr<bool[]> marked(new bool[inputClassId.size()]());
 		for (size_t i = 0; i < inputClassId.size(); ++i) {
 			auto *classDeclaration = inputClassId[i];
+			if (!classDeclaration) continue;
 			if (!classDeclaration->classId) {
 				if (classDeclaration->isGeneric) {
 					classDeclaration->template load<changeGenericsClassId>(in_data);
@@ -610,6 +632,10 @@ void ClassDeclaration::load(in_func) {
 		bool mustInfer = true;
 		for (size_t i = 0; i < inputClassId.size(); ++i) {
 			auto *classDeclaration = inputClassId[i];
+			if (!classDeclaration) {
+				mustInfer = false;
+				break;
+			}
 			if (hasUnresolvedGenericDecl(classDeclaration)) {
 				mustInfer = false;
 				break;
@@ -658,6 +684,15 @@ void ClassDeclaration::load(in_func) {
 template <bool addNullable> std::string ClassDeclaration::getName(in_func) {
 	if (classId) {
 		if (classId == DefaultClass::functionClassId) {
+			if (inputClassId.empty()) {
+				if constexpr (!addNullable) {
+					return compile.classes[*classId]->getName(compile);
+				}
+				if (nullable) {
+					return compile.classes[*classId]->getName(compile) + "?";
+				}
+				return compile.classes[*classId]->getName(compile);
+			}
 			std::string result = "(";
 			bool isFirst = true;
 			for (int i = 1; i < inputClassId.size(); ++i) {

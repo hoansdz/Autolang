@@ -29,7 +29,7 @@ static void parseLambdaDestructurePattern(
 			LexerStringId subNameId = context.createLexerStringIfNotExists(subName);
 			auto *subTemp = context.makeDeclarationNode(
 			    in_data, token->line, subNameId, context.lexerString[subNameId],
-			    nullptr, true, false, true, false, false);
+			    nullptr, true, false, true, false, false, 0, token->line, 0);
 			subTemp->tokenIndex = i;
 			subTemp->classId = DefaultClass::nullClassId;
 			subTemp->mustInferenceNullable = true;
@@ -45,7 +45,8 @@ static void parseLambdaDestructurePattern(
 				}
 				auto *targetNode = context.makeDeclarationNode(
 				    in_data, token->line, token->indexData, context.lexerString[token->indexData],
-				    nullptr, true, false, true, false, false);
+				    nullptr, true, false, true, false, false,
+				    token->col, token->endLine, ExprNode::tokenLastCol(*token));
 				targetNode->tokenIndex = i;
 				targetNode->classId = DefaultClass::nullClassId;
 				targetNode->mustInferenceNullable = true;
@@ -114,7 +115,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 		}
 		default:
 			throw ParserError(
-			    token->line,
+			    token ? *token : Lexer::Token{},
 			    "Expected parameter name but not found", "Provide a "
 			    "parameter name identifier");
 	}
@@ -126,7 +127,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 				LexerStringId paramNameId = context.createLexerStringIfNotExists(paramName);
 				auto *paramNode = context.makeDeclarationNode(
 				    in_data, token->line, paramNameId, context.lexerString[paramNameId],
-				    nullptr, true, false, false, false, false);
+				    nullptr, true, false, false, false, false, 0, token->line, 0);
 				paramNode->tokenIndex = i;
 				paramNode->classId = DefaultClass::nullClassId;
 				paramNode->mustInferenceNullable = true;
@@ -184,6 +185,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 			    "Expected identifier but not found", "Parameter name "
 			    "must be a valid identifier");
 		}
+		Lexer::Token *nameToken = token;
 		LexerStringId baseName = token->indexData;
 		const auto &name = context.lexerString[token->indexData];
 		if (!nextToken(&token, context.tokens, i)) {
@@ -218,9 +220,10 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 		// classDeclaration->getName<true>(in_data) << "\n";
 		// }
 		auto node = context.makeDeclarationNode(
-		    in_data, token->line, baseName, name, classDeclaration, isVal,
+		    in_data, nameToken->line, baseName, name, classDeclaration, isVal,
 		    false, classDeclaration ? classDeclaration->nullable : false, false,
-		    false);
+		    false, nameToken->col, nameToken->endLine,
+		    ExprNode::tokenLastCol(*nameToken));
 		parameter->parameters.push_back(node);
 		if (expect(token, Lexer::TokenType::EQUAL)) {
 			if constexpr (!allowDefaultValue) {

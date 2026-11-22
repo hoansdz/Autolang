@@ -14,7 +14,9 @@
 #include "shared/FunctionFlags.hpp"
 #include <algorithm>
 #include <cstring>
+#include <iostream>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -27,6 +29,19 @@ namespace py = pybind11;
 #endif
 
 namespace Autolang {
+
+struct StreamSilencer {
+	std::streambuf *origCout;
+	std::streambuf *origCerr;
+	std::ostringstream dummy;
+	StreamSilencer()
+	    : origCout(std::cout.rdbuf(dummy.rdbuf())),
+	      origCerr(std::cerr.rdbuf(dummy.rdbuf())) {}
+	~StreamSilencer() {
+		std::cout.rdbuf(origCout);
+		std::cerr.rdbuf(origCerr);
+	}
+};
 
 struct ScopeFunctionEntry {
 	const char *name;
@@ -54,6 +69,12 @@ struct NativeReflectionAdapter {
 	using AliasResult = AliasMeta;
 	using IntrinsicResult = IntrinsicMeta;
 	using ScopeFunctionResult = ScopeFunctionMeta;
+	using DiagnosticResult = Diagnostic;
+	using CheckResultResult = CheckResult;
+	using ScriptSymbolsResult = ScriptSymbols;
+	using OptionalScriptSymbols = std::optional<ScriptSymbols>;
+	using OptionalType = std::optional<TypeMeta>;
+	using ListDiagnostic = std::vector<Diagnostic>;
 	using ListType = std::vector<TypeResult>;
 	using ListVar = std::vector<VarResult>;
 	using ListFunction = std::vector<FunctionResult>;
@@ -108,7 +129,8 @@ struct NativeReflectionAdapter {
 	                                 bool isInfix, int infixPrecedence,
 	                                 ListVar &&params,
 	                                 TypeMeta &&returnType,
-	                                 const std::string &description = std::string()) {
+	                                 const std::string &description = std::string(),
+	                                 ListGeneric &&generics = {}) {
 		FunctionMeta fm;
 		fm.id = id;
 		fm.name = name;
@@ -121,6 +143,7 @@ struct NativeReflectionAdapter {
 		fm.params = std::move(params);
 		fm.returnType = std::move(returnType);
 		fm.description = description;
+		fm.generics = std::move(generics);
 		return fm;
 	}
 
@@ -207,6 +230,46 @@ struct NativeReflectionAdapter {
 	static OptionalFunction makeNullFunction() {
 		return std::nullopt;
 	}
+
+	static Diagnostic makeDiagnostic(const std::string &file, uint32_t line, uint32_t col,
+	                                 uint32_t endLine, uint32_t endCol,
+	                                 const std::string &severity,
+	                                 const std::string &code,
+	                                 const std::string &message) {
+		Diagnostic d;
+		d.file = file;
+		d.line = line;
+		d.col = col;
+		d.endLine = endLine;
+		d.endCol = endCol;
+		d.severity = severity;
+		d.code = code;
+		d.message = message;
+		return d;
+	}
+
+	static CheckResult makeCheckResult(bool ok, ListDiagnostic &&diagnostics) {
+		CheckResult cr;
+		cr.ok = ok;
+		cr.diagnostics = std::move(diagnostics);
+		return cr;
+	}
+
+	static ScriptSymbols makeScriptSymbols(ListClass &&classes, ListFunction &&functions, ListVar &&globals) {
+		ScriptSymbols ss;
+		ss.classes = std::move(classes);
+		ss.functions = std::move(functions);
+		ss.globals = std::move(globals);
+		return ss;
+	}
+
+	static OptionalScriptSymbols makeNullScriptSymbols() {
+		return std::nullopt;
+	}
+
+	static OptionalType makeNullType() {
+		return std::nullopt;
+	}
 };
 
 #if defined(__PYBIND11__)
@@ -220,6 +283,12 @@ struct PyReflectionAdapter {
 	using AliasResult = py::dict;
 	using IntrinsicResult = py::dict;
 	using ScopeFunctionResult = py::dict;
+	using DiagnosticResult = py::dict;
+	using CheckResultResult = py::dict;
+	using ScriptSymbolsResult = py::dict;
+	using OptionalScriptSymbols = py::object;
+	using OptionalType = py::object;
+	using ListDiagnostic = py::list;
 	using ListType = py::list;
 	using ListVar = py::list;
 	using ListFunction = py::list;
@@ -281,7 +350,8 @@ struct PyReflectionAdapter {
 	                             bool isInfix, int infixPrecedence,
 	                             ListVar &&params,
 	                             TypeResult &&returnType,
-	                             const std::string &description = std::string()) {
+	                             const std::string &description = std::string(),
+	                             ListGeneric &&generics = py::list()) {
 		py::dict d;
 		d["id"] = id;
 		d["name"] = name;
@@ -298,6 +368,7 @@ struct PyReflectionAdapter {
 		d["params"] = std::move(params);
 		d["returnType"] = std::move(returnType);
 		d["description"] = description;
+		d["generics"] = std::move(generics);
 		return d;
 	}
 
@@ -393,6 +464,46 @@ struct PyReflectionAdapter {
 	static OptionalFunction makeNullFunction() {
 		return py::none();
 	}
+
+	static py::dict makeDiagnostic(const std::string &file, uint32_t line, uint32_t col,
+	                               uint32_t endLine, uint32_t endCol,
+	                               const std::string &severity,
+	                               const std::string &code,
+	                               const std::string &message) {
+		py::dict d;
+		d["file"] = file;
+		d["line"] = line;
+		d["col"] = col;
+		d["endLine"] = endLine;
+		d["endCol"] = endCol;
+		d["severity"] = severity;
+		d["code"] = code;
+		d["message"] = message;
+		return d;
+	}
+
+	static py::dict makeCheckResult(bool ok, py::list &&diagnostics) {
+		py::dict d;
+		d["ok"] = ok;
+		d["diagnostics"] = std::move(diagnostics);
+		return d;
+	}
+
+	static py::dict makeScriptSymbols(py::list &&classes, py::list &&functions, py::list &&globals) {
+		py::dict d;
+		d["classes"] = std::move(classes);
+		d["functions"] = std::move(functions);
+		d["globals"] = std::move(globals);
+		return d;
+	}
+
+	static OptionalScriptSymbols makeNullScriptSymbols() {
+		return py::none();
+	}
+
+	static OptionalType makeNullType() {
+		return py::none();
+	}
 };
 #endif
 
@@ -426,6 +537,46 @@ class ReflectionEngine {
 	}
 
 	template <typename Adapter>
+	static typename Adapter::TypeResult buildTypeMetaFromClassId(const ACompiler &compiler, ClassId cid, bool nullable = false) {
+		typename Adapter::ListType inputs;
+		if (cid == DefaultClass::voidClassId || cid == DefaultClass::nullClassId ||
+		    cid >= compiler.vm.data.classes.size() || !compiler.vm.data.classes[cid]) {
+			return Adapter::makeType(static_cast<uint32_t>(DefaultClass::voidClassId), "Void", false, false, std::move(inputs));
+		}
+		std::string name;
+		std::optional<uint32_t> classId = cid;
+		if (cid < compiler.vm.data.classes.size() && compiler.vm.data.classes[cid]) {
+			AClass *clazz = compiler.vm.data.classes[cid];
+			if (clazz->genericBaseClassId != 0 && clazz->genericBaseClassId != DefaultClass::nullClassId) {
+				classId = clazz->genericBaseClassId;
+			}
+			name = clazz->getName(const_cast<CompiledProgram &>(compiler.vm.data));
+			auto bracketPos = name.find('<');
+			if (bracketPos != std::string::npos) {
+				name = name.substr(0, bracketPos);
+			}
+			if (cid < compiler.parserContext.classInfo.size() && compiler.parserContext.classInfo[cid]) {
+				ClassInfo *cInfo = compiler.parserContext.classInfo[cid];
+				if (!cInfo->genericTypeId.empty()) {
+					for (auto *inCd : cInfo->genericTypeId) {
+						Adapter::appendList(inputs, buildTypeMeta<Adapter>(compiler, inCd));
+					}
+				}
+			}
+			if (inputs.empty() && clazz->genericType.size > 0) {
+				for (size_t i = 0; i < clazz->genericType.size; ++i) {
+					ClassId subId = compiler.vm.data.allGenericType[clazz->genericType.offset + i];
+					bool subNullable = (clazz->genericType.offset + i < compiler.vm.data.allGenericTypeNullable.size())
+					                   ? compiler.vm.data.allGenericTypeNullable[clazz->genericType.offset + i]
+					                   : false;
+					Adapter::appendList(inputs, buildTypeMetaFromClassId<Adapter>(compiler, subId, subNullable));
+				}
+			}
+		}
+		return Adapter::makeType(classId, name, nullable, false, std::move(inputs));
+	}
+
+	template <typename Adapter>
 	static typename Adapter::TypeResult buildTypeMeta(const ACompiler &compiler, ClassDeclaration *cd) {
 		typename Adapter::ListType inputs;
 		if (!cd) {
@@ -437,28 +588,55 @@ class ReflectionEngine {
 		bool nullable = cd->nullable;
 		std::string name;
 		std::optional<uint32_t> classId = std::nullopt;
+		std::optional<uint32_t> specializedClassId = std::nullopt;
 
-		if (isGeneric) {
+		if (isGeneric && cd->classId.has_value() &&
+		    *cd->classId != DefaultClass::nullClassId &&
+		    *cd->classId != DefaultClass::voidClassId &&
+		    *cd->classId < compiler.vm.data.classes.size() &&
+		    compiler.vm.data.classes[*cd->classId]) {
+			if (cd->inputClassId.empty()) {
+				return buildTypeMetaFromClassId<Adapter>(compiler, *cd->classId, nullable);
+			}
+			isGeneric = false;
+			specializedClassId = *cd->classId;
+			classId = *cd->classId;
+			AClass *clazz = compiler.vm.data.classes[*classId];
+			if (clazz->genericBaseClassId != 0 && clazz->genericBaseClassId != DefaultClass::nullClassId) {
+				classId = clazz->genericBaseClassId;
+			}
+			name = clazz->getName(const_cast<CompiledProgram &>(compiler.vm.data));
+			auto bracketPos = name.find('<');
+			if (bracketPos != std::string::npos) {
+				name = name.substr(0, bracketPos);
+			}
+		} else if (isGeneric) {
 			classId = std::nullopt;
-			if (cd->baseClassLexerStringId < compiler.parserContext.lexerString.size()) {
+			if (cd->baseClassLexerStringId != 0 &&
+			    cd->baseClassLexerStringId != lexerIdsuper &&
+			    cd->baseClassLexerStringId < compiler.parserContext.lexerString.size()) {
 				name = std::string(compiler.parserContext.lexerString[cd->baseClassLexerStringId]);
 			}
 		} else {
-			if (cd->baseClassLexerStringId < compiler.parserContext.lexerString.size()) {
-				name = std::string(compiler.parserContext.lexerString[cd->baseClassLexerStringId]);
-			}
 			if (cd->classId.has_value()) {
+				specializedClassId = *cd->classId;
 				classId = *cd->classId;
 				if (*classId < compiler.vm.data.classes.size() && compiler.vm.data.classes[*classId]) {
 					AClass *clazz = compiler.vm.data.classes[*classId];
 					if (clazz->genericBaseClassId != 0 && clazz->genericBaseClassId != DefaultClass::nullClassId) {
 						classId = clazz->genericBaseClassId;
 					}
-					if (name.empty()) {
-						name = clazz->getName(const_cast<CompiledProgram &>(compiler.vm.data));
-					}
+					name = clazz->getName(const_cast<CompiledProgram &>(compiler.vm.data));
 				}
-			} else {
+			}
+			if (name.empty() || name == "super") {
+				if (cd->baseClassLexerStringId != 0 &&
+				    cd->baseClassLexerStringId != lexerIdsuper &&
+				    cd->baseClassLexerStringId < compiler.parserContext.lexerString.size()) {
+					name = std::string(compiler.parserContext.lexerString[cd->baseClassLexerStringId]);
+				}
+			}
+			if (!classId.has_value()) {
 				auto itDef = compiler.parserContext.defaultClassMap.find(cd->baseClassLexerStringId);
 				if (itDef != compiler.parserContext.defaultClassMap.end()) {
 					classId = itDef->second;
@@ -472,6 +650,30 @@ class ReflectionEngine {
 
 		for (auto *inCd : cd->inputClassId) {
 			Adapter::appendList(inputs, buildTypeMeta<Adapter>(compiler, inCd));
+		}
+
+		if (inputs.empty() && specializedClassId.has_value()) {
+			uint32_t spCid = *specializedClassId;
+			if (spCid < compiler.parserContext.classInfo.size() && compiler.parserContext.classInfo[spCid]) {
+				ClassInfo *cInfo = compiler.parserContext.classInfo[spCid];
+				if (!cInfo->genericTypeId.empty()) {
+					for (auto *inCd : cInfo->genericTypeId) {
+						Adapter::appendList(inputs, buildTypeMeta<Adapter>(compiler, inCd));
+					}
+				}
+			}
+			if (inputs.empty() && spCid < compiler.vm.data.classes.size() && compiler.vm.data.classes[spCid]) {
+				AClass *clazz = compiler.vm.data.classes[spCid];
+				if (clazz->genericType.size > 0) {
+					for (size_t i = 0; i < clazz->genericType.size; ++i) {
+						ClassId subId = compiler.vm.data.allGenericType[clazz->genericType.offset + i];
+						bool subNullable = (clazz->genericType.offset + i < compiler.vm.data.allGenericTypeNullable.size())
+						                   ? compiler.vm.data.allGenericTypeNullable[clazz->genericType.offset + i]
+						                   : false;
+						Adapter::appendList(inputs, buildTypeMetaFromClassId<Adapter>(compiler, subId, subNullable));
+					}
+				}
+			}
 		}
 
 		return Adapter::makeType(classId, name, nullable, isGeneric, std::move(inputs));
@@ -567,9 +769,47 @@ class ReflectionEngine {
 			}
 		}
 
+		typename Adapter::ListGeneric generics;
+		if (fInfo && fInfo->genericData) {
+			for (auto *genDecl : fInfo->genericData->genericDeclarations) {
+				if (!genDecl) continue;
+				std::string gName;
+				if (genDecl->nameId < compiler.parserContext.lexerString.size()) {
+					gName = std::string(compiler.parserContext.lexerString[genDecl->nameId]);
+				}
+				bool mustExtends = genDecl->condition.has_value();
+				std::optional<uint32_t> extClassId = std::nullopt;
+				if (mustExtends && genDecl->condition->classDeclaration) {
+					if (genDecl->condition->classDeclaration->classId) {
+						extClassId = *genDecl->condition->classDeclaration->classId;
+					} else {
+						auto itDef = compiler.parserContext.defaultClassMap.find(
+						    genDecl->condition->classDeclaration->baseClassLexerStringId);
+						if (itDef != compiler.parserContext.defaultClassMap.end()) {
+							extClassId = itDef->second;
+						}
+					}
+				}
+				Adapter::appendList(generics, Adapter::makeGeneric(gName, mustExtends, extClassId));
+			}
+		}
+
 		typename Adapter::TypeResult returnType;
 		if (fInfo && fInfo->returnClass) {
 			returnType = buildTypeMeta<Adapter>(compiler, fInfo->returnClass);
+		} else if (fInfo && fInfo->inferenceNode && fInfo->inferenceNode->value) {
+			if (fInfo->inferenceNode->value->classDeclaration) {
+				returnType = buildTypeMeta<Adapter>(compiler, fInfo->inferenceNode->value->classDeclaration);
+			} else if (fInfo->inferenceNode->value->classId != DefaultClass::voidClassId &&
+			           fInfo->inferenceNode->value->classId < compiler.vm.data.classes.size() &&
+			           compiler.vm.data.classes[fInfo->inferenceNode->value->classId]) {
+				std::string retName = compiler.vm.data.classes[fInfo->inferenceNode->value->classId]->getName(const_cast<CompiledProgram &>(compiler.vm.data));
+				typename Adapter::ListType inps;
+				returnType = Adapter::makeType(fInfo->inferenceNode->value->classId, retName, fInfo->inferenceNode->value->isNullable(), false, std::move(inps));
+			} else {
+				typename Adapter::ListType inps;
+				returnType = Adapter::makeType(static_cast<uint32_t>(DefaultClass::voidClassId), "Void", false, false, std::move(inps));
+			}
 		} else if (func) {
 			std::string retName;
 			if (func->returnId < compiler.vm.data.classes.size() && compiler.vm.data.classes[func->returnId]) {
@@ -594,7 +834,8 @@ class ReflectionEngine {
 		return Adapter::makeFunction(fid, name, library, ownerClassId, isStatic,
 		                             hasTrailingClosure, isInfix, infixPrecedence,
 		                             std::move(params), std::move(returnType),
-		                             fInfo ? fInfo->description : std::string());
+		                             fInfo ? fInfo->description : std::string(),
+		                             std::move(generics));
 	}
 
 	template <typename Adapter>
@@ -898,6 +1139,1444 @@ class ReflectionEngine {
 			        entry.returnsSelf));
 		}
 		return result;
+	}
+
+	static void collectExprRecursive(ACompiler &compiler, ExprNode *node, std::vector<HasClassIdNode *> &out,
+	                                 std::unordered_set<ExprNode *> &visited) {
+		if (!node || !visited.insert(node).second) {
+			return;
+		}
+
+		switch (node->kind) {
+			case NodeType::BLOCK:
+			case NodeType::SKIP:
+			case NodeType::CREATE_CLASS:
+			case NodeType::CREATE_FUNC:
+			case NodeType::CREATE_CONSTRUCTOR:
+			case NodeType::WHILE:
+			case NodeType::FOR:
+			case NodeType::RET:
+			case NodeType::THROW:
+			case NodeType::SET:
+			case NodeType::DESTRUCTURE:
+			case NodeType::CLASS_ACCESS:
+			case NodeType::GENERIC_DECLARATION:
+				break;
+			default: {
+				auto *hc = static_cast<HasClassIdNode *>(node);
+				if (hc) {
+					out.push_back(hc);
+				}
+				break;
+			}
+		}
+
+		switch (node->kind) {
+			case NodeType::BLOCK: {
+				auto *b = static_cast<BlockNode *>(node);
+				for (auto *child : b->nodes) {
+					collectExprRecursive(compiler, child, out, visited);
+				}
+				break;
+			}
+			case NodeType::CALL: {
+				auto *c = static_cast<CallNode *>(node);
+				if (c->caller) collectExprRecursive(compiler, c->caller, out, visited);
+				if (c->funcObject) collectExprRecursive(compiler, c->funcObject, out, visited);
+				for (auto *arg : c->arguments) {
+					collectExprRecursive(compiler, arg, out, visited);
+				}
+				break;
+			}
+			case NodeType::BINARY: {
+				auto *bn = static_cast<BinaryNode *>(node);
+				if (bn->left) collectExprRecursive(compiler, bn->left, out, visited);
+				if (bn->right) collectExprRecursive(compiler, bn->right, out, visited);
+				break;
+			}
+			case NodeType::UNARY: {
+				auto *un = static_cast<UnaryNode *>(node);
+				if (un->value) collectExprRecursive(compiler, un->value, out, visited);
+				break;
+			}
+			case NodeType::GET_PROP: {
+				auto *gp = static_cast<GetPropNode *>(node);
+				if (gp->caller) collectExprRecursive(compiler, gp->caller, out, visited);
+				break;
+			}
+			case NodeType::OPTIONAL_ACCESS: {
+				auto *oa = static_cast<OptionalAccessNode *>(node);
+				if (oa->value) collectExprRecursive(compiler, oa->value, out, visited);
+				break;
+			}
+			case NodeType::NULL_COALESCING: {
+				auto *nc = static_cast<NullCoalescingNode *>(node);
+				if (nc->left) collectExprRecursive(compiler, nc->left, out, visited);
+				if (nc->right) collectExprRecursive(compiler, nc->right, out, visited);
+				break;
+			}
+			case NodeType::SET: {
+				auto *sn = static_cast<SetNode *>(node);
+				if (sn->detach) collectExprRecursive(compiler, sn->detach, out, visited);
+				if (sn->value) collectExprRecursive(compiler, sn->value, out, visited);
+				break;
+			}
+			case NodeType::IF: {
+				auto *ifn = static_cast<IfNode *>(node);
+				if (ifn->condition) collectExprRecursive(compiler, ifn->condition, out, visited);
+				collectExprRecursive(compiler, &ifn->ifTrue, out, visited);
+				if (ifn->ifFalse) collectExprRecursive(compiler, ifn->ifFalse, out, visited);
+				break;
+			}
+			case NodeType::WHEN: {
+				auto *wn = static_cast<WhenNode *>(node);
+				if (wn->value) collectExprRecursive(compiler, wn->value, out, visited);
+				if (wn->ifNode) collectExprRecursive(compiler, wn->ifNode, out, visited);
+				break;
+			}
+			case NodeType::WHILE: {
+				auto *wn = static_cast<WhileNode *>(node);
+				if (wn->condition) collectExprRecursive(compiler, wn->condition, out, visited);
+				collectExprRecursive(compiler, &wn->body, out, visited);
+				break;
+			}
+			case NodeType::FOR: {
+				auto *fn = static_cast<ForNode *>(node);
+				if (fn->detach) collectExprRecursive(compiler, fn->detach, out, visited);
+				if (fn->detachValue) collectExprRecursive(compiler, fn->detachValue, out, visited);
+				for (auto *target : fn->destructureTargets) {
+					if (target) collectExprRecursive(compiler, target, out, visited);
+				}
+				if (fn->data) collectExprRecursive(compiler, fn->data, out, visited);
+				collectExprRecursive(compiler, &fn->body, out, visited);
+				break;
+			}
+			case NodeType::RET: {
+				auto *rn = static_cast<ReturnNode *>(node);
+				if (rn->value) collectExprRecursive(compiler, rn->value, out, visited);
+				break;
+			}
+			case NodeType::THROW: {
+				auto *tn = static_cast<ThrowNode *>(node);
+				if (tn->value) collectExprRecursive(compiler, tn->value, out, visited);
+				break;
+			}
+			case NodeType::TRY_CATCH: {
+				auto *tcn = static_cast<TryCatchNode *>(node);
+				collectExprRecursive(compiler, &tcn->body, out, visited);
+				collectExprRecursive(compiler, &tcn->catchBody, out, visited);
+				collectExprRecursive(compiler, &tcn->finallyBody, out, visited);
+				for (auto &clause : tcn->catchClauses) {
+					if (clause.exceptionDeclaration) {
+						collectExprRecursive(compiler, clause.exceptionDeclaration, out, visited);
+					}
+					collectExprRecursive(compiler, &clause.body, out, visited);
+				}
+				break;
+			}
+			case NodeType::CAST: {
+				auto *cn = static_cast<CastNode *>(node);
+				if (cn->value) collectExprRecursive(compiler, cn->value, out, visited);
+				break;
+			}
+			case NodeType::RUNTIME_CAST: {
+				auto *rcn = static_cast<RuntimeCastNode *>(node);
+				if (rcn->value) collectExprRecursive(compiler, rcn->value, out, visited);
+				break;
+			}
+			case NodeType::RANGE: {
+				auto *rn = static_cast<RangeNode *>(node);
+				if (rn->from) collectExprRecursive(compiler, rn->from, out, visited);
+				if (rn->to) collectExprRecursive(compiler, rn->to, out, visited);
+				break;
+			}
+			case NodeType::GET_POINTER: {
+				auto *gp = static_cast<GetPointerNode *>(node);
+				if (gp->value) collectExprRecursive(compiler, gp->value, out, visited);
+				break;
+			}
+			case NodeType::FUNCTION_ACCESS: {
+				auto *fan = static_cast<FunctionAccessNode *>(node);
+				if (fan->caller) collectExprRecursive(compiler, fan->caller, out, visited);
+				if (fan->object) collectExprRecursive(compiler, fan->object, out, visited);
+				break;
+			}
+			case NodeType::CREATE_ARRAY: {
+				auto *can = static_cast<CreateArrayNode *>(node);
+				for (auto *val : can->values) collectExprRecursive(compiler, val, out, visited);
+				break;
+			}
+			case NodeType::CREATE_SET: {
+				auto *csn = static_cast<CreateSetNode *>(node);
+				for (auto *val : csn->values) collectExprRecursive(compiler, val, out, visited);
+				break;
+			}
+			case NodeType::CREATE_MAP: {
+				auto *cmn = static_cast<CreateMapNode *>(node);
+				for (auto &pair : cmn->values) {
+					collectExprRecursive(compiler, pair.first, out, visited);
+					collectExprRecursive(compiler, pair.second, out, visited);
+				}
+				break;
+			}
+			case NodeType::PAIR: {
+				auto *pn = static_cast<PairNode *>(node);
+				if (pn->first) collectExprRecursive(compiler, pn->first, out, visited);
+				if (pn->second) collectExprRecursive(compiler, pn->second, out, visited);
+				break;
+			}
+			case NodeType::DESTRUCTURE: {
+				auto *dn = static_cast<DestructureNode *>(node);
+				for (auto *target : dn->targets) {
+					if (target) collectExprRecursive(compiler, target, out, visited);
+				}
+				if (dn->sourceExpr) collectExprRecursive(compiler, dn->sourceExpr, out, visited);
+				collectExprRecursive(compiler, &dn->innerBlock, out, visited);
+				break;
+			}
+			case NodeType::CREATE_CLOSURE: {
+				auto *ccn = static_cast<CreateClosureNode *>(node);
+				if (ccn->parameter) {
+					for (auto *param : ccn->parameter->parameters) {
+						if (param) collectExprRecursive(compiler, param, out, visited);
+					}
+				}
+				collectExprRecursive(compiler, &ccn->body, out, visited);
+				if (ccn->funcId.has_value() &&
+				    *ccn->funcId < compiler.parserContext.functionInfo.size() &&
+				    compiler.parserContext.functionInfo[*ccn->funcId]) {
+					collectExprRecursive(compiler, &compiler.parserContext.functionInfo[*ccn->funcId]->body, out, visited);
+				}
+				break;
+			}
+			case NodeType::CREATE_FUNC: {
+				auto *cfn = static_cast<CreateFuncNode *>(node);
+				if (cfn->parameter) {
+					for (auto *param : cfn->parameter->parameters) {
+						if (param) collectExprRecursive(compiler, param, out, visited);
+					}
+				}
+				if (cfn->id < compiler.parserContext.functionInfo.size() &&
+				    compiler.parserContext.functionInfo[cfn->id]) {
+					collectExprRecursive(compiler, &compiler.parserContext.functionInfo[cfn->id]->body, out, visited);
+				}
+				break;
+			}
+			case NodeType::CREATE_CONSTRUCTOR: {
+				auto *ccn = static_cast<CreateConstructorNode *>(node);
+				if (ccn->parameter) {
+					for (auto *param : ccn->parameter->parameters) {
+						if (param) collectExprRecursive(compiler, param, out, visited);
+					}
+				}
+				collectExprRecursive(compiler, &ccn->body, out, visited);
+				break;
+			}
+			case NodeType::CREATE_CLASS: {
+				auto *ccn = static_cast<CreateClassNode *>(node);
+				collectExprRecursive(compiler, &ccn->body, out, visited);
+				break;
+			}
+			default:
+				break;
+		}
+	}
+
+	static void collectAllExpressions(ACompiler &compiler, std::vector<HasClassIdNode *> &out) {
+		std::unordered_set<ExprNode *> visited;
+
+		// 1. Main function body (top-level script statements)
+		if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size()) {
+			auto *mainInfo = compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId];
+			if (mainInfo) {
+				collectExprRecursive(compiler, &mainInfo->body, out, visited);
+			}
+		}
+
+		// 2. Script functions
+		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+			auto *fNode = compiler.parserContext.newFunctions[i];
+			if (!fNode) continue;
+			if (fNode->mode && compiler.mainSource && fNode->mode != compiler.mainSource) continue;
+			FunctionId fid = fNode->id;
+			if (fid < compiler.parserContext.functionInfo.size() && compiler.parserContext.functionInfo[fid]) {
+				auto *fInfo = compiler.parserContext.functionInfo[fid];
+				if (fInfo->parameter) {
+					for (auto *param : fInfo->parameter->parameters) {
+						if (param) collectExprRecursive(compiler, param, out, visited);
+					}
+				}
+				collectExprRecursive(compiler, &fInfo->body, out, visited);
+			}
+		}
+
+		// 3. Script classes
+		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+			auto *cNode = compiler.parserContext.newClasses[i];
+			if (!cNode) continue;
+			if (cNode->mode && compiler.mainSource && cNode->mode != compiler.mainSource) continue;
+			collectExprRecursive(compiler, &cNode->body, out, visited);
+		}
+
+		// 4. Static nodes
+		for (auto *sNode : compiler.parserContext.staticNode) {
+			if (!sNode) continue;
+			if (sNode->mode && compiler.mainSource && sNode->mode != compiler.mainSource) continue;
+			collectExprRecursive(compiler, sNode, out, visited);
+		}
+
+		// 5. Declarations
+		auto collectDecl = [&](DeclarationNode *decl) {
+			if (!decl || decl->line == 0 || decl->col == 0 || decl->endCol == 0) return;
+			if (decl->baseName == lexerIdthis) return;
+			if (!decl->name.empty() && decl->name[0] == '.') return;
+			if (compiler.mainSource && decl->mode != compiler.mainSource) return;
+			if (visited.insert(decl).second) {
+				out.push_back(decl);
+			}
+		};
+		for (size_t i = 0; i < compiler.parserContext.declarationNodePool.getSize(); ++i) {
+			collectDecl(compiler.parserContext.declarationNodePool[i]);
+		}
+	}
+
+	template <typename Adapter>
+	static typename Adapter::CheckResultResult checkScript(ACompiler &compiler, const std::string &code) {
+		StreamSilencer silencer;
+		compiler.parserContext.suppressErrorOutput = true;
+		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
+			compiler.refresh();
+		}
+		compiler.parserContext.suppressErrorOutput = true;
+		compiler.shouldRefresh = true;
+		compiler.loadMainSource("input.al", code.c_str(), 0, EMPTY_NATIVE_MAP);
+		if (!compiler.hasError()) {
+			try {
+				compiler.generateBytecodes();
+			} catch (...) {}
+		}
+		bool ok = !compiler.hasError() && !compiler.hasException();
+		std::stable_sort(compiler.parserContext.diagnostics.begin(),
+		                 compiler.parserContext.diagnostics.end(),
+		                 [](const auto &a, const auto &b) {
+		                     if (a.line != b.line) return a.line < b.line;
+		                     return a.col < b.col;
+		                 });
+		typename Adapter::ListDiagnostic diagList;
+		for (const auto &diag : compiler.parserContext.diagnostics) {
+			std::string sev = diag.severity;
+			if (sev == "ERROR") sev = "error";
+			else if (sev == "WARNING") sev = "warning";
+			else if (sev == "INFO") sev = "info";
+			uint32_t el = (diag.endLine > 0) ? diag.endLine : diag.line;
+			uint32_t ec = (diag.endCol > diag.col) ? diag.endCol : (diag.col + 1);
+			Adapter::appendList(diagList, Adapter::makeDiagnostic(
+				diag.file, diag.line, diag.col, el, ec,
+				sev, diag.code.empty() ? classifyErrorCode(diag.message) : diag.code, diag.message
+			));
+		}
+		if (!ok && compiler.parserContext.diagnostics.empty()) {
+			std::string msg = compiler.parserContext.lastErrorMessage;
+			if (msg.empty() && compiler.hasException() && !compiler.getException().empty()) {
+				msg = compiler.getException();
+			}
+			if (msg.empty()) msg = "Compilation error";
+			Adapter::appendList(diagList, Adapter::makeDiagnostic(
+				"", 1, 1, 1, 2, "error", classifyErrorCode(msg), msg
+			));
+		}
+		return Adapter::makeCheckResult(ok, std::move(diagList));
+	}
+
+	template <typename Adapter>
+	static typename Adapter::OptionalScriptSymbols getScriptSymbols(ACompiler &compiler, const std::string &code) {
+		StreamSilencer silencer;
+		compiler.parserContext.suppressErrorOutput = true;
+		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
+			compiler.refresh();
+		}
+		compiler.parserContext.suppressErrorOutput = true;
+		compiler.shouldRefresh = true;
+		compiler.loadMainSource("input.al", code.c_str(), 0, EMPTY_NATIVE_MAP);
+		if (compiler.hasError() || (compiler.mainSource && compiler.mainSource->lexerContext.hasError)) {
+			return Adapter::makeNullScriptSymbols();
+		}
+		try {
+			compiler.generateBytecodes();
+		} catch (...) {}
+		if (compiler.hasError() || compiler.parserContext.hasError ||
+		    (compiler.mainSource && compiler.mainSource->lexerContext.hasError)) {
+			return Adapter::makeNullScriptSymbols();
+		}
+
+		typename Adapter::ListClass classes;
+		typename Adapter::ListFunction functions;
+		typename Adapter::ListVar globals;
+
+		// 1. Classes
+		std::unordered_set<ClassId> seenClasses;
+		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+			auto *cNode = compiler.parserContext.newClasses[i];
+			if (!cNode) continue;
+			ClassId cid = cNode->classId;
+			if (cid < compiler.parserContext.classInfo.size() && compiler.parserContext.classInfo[cid]) {
+				ClassInfo *cInfo = compiler.parserContext.classInfo[cid];
+				if (cInfo->mode == compiler.mainSource && seenClasses.insert(cid).second) {
+					std::string cName;
+					if (cid < compiler.vm.data.classes.size() && compiler.vm.data.classes[cid]) {
+						cName = compiler.vm.data.classes[cid]->getName(const_cast<CompiledProgram &>(compiler.vm.data));
+					}
+					if (!cName.empty() && cName.find('<') == std::string::npos) {
+						Adapter::appendList(classes, buildClassMeta<Adapter>(compiler, cid));
+					}
+				}
+			}
+		}
+
+		// 2. Functions
+		std::unordered_set<FunctionId> seenFuncs;
+		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+			auto *fNode = compiler.parserContext.newFunctions[i];
+			if (!fNode) continue;
+			if (fNode->contextCallClassId.has_value()) {
+				continue;
+			}
+			if (fNode->mode && compiler.mainSource && fNode->mode != compiler.mainSource) {
+				continue;
+			}
+			FunctionId fid = fNode->id;
+			if (fid < compiler.vm.data.functions.size() && compiler.vm.data.functions[fid]) {
+				auto *func = compiler.vm.data.functions[fid];
+				if (func->path && !resolveLibrary(compiler, func->path).empty()) {
+					continue;
+				}
+			}
+			if (seenFuncs.insert(fid).second) {
+				std::string fName;
+				if (fid < compiler.vm.data.functions.size() && compiler.vm.data.functions[fid]) {
+					fName = compiler.vm.data.stringArena.get(compiler.vm.data.functions[fid]->nameStringOffset);
+				} else if (fNode->nameId < compiler.parserContext.lexerString.size()) {
+					fName = std::string(compiler.parserContext.lexerString[fNode->nameId]);
+				}
+				if (!fName.empty() && fName[0] != '.') {
+					Adapter::appendList(functions, buildFunctionMeta<Adapter>(compiler, fid, std::nullopt, fName));
+				}
+			}
+		}
+
+		// 3. Globals
+		if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size()) {
+			auto mainInfo = compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId];
+			if (mainInfo && !mainInfo->scopes.scopes.empty()) {
+				const auto &fileScope = mainInfo->scopes.scopes.front();
+				std::unordered_set<std::string> seenVars;
+				for (const auto &[nameId, decl] : fileScope) {
+					if (!decl || !decl->isGlobal) continue;
+					if (decl->mode && compiler.mainSource && decl->mode != compiler.mainSource) {
+						continue;
+					}
+					std::string vName;
+					if (!decl->name.empty()) {
+						vName = std::string(decl->name);
+					} else if (decl->baseName < compiler.parserContext.lexerString.size()) {
+						vName = std::string(compiler.parserContext.lexerString[decl->baseName]);
+					}
+					if (vName.empty() || vName[0] == '.') continue;
+					if (seenVars.insert(vName).second) {
+						auto vType = buildTypeMeta<Adapter>(compiler, decl->classDeclaration);
+						bool hasDef = decl->hasInitialValue;
+						Adapter::appendList(globals, Adapter::makeVar(vName, std::move(vType), false, decl->isVal, decl->isLateInit, hasDef));
+					}
+				}
+			}
+		}
+
+		return Adapter::makeScriptSymbols(std::move(classes), std::move(functions), std::move(globals));
+	}
+
+	static bool hasValidClassDeclaration(ClassDeclaration *cd) {
+		if (!cd) return false;
+		if (cd->isGenericDeclaration) {
+			if (cd->classId.has_value() &&
+			    *cd->classId != DefaultClass::nullClassId &&
+			    *cd->classId != DefaultClass::voidClassId) {
+				return true;
+			}
+			return cd->baseClassLexerStringId != 0 && cd->baseClassLexerStringId != lexerIdVoid;
+		}
+		if (cd->baseClassLexerStringId == 0 || cd->baseClassLexerStringId == lexerIdVoid) {
+			return false;
+		}
+		if (cd->classId.has_value() &&
+		    (*cd->classId == DefaultClass::nullClassId || *cd->classId == DefaultClass::voidClassId)) {
+			return false;
+		}
+		return true;
+	}
+
+	static bool hasResolvedType(const ACompiler &compiler, HasClassIdNode *node) {
+		return hasResolvedConcreteClassId(compiler, node) ||
+		       (node && hasValidClassDeclaration(node->classDeclaration));
+	}
+
+	static bool hasResolvedConcreteClassId(const ACompiler &compiler, HasClassIdNode *node) {
+		if (!node) return false;
+		if (node->kind == NodeType::UNKNOW) return false;
+		if (node->kind == NodeType::CALL) {
+			if (!static_cast<const CallNode *>(node)->optimized) return false;
+		}
+		if (node->classId >= compiler.vm.data.classes.size() || !compiler.vm.data.classes[node->classId]) {
+			return false;
+		}
+		if (node->classId == DefaultClass::nullClassId || node->classId == DefaultClass::voidClassId) {
+			return false;
+		}
+		if (node->kind == NodeType::UNARY) {
+			auto *un = static_cast<UnaryNode *>(node);
+			if (!un->value || !hasResolvedType(compiler, un->value)) return false;
+			if (un->op == Lexer::TokenType::NOT && node->classId == DefaultClass::intClassId) return false;
+		} else if (node->kind == NodeType::BINARY) {
+			auto *bn = static_cast<BinaryNode *>(node);
+			if (!bn->left || !hasResolvedType(compiler, bn->left) ||
+			    !bn->right || !hasResolvedType(compiler, bn->right)) {
+				return false;
+			}
+			if (node->classId == DefaultClass::intClassId) {
+				switch (bn->op) {
+					case Lexer::TokenType::EQEQ:
+					case Lexer::TokenType::NOTEQ:
+					case Lexer::TokenType::EQEQEQ:
+					case Lexer::TokenType::NOTEQEQ:
+					case Lexer::TokenType::LT:
+					case Lexer::TokenType::LTE:
+					case Lexer::TokenType::GT:
+					case Lexer::TokenType::GTE:
+					case Lexer::TokenType::AND_AND:
+					case Lexer::TokenType::OR_OR:
+					case Lexer::TokenType::IS:
+					case Lexer::TokenType::NOT_IS:
+					case Lexer::TokenType::IN_:
+					case Lexer::TokenType::NOT_IN:
+						return false;
+					case Lexer::TokenType::PLUS:
+						if (bn->left->classId == DefaultClass::stringClassId ||
+						    bn->right->classId == DefaultClass::stringClassId) {
+							return false;
+						}
+						break;
+					default:
+						break;
+				}
+			}
+		} else if (node->kind == NodeType::OPTIONAL_ACCESS) {
+			auto *oa = static_cast<OptionalAccessNode *>(node);
+			if (!oa->value || !hasResolvedType(compiler, oa->value)) return false;
+		} else if (node->kind == NodeType::NULL_COALESCING) {
+			auto *nc = static_cast<NullCoalescingNode *>(node);
+			if ((nc->left && !hasResolvedType(compiler, nc->left)) ||
+			    !nc->right || !hasResolvedType(compiler, nc->right)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static bool isConcreteResolvedNode(const ACompiler &compiler, HasClassIdNode *node) {
+		if (!node) return false;
+		if (hasResolvedConcreteClassId(compiler, node)) {
+			if (!node->classDeclaration || !node->classDeclaration->isGenericDeclaration) {
+				return true;
+			}
+			return node->classDeclaration->classId.has_value() &&
+			       *node->classDeclaration->classId != DefaultClass::nullClassId &&
+			       *node->classDeclaration->classId != DefaultClass::voidClassId;
+		}
+		if (node->classDeclaration && !node->classDeclaration->isGenericDeclaration &&
+		    node->classDeclaration->classId.has_value() &&
+		    *node->classDeclaration->classId != DefaultClass::nullClassId &&
+		    *node->classDeclaration->classId != DefaultClass::voidClassId) {
+			return true;
+		}
+		return false;
+	}
+
+	static bool isBetterOutermost(const ACompiler &compiler, HasClassIdNode *cand, HasClassIdNode *best) {
+		if (!best) return true;
+		bool candConcrete = isConcreteResolvedNode(compiler, cand);
+		bool bestConcrete = isConcreteResolvedNode(compiler, best);
+		if (candConcrete != bestConcrete) {
+			return candConcrete;
+		}
+		if (cand->line != best->line) {
+			return cand->line < best->line;
+		}
+		return cand->col < best->col;
+	}
+
+	static std::string autoCloseUnclosedBrackets(const std::string &code) {
+		std::vector<char> stack;
+		size_t n = code.size();
+		bool inLineComment = false;
+		bool inBlockComment = false;
+		bool inString = false;
+		bool inTripleString = false;
+		char strQuote = 0;
+
+		for (size_t i = 0; i < n; ++i) {
+			char c = code[i];
+			char next = (i + 1 < n) ? code[i + 1] : '\0';
+
+			if (inLineComment) {
+				if (c == '\n') inLineComment = false;
+				continue;
+			}
+			if (inBlockComment) {
+				if (c == '*' && next == '/') {
+					inBlockComment = false;
+					++i;
+				}
+				continue;
+			}
+			if (inTripleString) {
+				if (c == '"' && next == '"' && i + 2 < n && code[i + 2] == '"') {
+					inTripleString = false;
+					i += 2;
+				}
+				continue;
+			}
+			if (inString) {
+				if (c == '\\') {
+					++i;
+				} else if (c == strQuote) {
+					inString = false;
+				}
+				continue;
+			}
+
+			if (c == '/' && next == '/') {
+				inLineComment = true;
+				++i;
+				continue;
+			}
+			if (c == '/' && next == '*') {
+				inBlockComment = true;
+				++i;
+				continue;
+			}
+			if (c == '"' && next == '"' && i + 2 < n && code[i + 2] == '"') {
+				inTripleString = true;
+				i += 2;
+				continue;
+			}
+			if (c == '"' || c == '\'') {
+				inString = true;
+				strQuote = c;
+				continue;
+			}
+
+			if (c == '{' || c == '(' || c == '[') {
+				stack.push_back(c);
+			} else if (c == '}') {
+				if (!stack.empty() && stack.back() == '{') stack.pop_back();
+			} else if (c == ')') {
+				if (!stack.empty() && stack.back() == '(') stack.pop_back();
+			} else if (c == ']') {
+				if (!stack.empty() && stack.back() == '[') stack.pop_back();
+			}
+		}
+
+		if (stack.empty()) return code;
+
+		std::string closed = code;
+		for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
+			if (*it == '{') {
+				closed += "\n}";
+			} else if (*it == '(') {
+				closed += ")";
+			} else if (*it == '[') {
+				closed += "]";
+			}
+		}
+		return closed;
+	}
+
+	static inline std::string getDeclName(const ACompiler &compiler, const DeclarationNode *decl) {
+		if (!decl) return "";
+		if (!decl->name.empty()) return std::string(decl->name);
+		if (decl->baseName < compiler.parserContext.lexerString.size()) {
+			return std::string(compiler.parserContext.lexerString[decl->baseName]);
+		}
+		return "";
+	}
+
+	struct ActiveSmartCast {
+		DeclarationNode *declaration = nullptr;
+		std::string varName;
+		bool nullable = false;
+		bool hasTargetClass = false;
+		ClassId targetClassId = 0;
+		ClassDeclaration *targetClassDeclaration = nullptr;
+	};
+
+	static bool isNodeSpanContains(const ExprNode *node, uint32_t line, uint32_t col) {
+		if (!node) return false;
+		uint32_t sLine = node->line;
+		uint32_t eLine = (node->endLine > 0) ? node->endLine : node->line;
+		if (line < sLine || line > eLine) return false;
+		if (sLine == eLine) {
+			if (node->col > 0 && col < node->col) return false;
+			if (node->endCol > 0 && col > node->endCol + 1) return false;
+		} else {
+			if (line == sLine && node->col > 0 && col < node->col) return false;
+			if (line == eLine && node->endCol > 0 && col > node->endCol + 1) return false;
+		}
+		return true;
+	}
+
+	static bool isPosAfterNode(const ExprNode *node, uint32_t line, uint32_t col) {
+		if (!node) return false;
+		uint32_t eLine = (node->endLine > 0) ? node->endLine : node->line;
+		if (line > eLine) return true;
+		if (line == eLine) {
+			uint32_t eCol = (node->endCol > 0) ? node->endCol : node->col;
+			return col > eCol;
+		}
+		return false;
+	}
+
+	static bool isBlockContainsPos(const BlockNode &block, uint32_t line, uint32_t col) {
+		if (block.line > 0 && block.endLine > 0) {
+			if (line < block.line || line > block.endLine) return false;
+			if (line == block.line && block.col > 0 && col < block.col) return false;
+			if (line == block.endLine && block.endCol > 0 && col > block.endCol) return false;
+			return true;
+		}
+		if (block.nodes.empty()) {
+			return isNodeSpanContains(&block, line, col);
+		}
+		uint32_t sLine = block.nodes.front()->line;
+		uint32_t eLine = block.nodes.back()->endLine ? block.nodes.back()->endLine : block.nodes.back()->line;
+		if (line < sLine || line > eLine) return false;
+		for (auto *n : block.nodes) {
+			if (n && isNodeSpanContains(n, line, col)) return true;
+		}
+		if (line > sLine && line < eLine) return true;
+		if (line == sLine && (block.nodes.front()->col == 0 || col >= block.nodes.front()->col)) return true;
+		if (line == eLine && (block.nodes.back()->endCol == 0 || col <= block.nodes.back()->endCol + 1)) return true;
+		return false;
+	}
+
+	static bool isIfTrueContainsPos(const IfNode *ifNode, uint32_t line, uint32_t col) {
+		if (!ifNode) return false;
+		if (ifNode->ifTrue.line > 0 && ifNode->ifTrue.endLine > 0) {
+			return isBlockContainsPos(ifNode->ifTrue, line, col);
+		}
+		if (isBlockContainsPos(ifNode->ifTrue, line, col)) return true;
+		if (ifNode->ifTrue.nodes.empty()) {
+			uint32_t condLine = (ifNode->condition && ifNode->condition->endLine > 0)
+			                    ? ifNode->condition->endLine
+			                    : ifNode->line;
+			if (line > condLine) {
+				if (ifNode->ifFalse) {
+					uint32_t falseStart = ifNode->ifFalse->line;
+					if (line < falseStart) return true;
+				} else {
+					if (ifNode->endLine > ifNode->line) {
+						if (line <= ifNode->endLine) return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	static bool isIfFalseContainsPos(const IfNode *ifNode, uint32_t line, uint32_t col) {
+		if (!ifNode || !ifNode->ifFalse) return false;
+		if (ifNode->ifFalse->line > 0 && ifNode->ifFalse->endLine > 0) {
+			return isBlockContainsPos(*ifNode->ifFalse, line, col);
+		}
+		if (isBlockContainsPos(*ifNode->ifFalse, line, col)) return true;
+		if (ifNode->ifFalse->nodes.empty()) {
+			uint32_t falseStart = ifNode->ifFalse->line;
+			if (line >= falseStart) {
+				if (ifNode->endLine > falseStart) {
+					if (line <= ifNode->endLine) return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	static bool isFuncContainsPos(const CreateFuncNode *fn, const FunctionInfo *fInfo, uint32_t line, uint32_t col) {
+		if (!fn) return false;
+		if (fInfo && isBlockContainsPos(fInfo->body, line, col)) return true;
+		if (fn->endLine > 0) {
+			if (line < fn->line || line > fn->endLine) return false;
+			if (line == fn->line && fn->col > 0 && col < fn->col) return false;
+			if (line == fn->endLine && fn->endCol > 0 && col > fn->endCol) return false;
+			return true;
+		}
+		uint32_t sLine = fn->line;
+		uint32_t eLine = sLine + 10000;
+		if (line >= sLine && line <= eLine) {
+			if (line == sLine && fn->col > 0 && col < fn->col) return false;
+			return true;
+		}
+		return false;
+	}
+
+	static bool isForNodeContainsPos(const ForNode *forNode, uint32_t line, uint32_t col) {
+		if (!forNode) return false;
+		if (isBlockContainsPos(forNode->body, line, col)) return true;
+		if (forNode->endLine > 0) {
+			if (line > forNode->endLine) return false;
+			if (line == forNode->endLine && forNode->endCol > 0 && col > forNode->endCol) return false;
+		}
+		for (auto *n : forNode->body.nodes) {
+			if (n && isNodeSpanContains(n, line, col)) return true;
+		}
+		if (forNode->data) {
+			uint32_t dLine = (forNode->data->endLine > 0) ? forNode->data->endLine : forNode->data->line;
+			uint32_t dCol = (forNode->data->endCol > 0) ? forNode->data->endCol : forNode->data->col;
+			if (line > dLine) {
+				if (forNode->endLine > 0 && (line > forNode->endLine || (line == forNode->endLine && forNode->endCol > 0 && col > forNode->endCol))) {
+					return false;
+				}
+				return true;
+			}
+			if (line == dLine && col > dCol) {
+				if (forNode->endLine > 0 && (line > forNode->endLine || (line == forNode->endLine && forNode->endCol > 0 && col > forNode->endCol))) {
+					return false;
+				}
+				return true;
+			}
+		} else {
+			if (line > forNode->line) {
+				if (forNode->endLine > 0 && (line > forNode->endLine || (line == forNode->endLine && forNode->endCol > 0 && col > forNode->endCol))) {
+					return false;
+				}
+				return true;
+			}
+			if (line == forNode->line && col >= forNode->col) {
+				if (forNode->endLine > 0 && (line > forNode->endLine || (line == forNode->endLine && forNode->endCol > 0 && col > forNode->endCol))) {
+					return false;
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	static bool isClosureContainsPos(const CreateClosureNode *closure, uint32_t line, uint32_t col) {
+		if (!closure) return false;
+		if (isBlockContainsPos(closure->body, line, col)) return true;
+		if (closure->endLine > 0) {
+			if (line < closure->line || line > closure->endLine) return false;
+			if (line == closure->line && closure->col > 0 && col < closure->col) return false;
+			if (line == closure->endLine && closure->endCol > 0 && col > closure->endCol) return false;
+			return true;
+		}
+		for (auto *n : closure->body.nodes) {
+			if (n && isNodeSpanContains(n, line, col)) return true;
+		}
+		if (line > closure->line) return true;
+		if (line == closure->line && col >= closure->col) return true;
+		return false;
+	}
+
+	static NullCoalescingNode *extractElvisNode(ExprNode *node) {
+		if (!node) return nullptr;
+		if (node->kind == NodeType::NULL_COALESCING) {
+			return static_cast<NullCoalescingNode *>(node);
+		}
+		if (node->kind == NodeType::SET) {
+			auto *sn = static_cast<SetNode *>(node);
+			if (sn->value) return extractElvisNode(sn->value);
+		}
+		return nullptr;
+	}
+
+	static DeclarationNode *extractElvisTargetDecl(ExprNode *expr) {
+		if (!expr) return nullptr;
+		if (expr->kind == NodeType::VAR) {
+			return static_cast<VarNode *>(expr)->declaration;
+		}
+		if (expr->kind == NodeType::OPTIONAL_ACCESS) {
+			return extractElvisTargetDecl(static_cast<OptionalAccessNode *>(expr)->value);
+		}
+		if (expr->kind == NodeType::GET_PROP) {
+			return extractElvisTargetDecl(static_cast<GetPropNode *>(expr)->caller);
+		}
+		return nullptr;
+	}
+
+	static bool isElvisRightExitsEarly(NullCoalescingNode *nc) {
+		if (!nc || !nc->right) return false;
+		if (nc->right->kind == NodeType::RET || nc->right->kind == NodeType::THROW || nc->right->kind == NodeType::SKIP) {
+			return true;
+		}
+		if (nc->right->kind == NodeType::BLOCK) {
+			auto *block = static_cast<BlockNode *>(nc->right);
+			if (!block->nodes.empty() && block->nodes.back()) {
+				auto lastKind = block->nodes.back()->kind;
+				return (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP);
+			}
+		}
+		return false;
+	}
+
+	static void collectSmartCastsInNodes(ACompiler &compiler,
+	                                    const SmallVector<ExprNode *, 8> &nodes,
+	                                    uint32_t line, uint32_t col,
+	                                    std::vector<ActiveSmartCast> &activeCasts) {
+		for (size_t i = 0; i < nodes.size(); ++i) {
+			auto *stmt = nodes[i];
+			if (!stmt) continue;
+
+			auto *nc = extractElvisNode(stmt);
+			if (nc && isElvisRightExitsEarly(nc)) {
+				if (isPosAfterNode(stmt, line, col)) {
+					auto *targetDecl = extractElvisTargetDecl(nc->left);
+					if (targetDecl) {
+						ActiveSmartCast entry;
+						entry.declaration = targetDecl;
+						entry.varName = getDeclName(compiler, targetDecl);
+						entry.nullable = false;
+						entry.hasTargetClass = false;
+						entry.targetClassId = targetDecl->classId;
+						entry.targetClassDeclaration = targetDecl->classDeclaration;
+						activeCasts.push_back(entry);
+					}
+				}
+			}
+
+			if (stmt->kind == NodeType::IF) {
+				auto *ifNode = static_cast<IfNode *>(stmt);
+				if (isIfTrueContainsPos(ifNode, line, col)) {
+					for (const auto &cast : ifNode->trueCasts) {
+						ActiveSmartCast entry;
+						entry.declaration = cast.declaration;
+						entry.varName = getDeclName(compiler, cast.declaration);
+						entry.nullable = cast.targetNullable;
+						entry.hasTargetClass = cast.hasTargetClass;
+						entry.targetClassId = cast.targetClassId;
+						entry.targetClassDeclaration = cast.targetClassDeclaration;
+						activeCasts.push_back(entry);
+					}
+					collectSmartCastsInNodes(compiler, ifNode->ifTrue.nodes, line, col, activeCasts);
+					return;
+				}
+				if (ifNode->ifFalse && isIfFalseContainsPos(ifNode, line, col)) {
+					for (const auto &cast : ifNode->falseCasts) {
+						ActiveSmartCast entry;
+						entry.declaration = cast.declaration;
+						entry.varName = getDeclName(compiler, cast.declaration);
+						entry.nullable = cast.targetNullable;
+						entry.hasTargetClass = cast.hasTargetClass;
+						entry.targetClassId = cast.targetClassId;
+						entry.targetClassDeclaration = cast.targetClassDeclaration;
+						activeCasts.push_back(entry);
+					}
+					collectSmartCastsInNodes(compiler, ifNode->ifFalse->nodes, line, col, activeCasts);
+					return;
+				}
+				if (isPosAfterNode(ifNode, line, col)) {
+					if (ifNode->trueBranchReturns) {
+						for (const auto &cast : ifNode->falseCasts) {
+							ActiveSmartCast entry;
+							entry.declaration = cast.declaration;
+							entry.varName = getDeclName(compiler, cast.declaration);
+							entry.nullable = cast.targetNullable;
+							entry.hasTargetClass = cast.hasTargetClass;
+							entry.targetClassId = cast.targetClassId;
+							entry.targetClassDeclaration = cast.targetClassDeclaration;
+							activeCasts.push_back(entry);
+						}
+					} else if (ifNode->falseBranchReturns) {
+						for (const auto &cast : ifNode->trueCasts) {
+							ActiveSmartCast entry;
+							entry.declaration = cast.declaration;
+							entry.varName = getDeclName(compiler, cast.declaration);
+							entry.nullable = cast.targetNullable;
+							entry.hasTargetClass = cast.hasTargetClass;
+							entry.targetClassId = cast.targetClassId;
+							entry.targetClassDeclaration = cast.targetClassDeclaration;
+							activeCasts.push_back(entry);
+						}
+					}
+				}
+			} else if (stmt->kind == NodeType::WHILE) {
+				auto *wh = static_cast<WhileNode *>(stmt);
+				if (isBlockContainsPos(wh->body, line, col)) {
+					SmallVector<SmartCastInfo, 2> trueCasts, falseCasts;
+					extractSmartCasts(const_cast<CompiledProgram &>(compiler.vm.data), compiler.parserContext, wh->condition, trueCasts, falseCasts);
+					for (const auto &cast : trueCasts) {
+						ActiveSmartCast entry;
+						entry.declaration = cast.declaration;
+						entry.varName = getDeclName(compiler, cast.declaration);
+						entry.nullable = cast.targetNullable;
+						entry.hasTargetClass = cast.hasTargetClass;
+						entry.targetClassId = cast.targetClassId;
+						entry.targetClassDeclaration = cast.targetClassDeclaration;
+						activeCasts.push_back(entry);
+					}
+					collectSmartCastsInNodes(compiler, wh->body.nodes, line, col, activeCasts);
+					return;
+				}
+			} else if (stmt->kind == NodeType::FOR) {
+				auto *fn = static_cast<ForNode *>(stmt);
+				if (isForNodeContainsPos(fn, line, col)) {
+					collectSmartCastsInNodes(compiler, fn->body.nodes, line, col, activeCasts);
+					return;
+				}
+			} else if (stmt->kind == NodeType::BLOCK) {
+				auto *bn = static_cast<BlockNode *>(stmt);
+				if (isBlockContainsPos(*bn, line, col)) {
+					collectSmartCastsInNodes(compiler, bn->nodes, line, col, activeCasts);
+					return;
+				}
+			}
+		}
+	}
+
+	static void collectAllActiveSmartCasts(ACompiler &compiler, uint32_t line, uint32_t col,
+	                                     std::vector<ActiveSmartCast> &activeCasts) {
+		CreateFuncNode *targetFn = nullptr;
+		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+			auto *fn = compiler.parserContext.newFunctions[i];
+			if (!fn) continue;
+			if (fn->mode && compiler.mainSource && fn->mode != compiler.mainSource) continue;
+			if (fn->id < compiler.parserContext.functionInfo.size()) {
+				auto *fInfo = compiler.parserContext.functionInfo[fn->id];
+				if (fInfo && isFuncContainsPos(fn, fInfo, line, col)) {
+					if (!targetFn || fn->line >= targetFn->line) {
+						targetFn = fn;
+					}
+				}
+			}
+		}
+		if (targetFn) {
+			auto *fInfo = compiler.parserContext.functionInfo[targetFn->id];
+			collectSmartCastsInNodes(compiler, fInfo->body.nodes, line, col, activeCasts);
+			return;
+		}
+		for (auto *closure : compiler.parserContext.allClosureNode) {
+			if (closure && isClosureContainsPos(closure, line, col)) {
+				collectSmartCastsInNodes(compiler, closure->body.nodes, line, col, activeCasts);
+				return;
+			}
+		}
+		if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size()) {
+			auto *mainInfo = compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId];
+			if (mainInfo) {
+				collectSmartCastsInNodes(compiler, mainInfo->body.nodes, line, col, activeCasts);
+			}
+		}
+	}
+
+	template <typename Adapter>
+	static void applyActiveSmartCastToTypeMeta(ACompiler &compiler,
+	                                         typename Adapter::TypeResult &typeRes,
+	                                         DeclarationNode *decl,
+	                                         const std::string &varName,
+	                                         const std::vector<ActiveSmartCast> &activeCasts) {
+		for (auto it = activeCasts.rbegin(); it != activeCasts.rend(); ++it) {
+			if ((decl && it->declaration == decl) || (!varName.empty() && it->varName == varName)) {
+				#if defined(__PYBIND11__)
+				if constexpr (std::is_same_v<typename Adapter::TypeResult, py::dict>) {
+					typeRes["nullable"] = it->nullable;
+					if (it->hasTargetClass) {
+						typeRes["classId"] = it->targetClassId;
+						if (it->targetClassId < compiler.vm.data.classes.size() && compiler.vm.data.classes[it->targetClassId]) {
+							typeRes["name"] = compiler.vm.data.classes[it->targetClassId]->getName(compiler.vm.data);
+						}
+					}
+					return;
+				} else {
+					typeRes.nullable = it->nullable;
+					if (it->hasTargetClass) {
+						typeRes.classId = it->targetClassId;
+						if (it->targetClassId < compiler.vm.data.classes.size() && compiler.vm.data.classes[it->targetClassId]) {
+							typeRes.name = compiler.vm.data.classes[it->targetClassId]->getName(compiler.vm.data);
+						}
+					}
+					return;
+				}
+				#else
+				typeRes.nullable = it->nullable;
+				if (it->hasTargetClass) {
+					typeRes.classId = it->targetClassId;
+					if (it->targetClassId < compiler.vm.data.classes.size() && compiler.vm.data.classes[it->targetClassId]) {
+						typeRes.name = compiler.vm.data.classes[it->targetClassId]->getName(compiler.vm.data);
+					}
+				}
+				return;
+				#endif
+			}
+		}
+	}
+
+	static void collectScopesInBlock(ACompiler &compiler,
+	                                 const BlockNode &block,
+	                                 uint32_t line, uint32_t col,
+	                                 std::vector<std::vector<DeclarationNode *>> &scopeStack) {
+		std::vector<DeclarationNode *> currentLevel;
+		for (size_t i = 0; i < block.nodes.size(); ++i) {
+			auto *stmt = block.nodes[i];
+			if (!stmt) continue;
+
+			if (stmt->kind == NodeType::DECLARATION) {
+				auto *decl = static_cast<DeclarationNode *>(stmt);
+				if (decl->line < line || (decl->line == line && decl->col <= col)) {
+					currentLevel.push_back(decl);
+				}
+			} else if (stmt->kind == NodeType::SET) {
+				auto *setNode = static_cast<SetNode *>(stmt);
+				if (setNode->detach && setNode->detach->kind == NodeType::VAR) {
+					auto *vn = static_cast<VarNode *>(setNode->detach);
+					if (vn->declaration) {
+						auto *decl = vn->declaration;
+						if (decl->line < line || (decl->line == line && decl->col <= col)) {
+							currentLevel.push_back(decl);
+						}
+					}
+				}
+			} else if (stmt->kind == NodeType::DESTRUCTURE) {
+				auto *destruct = static_cast<DestructureNode *>(stmt);
+				for (auto *t : destruct->targets) {
+					if (t && (t->line < line || (t->line == line && t->col <= col))) {
+						currentLevel.push_back(t);
+					}
+				}
+			} else if (stmt->kind == NodeType::FOR) {
+				auto *forNode = static_cast<ForNode *>(stmt);
+				if (isForNodeContainsPos(forNode, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					std::vector<DeclarationNode *> loopScope;
+					if (forNode->detach && forNode->detach->declaration) {
+						loopScope.push_back(forNode->detach->declaration);
+					}
+					if (forNode->detachValue && forNode->detachValue->declaration) {
+						loopScope.push_back(forNode->detachValue->declaration);
+					}
+					for (auto *dt : forNode->destructureTargets) {
+						if (dt) loopScope.push_back(dt);
+					}
+					scopeStack.push_back(std::move(loopScope));
+					collectScopesInBlock(compiler, forNode->body, line, col, scopeStack);
+					return;
+				}
+			} else if (stmt->kind == NodeType::IF) {
+				auto *ifNode = static_cast<IfNode *>(stmt);
+				if (isIfTrueContainsPos(ifNode, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, ifNode->ifTrue, line, col, scopeStack);
+					return;
+				}
+				if (ifNode->ifFalse && isIfFalseContainsPos(ifNode, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, *ifNode->ifFalse, line, col, scopeStack);
+					return;
+				}
+			} else if (stmt->kind == NodeType::WHILE) {
+				auto *wh = static_cast<WhileNode *>(stmt);
+				if (isBlockContainsPos(wh->body, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, wh->body, line, col, scopeStack);
+					return;
+				}
+			} else if (stmt->kind == NodeType::BLOCK) {
+				auto *bn = static_cast<BlockNode *>(stmt);
+				if (isBlockContainsPos(*bn, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, *bn, line, col, scopeStack);
+					return;
+				}
+			}
+		}
+		if (!currentLevel.empty()) {
+			scopeStack.push_back(std::move(currentLevel));
+		}
+	}
+
+	template <typename Adapter>
+	static typename Adapter::OptionalType typeOf(ACompiler &compiler, const std::string &code,
+	                                            uint32_t line, uint32_t col) {
+		StreamSilencer silencer;
+		compiler.parserContext.suppressErrorOutput = true;
+		if (code.empty()) {
+			return Adapter::makeNullType();
+		}
+		std::string processedCode = autoCloseUnclosedBrackets(code);
+		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
+			compiler.refresh();
+		}
+		compiler.parserContext.suppressErrorOutput = true;
+		compiler.shouldRefresh = true;
+		compiler.loadMainSource("input.al", processedCode.c_str(), 0, EMPTY_NATIVE_MAP);
+		if (!compiler.hasError()) {
+			try {
+				compiler.generateBytecodes();
+			} catch (...) {}
+		}
+		if (!compiler.mainSource || compiler.mainSource->lexerContext.hasError) {
+			return Adapter::makeNullType();
+		}
+
+		std::vector<HasClassIdNode *> exprs;
+		collectAllExpressions(compiler, exprs);
+
+		HasClassIdNode *primaryBest = nullptr;
+		HasClassIdNode *fallbackBest = nullptr;
+
+		for (auto *node : exprs) {
+			if (!node) continue;
+			if (node->line == 0 || node->col == 0 || node->endCol == 0) continue;
+			if (node->isImplicitSyntaxCast()) continue;
+			// Chỉ xét nút thuộc mã người dùng: thân hàm thư viện/khuôn generic
+			// trùng số dòng/cột nhưng ở file khác (vd. 'map' của stdlib có kiểu T).
+			if (compiler.mainSource && node->mode != compiler.mainSource) continue;
+			if (!hasResolvedType(compiler, node)) continue;
+
+			uint32_t nEndLine = (node->endLine > 0) ? node->endLine : node->line;
+			if (nEndLine != line) continue;
+			uint32_t nEndCol = node->endCol;
+
+			if (col >= 2 && nEndCol == col - 1) {
+				if (isBetterOutermost(compiler, node, primaryBest)) {
+					primaryBest = node;
+				}
+			} else if (nEndCol == col) {
+				if (isBetterOutermost(compiler, node, fallbackBest)) {
+					fallbackBest = node;
+				}
+			}
+		}
+
+		HasClassIdNode *bestNode = primaryBest ? primaryBest : fallbackBest;
+		if (!bestNode) {
+			// Fallback đuôi dòng: nếu col nằm sau biểu thức cuối cùng trên dòng line
+			// (vd cursor ở sau trailing whitespace/brace cuối dòng),
+			// tìm biểu thức kết thúc muộn nhất trên dòng line trước hoặc tại col.
+			HasClassIdNode *trailingBest = nullptr;
+			bool hasTokenAfterColOnLine = false;
+			for (auto *node : exprs) {
+				if (!node) continue;
+				if (node->line == 0 || node->col == 0 || node->endCol == 0) continue;
+				if (node->isImplicitSyntaxCast()) continue;
+				if (compiler.mainSource && node->mode != compiler.mainSource) continue;
+				if (node->line == line && node->col > col) {
+					hasTokenAfterColOnLine = true;
+					break;
+				}
+			}
+			if (!hasTokenAfterColOnLine) {
+				for (auto *node : exprs) {
+					if (!node) continue;
+					if (node->line == 0 || node->col == 0 || node->endCol == 0) continue;
+					if (node->isImplicitSyntaxCast()) continue;
+					if (compiler.mainSource && node->mode != compiler.mainSource) continue;
+					if (!hasResolvedType(compiler, node)) continue;
+					uint32_t nEndLine = (node->endLine > 0) ? node->endLine : node->line;
+					if (nEndLine != line) continue;
+					if (node->endCol <= col) {
+						if (!trailingBest || node->endCol > trailingBest->endCol ||
+						    (node->endCol == trailingBest->endCol && isBetterOutermost(compiler, node, trailingBest))) {
+							trailingBest = node;
+						}
+					}
+				}
+				bestNode = trailingBest;
+			}
+		}
+
+		if (!bestNode) {
+			return Adapter::makeNullType();
+		}
+
+		std::vector<ActiveSmartCast> activeCasts;
+		collectAllActiveSmartCasts(compiler, line, col, activeCasts);
+
+		DeclarationNode *declForSmartCast = nullptr;
+		std::string varNameForSmartCast;
+		if (bestNode->kind == NodeType::VAR) {
+			auto *vn = static_cast<VarNode *>(bestNode);
+			declForSmartCast = vn->declaration;
+			if (declForSmartCast) {
+				varNameForSmartCast = getDeclName(compiler, declForSmartCast);
+			}
+		}
+
+		if (hasResolvedConcreteClassId(compiler, bestNode)) {
+			typename Adapter::TypeResult res;
+			if (bestNode->classId == DefaultClass::functionClassId && bestNode->classDeclaration) {
+				res = buildTypeMeta<Adapter>(compiler, bestNode->classDeclaration);
+			} else {
+				res = buildTypeMetaFromClassId<Adapter>(compiler, bestNode->classId, bestNode->isNullable());
+			}
+			applyActiveSmartCastToTypeMeta<Adapter>(compiler, res, declForSmartCast, varNameForSmartCast, activeCasts);
+			return res;
+		}
+
+		if (bestNode->classDeclaration) {
+			auto res = buildTypeMeta<Adapter>(compiler, bestNode->classDeclaration);
+			applyActiveSmartCastToTypeMeta<Adapter>(compiler, res, declForSmartCast, varNameForSmartCast, activeCasts);
+			return res;
+		}
+
+		return Adapter::makeNullType();
+	}
+
+	template <typename Adapter>
+	static typename Adapter::ListVar scopeAt(ACompiler &compiler, const std::string &code,
+	                                         uint32_t line, uint32_t col) {
+		StreamSilencer silencer;
+		compiler.parserContext.suppressErrorOutput = true;
+		typename Adapter::ListVar resultList;
+		if (code.empty()) {
+			return resultList;
+		}
+
+		std::string processedCode = autoCloseUnclosedBrackets(code);
+
+		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
+			compiler.refresh();
+		}
+		compiler.parserContext.suppressErrorOutput = true;
+		compiler.shouldRefresh = true;
+		compiler.loadMainSource("input.al", processedCode.c_str(), 0, EMPTY_NATIVE_MAP);
+		if (!compiler.hasError()) {
+			try {
+				compiler.generateBytecodes();
+			} catch (...) {}
+		}
+		if (!compiler.mainSource || compiler.mainSource->lexerContext.hasError) {
+			return resultList;
+		}
+
+		std::vector<ActiveSmartCast> activeCasts;
+		collectAllActiveSmartCasts(compiler, line, col, activeCasts);
+
+		std::vector<std::vector<DeclarationNode *>> scopeStack;
+
+		// 1. Level 0: Biến toàn cục (File scope)
+		std::vector<DeclarationNode *> globalDecls;
+		if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size()) {
+			auto mainInfo = compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId];
+			if (mainInfo && !mainInfo->scopes.scopes.empty()) {
+				const auto &fileScope = mainInfo->scopes.scopes.front();
+				for (const auto &[nameId, decl] : fileScope) {
+					if (!decl || !decl->isGlobal) continue;
+					if (decl->mode && compiler.mainSource && decl->mode != compiler.mainSource) continue;
+					if (decl->line == 0 || decl->line < line || (decl->line == line && decl->col <= col)) {
+						globalDecls.push_back(decl);
+					}
+				}
+			}
+		}
+		scopeStack.push_back(std::move(globalDecls));
+
+		// 2. Các tầng scope hàm / block / loop / closure bao bọc (line, col)
+		CreateFuncNode *enclosingFunc = nullptr;
+		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+			auto *fn = compiler.parserContext.newFunctions[i];
+			if (!fn) continue;
+			if (fn->mode && compiler.mainSource && fn->mode != compiler.mainSource) continue;
+			if (fn->id < compiler.parserContext.functionInfo.size()) {
+				auto *fInfo = compiler.parserContext.functionInfo[fn->id];
+				if (fInfo && isFuncContainsPos(fn, fInfo, line, col)) {
+					if (!enclosingFunc || fn->line >= enclosingFunc->line) {
+						enclosingFunc = fn;
+					}
+				}
+			}
+		}
+
+		if (enclosingFunc) {
+			auto *fInfo = compiler.parserContext.functionInfo[enclosingFunc->id];
+			std::vector<DeclarationNode *> paramDecls;
+			if (enclosingFunc->parameter) {
+				for (auto *p : enclosingFunc->parameter->parameters) {
+					if (p) paramDecls.push_back(p);
+				}
+			}
+			scopeStack.push_back(std::move(paramDecls));
+			collectScopesInBlock(compiler, fInfo->body, line, col, scopeStack);
+		} else {
+			if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size()) {
+				auto *mainInfo = compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId];
+				if (mainInfo) {
+					collectScopesInBlock(compiler, mainInfo->body, line, col, scopeStack);
+				}
+			}
+		}
+
+		// 3. Nếu vị trí nằm trong CreateClosureNode
+		for (auto *closure : compiler.parserContext.allClosureNode) {
+			if (closure && isClosureContainsPos(closure, line, col)) {
+				std::vector<DeclarationNode *> closureParamDecls;
+				if (closure->parameter) {
+					for (auto *p : closure->parameter->parameters) {
+						if (p) closureParamDecls.push_back(p);
+					}
+				}
+				scopeStack.push_back(std::move(closureParamDecls));
+				collectScopesInBlock(compiler, closure->body, line, col, scopeStack);
+				break;
+			}
+		}
+
+		// 4. Khử che (Shadowing): Duyệt từ tầng trong cùng ra ngoài cùng
+		std::unordered_set<std::string> seenNames;
+		std::vector<DeclarationNode *> visibleDecls;
+
+		for (auto it = scopeStack.rbegin(); it != scopeStack.rend(); ++it) {
+			for (auto declIt = it->rbegin(); declIt != it->rend(); ++declIt) {
+				DeclarationNode *decl = *declIt;
+				if (!decl) continue;
+				std::string name;
+				if (!decl->name.empty()) {
+					name = std::string(decl->name);
+				} else if (decl->baseName < compiler.parserContext.lexerString.size()) {
+					name = std::string(compiler.parserContext.lexerString[decl->baseName]);
+				}
+				if (name.empty() || name[0] == '.') continue;
+				if (name == "this") continue;
+				if (seenNames.insert(name).second) {
+					visibleDecls.push_back(decl);
+				}
+			}
+		}
+
+		std::reverse(visibleDecls.begin(), visibleDecls.end());
+
+		// 5. Chuyển thành Adapter::ListVar
+		for (auto *decl : visibleDecls) {
+			std::string name;
+			if (!decl->name.empty()) {
+				name = std::string(decl->name);
+			} else if (decl->baseName < compiler.parserContext.lexerString.size()) {
+				name = std::string(compiler.parserContext.lexerString[decl->baseName]);
+			}
+
+			typename Adapter::TypeResult typeRes;
+			if (decl->classDeclaration) {
+				typeRes = buildTypeMeta<Adapter>(compiler, decl->classDeclaration);
+			} else {
+				typeRes = buildTypeMetaFromClassId<Adapter>(compiler, decl->classId, decl->nullable);
+			}
+
+			applyActiveSmartCastToTypeMeta<Adapter>(compiler, typeRes, decl, name, activeCasts);
+
+			bool isStatic = decl->isGlobal;
+			bool isVal = decl->isVal;
+			bool isLateinit = decl->isLateInit;
+			bool hasDefault = decl->hasInitialValue;
+
+			Adapter::appendList(resultList, Adapter::makeVar(name, std::move(typeRes), isStatic, isVal, isLateinit, hasDefault));
+		}
+
+		return resultList;
 	}
 };
 

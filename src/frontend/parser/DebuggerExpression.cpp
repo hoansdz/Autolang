@@ -30,7 +30,9 @@ static bool hasGenericParamFrom(ClassDeclaration *cd, GenericData *gdata, int de
 }
 
 HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
+	size_t startExprToken = i;
 	HasClassIdNode *left = parsePrimary(in_data, i);
+	size_t endExprToken = i;
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
 	uint32_t tokenIndex = i;
@@ -76,11 +78,17 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 				throw ParserError(context.tokens[i].line, "Expected expression after 'else'");
 			}
 			HasClassIdNode *exprFalse = loadExpression(in_data, 0, i);
-			IfNode *ifNode = context.ifPool.push(firstLine, true);
+			uint32_t ifStartLine = left ? left->line : firstLine;
+			uint32_t ifStartCol = left ? left->col : 1;
+			IfNode *ifNode = context.ifPool.push(ifStartLine, true);
 			ifNode->condition = cond;
 			ifNode->ifTrue.nodes.push_back(left);
 			ifNode->ifFalse = context.blockNodePool.push(firstLine);
 			ifNode->ifFalse->nodes.push_back(exprFalse);
+			ifNode->col = ifStartCol;
+			if (i < context.tokens.size()) {
+				ifNode->setEndFromToken(context.tokens[i]);
+			}
 			left = ifNode;
 			continue;
 		}
@@ -110,7 +118,9 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		if (!nextToken(&token, context.tokens, i)) {
 			--i;
 			throw ParserError(
-			    context.tokens[i].line,
+			    context.tokens[i].line, context.tokens[i].col,
+			    context.tokens[i].endLine ? context.tokens[i].endLine : context.tokens[i].line,
+			    context.tokens[i].endCol ? context.tokens[i].endCol : (context.tokens[i].col + 1),
 			    "Expected expression after operator but not found", ""
 			    "Provide a valid right operand expression after operator");
 		}
@@ -118,16 +128,22 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		if (op == Lexer::TokenType::QMARK_QMARK && token->type == Lexer::TokenType::LBRACE &&
 		    !hasArrowAtCurrentBraceLevel(context.tokens, i)) {
 			auto blockNode = context.blockNodePool.push(token->line);
-			loadBody<false>(in_data, blockNode->nodes, i, true);
+			loadBody<false>(in_data, blockNode->nodes, i, true, blockNode);
 			right = blockNode;
 		} else {
 			right = loadExpression(in_data, precedence + 1, i);
 		}
+		uint32_t leftStartLine = left ? left->line : firstLine;
+		uint32_t leftStartCol = (left && left->col > 0) ? left->col : context.tokens[startExprToken].col;
 		if (isCustomInfix) {
 			left = context.callNodePool.push(
-			    firstLine, tokenIndex, left->classId, left, infixMethodId,
+			    leftStartLine, tokenIndex, left->classId, left, infixMethodId,
 			    std::vector<HasClassIdNode *>{right}, false,
 			    left->isNullable(), false);
+			left->col = leftStartCol;
+			if (i < context.tokens.size()) {
+				left->setEndFromToken(context.tokens[i]);
+			}
 			continue;
 		}
 		if (op == Lexer::TokenType::UNSAFE_CAST ||
@@ -143,19 +159,27 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		}
 		switch (op) {
 			case Lexer::TokenType::DOT_DOT_LT: {
-				left = context.rangeNode.push(firstLine, left, right, true);
+				left = context.rangeNode.push(leftStartLine, left, right, true);
+				left->col = leftStartCol;
+				if (i < context.tokens.size()) left->setEndFromToken(context.tokens[i]);
 				continue;
 			}
 			case Lexer::TokenType::DOT_DOT: {
-				left = context.rangeNode.push(firstLine, left, right, false);
+				left = context.rangeNode.push(leftStartLine, left, right, false);
+				left->col = leftStartCol;
+				if (i < context.tokens.size()) left->setEndFromToken(context.tokens[i]);
 				continue;
 			}
 			case Lexer::TokenType::QMARK_QMARK: {
-				left = context.nullCoalescingPool.push(firstLine, left, right);
+				left = context.nullCoalescingPool.push(leftStartLine, left, right);
+				left->col = leftStartCol;
+				if (i < context.tokens.size()) left->setEndFromToken(context.tokens[i]);
 				continue;
 			}
 			case Lexer::TokenType::TO: {
-				left = context.pairPool.push(firstLine, left, right);
+				left = context.pairPool.push(leftStartLine, left, right);
+				left->col = leftStartCol;
+				if (i < context.tokens.size()) left->setEndFromToken(context.tokens[i]);
 				continue;
 			}
 			default:
@@ -163,7 +187,11 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		}
 		// auto binaryNode = context.binaryNodePool.push(op, left, right);
 		left = context.binaryNodePool.push(
-		    firstLine, tokenIndex, context.currentClassId, op, left, right);
+		    leftStartLine, tokenIndex, context.currentClassId, op, left, right);
+		left->col = leftStartCol;
+		if (i < context.tokens.size()) {
+			left->setEndFromToken(context.tokens[i]);
+		}
 		// auto binaryNode =
 		//     std::make_unique<BinaryNode>(firstLine, op, left.release(),
 		//     right);
@@ -183,10 +211,17 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		// "").toString()<<'\n';
 	}
 	--i;
+	if (left && left->col > 0) {
+		size_t lastTok = (i < context.tokens.size()) ? i : endExprToken;
+		if (lastTok < context.tokens.size()) {
+			left->setEndFromToken(context.tokens[lastTok]);
+		}
+	}
 	return left;
 }
 
 HasClassIdNode *parsePrimary(in_func, size_t &i) {
+	size_t startPrimaryToken = i;
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
 	HasClassIdNode *node;
@@ -200,6 +235,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 			auto unknowNode = context.unknowNodePool.push(
 			    firstLine, i, std::nullopt, context.currentFunctionId,
 			    token->indexData, true, false, true);
+			unknowNode->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
 			node = unknowNode;
 			break;
 		}
@@ -235,18 +271,27 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				    firstLine, "Expected value after '" +
 				                   Lexer::Token(0, op).toString(context) + "'");
 			}
-			return context.unaryNodePool.push(
-			    token->line,
+			auto operand = parsePrimary(in_data, i);
+			auto unary = context.unaryNodePool.push(
+			    firstLine,
 			    op == Lexer::TokenType::EXMARK ? Lexer::TokenType::NOT : op,
-			    parsePrimary(in_data, i));
+			    operand);
+			if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+				unary->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+			}
+			return unary;
 		}
 		case Lexer::TokenType::NUMBER: {
 			node = loadNumber(in_data, i);
+			if (node) {
+				node->setSpan(*token, *token);
+			}
 			break;
 		}
 		case Lexer::TokenType::STRING: {
 			node = context.constValuePool.push(
 			    firstLine, context.lexerString[token->indexData]);
+			node->setSpan(*token, *token);
 			break;
 		}
 		case Lexer::TokenType::CHAR: {
@@ -258,6 +303,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 			}
 			node = context.constValuePool.push(
 			    firstLine, static_cast<char32_t>(codePoint));
+			node->setSpan(*token, *token);
 			break;
 		}
 		case Lexer::TokenType::LT: {
@@ -361,6 +407,9 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 	if (!node) {
 		throw ParserError(firstLine, "Expected expression");
 	}
+	if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+		node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+	}
 	if (node->kind == NodeType::SKIP || node->kind == NodeType::RET ||
 	    node->kind == NodeType::THROW) {
 		return node;
@@ -380,23 +429,29 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 					throw ParserError(endLine,
 					                  "Expected function name after '::'");
 				}
-				node = context.functionAccessPool.push(endLine, node,
+				node = context.functionAccessPool.push(firstLine, node,
 				                                       token->indexData);
+				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+					node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+				}
 				break;
 			}
 			case Lexer::TokenType::LBRACKET: {
 				if (token->line != endLine)
 					goto ret;
-				uint32_t firstLine = token->line;
+				uint32_t bracketLine = token->line;
 				size_t tokenIndex = i;
 				auto arguments = loadListArgument(in_data, i);
 				bool isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
 				node = context.callNodePool.push(
-				    firstLine, tokenIndex, context.currentClassId, node,
+				    bracketLine, tokenIndex, context.currentClassId, node,
 				    lexerIdLRBRACKET, std::move(arguments),
 				    context.justFindStatic, !isForceNonNull, false);
 				if (isForceNonNull) {
 					static_cast<CallNode *>(node)->isForceNonNull = true;
+				}
+				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+					node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
 				}
 				break;
 			}
@@ -415,17 +470,26 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 					callNode->isForceNonNull = true;
 				}
 				callNode->funcObject = node;
+				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+					callNode->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+				}
 				node = callNode;
 				break;
 			}
 			case Lexer::TokenType::PLUS_PLUS: {
-				node = context.unaryNodePool.push(token->line, token->type,
+				node = context.unaryNodePool.push(firstLine, token->type,
 				                                  node, false);
+				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+					node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+				}
 				break;
 			}
 			case Lexer::TokenType::MINUS_MINUS: {
-				node = context.unaryNodePool.push(token->line, token->type,
+				node = context.unaryNodePool.push(firstLine, token->type,
 				                                  node, false);
+				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+					node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+				}
 				break;
 			}
 			case Lexer::TokenType::EXMARK: {
@@ -438,6 +502,9 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				    expect(token, Lexer::TokenType::EXMARK)) {
 				}
 				--i;
+				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+					node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+				}
 				if (!nextToken(&token, context.tokens, i) ||
 				    !expect(token, Lexer::TokenType::DOT)) {
 					goto ret;
@@ -496,25 +563,34 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 					if (aliasIt != context.classAliasMap.end()) {
 						ExprNode::deleteNode(temp);
 						ExprNode::deleteNode(node);
-						node = context.classAccessPool.push(token->line, aliasIt->second);
+						node = context.classAccessPool.push(firstLine, aliasIt->second);
+						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+							node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
 						break;
 					}
 				}
 				switch (temp->kind) {
 					case NodeType::VAR: {
 						node = context.getPropPool.push(
-						    token->line, nullptr, context.currentClassId, node,
+						    firstLine, nullptr, context.currentClassId, node,
 						    token->indexData, false, temp->isNullable(),
 						    accessNullable);
+						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+							node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
 						ExprNode::deleteNode(temp);
 						break;
 					}
 					case NodeType::UNKNOW: {
 						node = context.getPropPool.push(
-						    token->line, nullptr, context.currentClassId, node,
+						    firstLine, nullptr, context.currentClassId, node,
 						    token->indexData, false,
 						    static_cast<UnknowNode *>(temp)->nullable,
 						    accessNullable);
+						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+							node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
 						ExprNode::deleteNode(temp);
 						break;
 					}
@@ -527,6 +603,9 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 						auto callNode = static_cast<CallNode *>(temp);
 						callNode->caller = node;
 						callNode->accessNullable = accessNullable;
+						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+							callNode->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
 						if (callNode->inputGenericArguments) {
 							callNode->inputGenericArguments->isFunction = true;
 						}
@@ -589,15 +668,23 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 								}
 							}
 						}
-						return context.setValuePool.push(
-						    token->line, varNode, value, context.justFindStatic,
+						auto setNode = context.setValuePool.push(
+						    firstLine, varNode, value, context.justFindStatic,
 						    op);
+						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+							setNode->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
+						return setNode;
 					}
 					case NodeType::CALL:
 					case NodeType::UNKNOW: {
-						return context.setValuePool.push(
-						    token->line, node, value, context.justFindStatic,
+						auto setNode = context.setValuePool.push(
+						    firstLine, node, value, context.justFindStatic,
 						    op);
+						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+							setNode->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
+						return setNode;
 					}
 					default:
 						break;
@@ -611,8 +698,13 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 	}
 ret:
 	--i;
+	if (node && startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+		node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+	}
 	if (addOptionalNode) {
-		return context.optionalAccessNodePool.push(firstLine, node);
+		auto optNode = context.optionalAccessNodePool.push(firstLine, node);
+		optNode->copySpanFrom(node);
+		return optNode;
 	}
 	return node;
 }
@@ -770,6 +862,7 @@ static bool isGenericExpression(const std::vector<Lexer::Token> &tokens, size_t 
 }
 
 HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
+	size_t identifierTokenIndex = i;
 	Lexer::Token *identifier = &context.tokens[i];
 	Lexer::Token *token;
 	if (!nextToken(&token, context.tokens, i)) {
@@ -779,10 +872,12 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			// << "\n";
 			// Never happen because closure end with '}'
 			// addThisToClosure(in_data, i);
-			return context.unknowNodePool.push(
-			    context.tokens[i].line, i, context.currentClassId,
+			auto node = context.unknowNodePool.push(
+			    identifier->line, i, context.currentClassId,
 			    context.currentFunctionId, identifier->indexData, true,
 			    context.justFindStaticMember);
+			node->setSpan(*identifier, *identifier);
+			return node;
 		}
 		return findIdentifierNode(in_data, i, identifier->indexData, true);
 	}
@@ -821,9 +916,12 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				    context.createLexerStringIfNotExists(name);
 
 				auto node = context.unknowNodePool.push(
-				    context.tokens[i].line, i, context.currentClassId,
+				    identifier->line, i, context.currentClassId,
 				    context.currentFunctionId, newNameId, true,
 				    context.justFindStaticMember);
+				if (i < context.tokens.size()) {
+					node->setSpan(*identifier, context.tokens[i]);
+				}
 				if (isGeneric) {
 					if (context.currentClassId) {
 						auto classInfo = context.getCurrentClassInfo(in_data);
@@ -837,6 +935,14 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 					    hasGenericParamFrom(classDeclaration, context.preloadGenericData)) {
 						context.preloadGenericData
 						    ->mustRenameNodes[classDeclaration] = node;
+					}
+					if (context.currentFunctionId != context.mainFunctionId) {
+						auto funcInfo = context.getCurrentFunctionInfo(in_data);
+						if (funcInfo && funcInfo->genericData &&
+						    hasGenericParamFrom(classDeclaration, funcInfo->genericData)) {
+							funcInfo->genericData
+							    ->mustRenameNodes[classDeclaration] = node;
+						}
 					}
 				}
 				return node;
@@ -866,7 +972,7 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			}
 			bool isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
 			auto callNode = context.callNodePool.push(
-			    firstLine, tokenIndex, context.currentClassId, nullptr,
+			    identifier->line, tokenIndex, context.currentClassId, nullptr,
 			    context.createLexerStringIfNotExists(
 			        classDeclaration->getName(in_data)),
 			    std::move(arguments), context.justFindStatic, !isForceNonNull,
@@ -874,6 +980,9 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			callNode->inputGenericArguments = classDeclaration;
 			if (isForceNonNull) {
 				callNode->isForceNonNull = true;
+			}
+			if (i < context.tokens.size()) {
+				callNode->setSpan(*identifier, context.tokens[i]);
 			}
 			// if (classDeclaration->isGenerics(in_data)) {
 
@@ -894,6 +1003,14 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				    hasGenericParamFrom(classDeclaration, context.preloadGenericData)) {
 					context.preloadGenericData
 					    ->mustRenameNodes[classDeclaration] = callNode;
+				}
+				if (context.currentFunctionId != context.mainFunctionId) {
+					auto funcInfo = context.getCurrentFunctionInfo(in_data);
+					if (funcInfo && funcInfo->genericData &&
+					    hasGenericParamFrom(classDeclaration, funcInfo->genericData)) {
+						funcInfo->genericData
+						    ->mustRenameNodes[classDeclaration] = callNode;
+					}
 				}
 			}
 			// }
@@ -927,8 +1044,12 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 						                      std::to_string(arguments.size()) +
 						                      " were provided");
 					}
-					return context.castPool.push(arguments[0],
-					                             DefaultClass::intClassId);
+					auto castNode = context.castPool.push(arguments[0],
+					                                      DefaultClass::intClassId);
+					if (i < context.tokens.size()) {
+						castNode->setSpan(*identifier, context.tokens[i]);
+					}
+					return castNode;
 				}
 				case lexerIdChar: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
@@ -942,8 +1063,12 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 						                      std::to_string(arguments.size()) +
 						                      " were provided");
 					}
-					return context.castPool.push(arguments[0],
-					                             DefaultClass::charClassId);
+					auto castNode = context.castPool.push(arguments[0],
+					                                      DefaultClass::charClassId);
+					if (i < context.tokens.size()) {
+						castNode->setSpan(*identifier, context.tokens[i]);
+					}
+					return castNode;
 				}
 				case lexerIdFloat: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
@@ -957,8 +1082,12 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 						                      std::to_string(arguments.size()) +
 						                      " were provided");
 					}
-					return context.castPool.push(arguments[0],
-					                             DefaultClass::floatClassId);
+					auto castNode = context.castPool.push(arguments[0],
+					                                      DefaultClass::floatClassId);
+					if (i < context.tokens.size()) {
+						castNode->setSpan(*identifier, context.tokens[i]);
+					}
+					return castNode;
 				}
 				case lexerIdBool: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
@@ -972,8 +1101,12 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 						                      std::to_string(arguments.size()) +
 						                      " were provided");
 					}
-					return context.castPool.push(arguments[0],
-					                             DefaultClass::boolClassId);
+					auto castNode = context.castPool.push(arguments[0],
+					                                      DefaultClass::boolClassId);
+					if (i < context.tokens.size()) {
+						castNode->setSpan(*identifier, context.tokens[i]);
+					}
+					return castNode;
 				}
 				case lexerIdgetClassId: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
@@ -998,10 +1131,13 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				if (funcObject) {
 					auto isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
 					auto callNode = context.callNodePool.push(
-					    firstLine, tokenIndex, context.currentClassId, nullptr,
+					    identifier->line, identifierTokenIndex, context.currentClassId, nullptr,
 					    identifier->indexData, context.justFindStatic,
 					    std::move(arguments), !isForceNonNull, false,
 					    std::move(argumentNames));
+					if (i < context.tokens.size()) {
+						callNode->setSpan(*identifier, context.tokens[i]);
+					}
 					if (isForceNonNull) {
 						callNode->isForceNonNull = true;
 					}
@@ -1013,10 +1149,13 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			size_t tokenIndex = i;
 			auto isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
 			auto callNode = context.callNodePool.push(
-			    firstLine, tokenIndex, context.currentClassId, nullptr,
+			    identifier->line, identifierTokenIndex, context.currentClassId, nullptr,
 			    identifier->indexData, std::move(arguments),
 			    context.justFindStatic, !isForceNonNull, false,
 			    std::move(argumentNames));
+			if (i < context.tokens.size()) {
+				callNode->setSpan(*identifier, context.tokens[i]);
+			}
 			if (isForceNonNull) {
 				callNode->isForceNonNull = isForceNonNull;
 			}
@@ -1050,7 +1189,10 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 		case Lexer::TokenType::LBRACKET: {
 			auto varNode =
 			    findIdentifierNode(in_data, i, identifier->indexData, true);
-			uint32_t firstLine = token->line;
+			if (varNode) {
+				varNode->setSpan(*identifier, *identifier);
+			}
+			uint32_t firstLine = identifier->line;
 			size_t tokenIndex = i;
 			auto arguments = loadListArgument(in_data, i);
 			auto isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
@@ -1061,6 +1203,9 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			if (isForceNonNull) {
 				callNode->isForceNonNull = isForceNonNull;
 			}
+			if (i < context.tokens.size()) {
+				callNode->setSpan(*identifier, context.tokens[i]);
+			}
 			return callNode;
 		}
 		case Lexer::TokenType::LBRACE: {
@@ -1068,14 +1213,20 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				break;
 			}
 			addThisToClosure(in_data, i);
-			uint32_t firstLine = token->line;
+			uint32_t firstLine = identifier->line;
 			size_t tokenIndex = i;
 			auto closureNode = loadClosure(in_data, i);
-			return context.callNodePool.push(
+			auto cNode = context.callNodePool.push(
 			    firstLine, tokenIndex, context.currentClassId, nullptr,
 			    identifier->indexData,
 			    std::vector<HasClassIdNode *>{closureNode},
 			    context.justFindStatic, false, false);
+			if (i < context.tokens.size()) {
+				cNode->setSpan(*identifier, context.tokens[i]);
+			} else {
+				cNode->setSpan(*identifier, *identifier);
+			}
+			return cNode;
 		}
 		case Lexer::TokenType::EXMARK: {
 			if (!(context.mode->flags &
@@ -1100,14 +1251,18 @@ doneLT:;
 	if (!allowAddThis) {
 		addThisToClosure(in_data, i);
 		auto node = context.unknowNodePool.push(
-		    token->line, i, context.currentClassId, context.currentFunctionId,
+		    identifier->line, i, context.currentClassId, context.currentFunctionId,
 		    identifier->indexData, nullable, context.justFindStaticMember);
+		node->setSpan(*identifier, *token);
 		if (!nullable) {
 			node->isForceNonNull = true;
 		}
 		return node;
 	}
 	auto node = findIdentifierNode(in_data, i, identifier->indexData, nullable);
+	if (node) {
+		node->setSpan(*identifier, *token);
+	}
 	if (!nullable && node->isNullableNode()) {
 		static_cast<NullableNode *>(node)->isForceNonNull = true;
 	}
@@ -1136,9 +1291,11 @@ HasClassIdNode *findIdentifierNode(in_func, size_t &i, LexerStringId nameId,
                                    bool nullable) {
 	if (nameId == lexerIdthis) {
 		if (!context.currentClassId) {
-			return context.unknowNodePool.push(
+			auto u = context.unknowNodePool.push(
 			    context.tokens[i].line, i, std::nullopt, context.currentFunctionId,
 			    nameId, nullable, context.justFindStaticMember);
+			u->setSpan(context.tokens[i], context.tokens[i]);
+			return u;
 		}
 		addThisToClosure(in_data, i);
 		if (context.currentFunctionId == context.mainFunctionId ||
@@ -1146,16 +1303,21 @@ HasClassIdNode *findIdentifierNode(in_func, size_t &i, LexerStringId nameId,
 		      FunctionFlags::FUNC_IS_STATIC)) {
 			auto declarationThis =
 			    context.classInfo[*context.currentClassId]->declarationThis;
-			return context.varPool.push(declarationThis->line, declarationThis,
-			                            false, false);
+			auto v = context.varPool.push(context.tokens[i].line, declarationThis,
+			                              false, false);
+			v->setSpan(context.tokens[i], context.tokens[i]);
+			return v;
 		}
-		return context.unknowNodePool.push(
+		auto u = context.unknowNodePool.push(
 		    context.tokens[i].line, i, context.currentClassId,
 		    context.currentFunctionId, nameId, nullable,
 		    context.justFindStaticMember);
+		u->setSpan(context.tokens[i], context.tokens[i]);
+		return u;
 	}
 	auto varNode = findVarNode(in_data, i, nameId, nullable);
 	if (varNode) {
+		varNode->setSpan(context.tokens[i], context.tokens[i]);
 		return varNode;
 	}
 	// std::cerr << "C " << context.lexerString[nameId] << "\n";
@@ -1164,6 +1326,7 @@ HasClassIdNode *findIdentifierNode(in_func, size_t &i, LexerStringId nameId,
 	    context.tokens[i].line, i, context.currentClassId,
 	    context.currentFunctionId, nameId, nullable,
 	    context.justFindStaticMember);
+	unknowNode->setSpan(context.tokens[i], context.tokens[i]);
 	if (context.preloadGenericData) {
 		auto declaration = context.preloadGenericData->findDeclaration(nameId);
 		if (declaration) {
@@ -1211,15 +1374,15 @@ HasClassIdNode *findVarNode(in_func, size_t &i, LexerStringId nameId,
 ConstValueNode *findConstValueNode(in_func, size_t &i, LexerStringId nameId) {
 	switch (nameId) {
 		case lexerId__FILE__: {
-			return context.constValuePool.push(0, context.mode->path);
+			return context.constValuePool.push(context.tokens[i].line, context.mode->path);
 		}
 		case lexerId__LINE__: {
 			return context.constValuePool.push(
-			    0, static_cast<int64_t>(context.tokens[i].line));
+			    context.tokens[i].line, static_cast<int64_t>(context.tokens[i].line));
 		}
 		case lexerId__FUNC__: {
 			return context.constValuePool.push(
-			    0, context.getCurrentFunction(in_data)->getName(compile));
+			    context.tokens[i].line, context.getCurrentFunction(in_data)->getName(compile));
 		}
 		case lexerId__CLASS__: {
 			if (context.currentClassId) {
@@ -1229,14 +1392,18 @@ ConstValueNode *findConstValueNode(in_func, size_t &i, LexerStringId nameId) {
 				}
 			}
 			return context.constValuePool.push(
-			    0, context.currentClassId
+			    context.tokens[i].line, context.currentClassId
 			           ? context.getCurrentClass(in_data)->getName(compile)
 			           : "");
 		}
-		case lexerIdtrue:
-		case lexerIdfalse:
+		case lexerIdtrue: {
+			return context.constValuePool.push(context.tokens[i].line, DefaultClass::trueObject, 1);
+		}
+		case lexerIdfalse: {
+			return context.constValuePool.push(context.tokens[i].line, DefaultClass::falseObject, 2);
+		}
 		case lexerIdnull: {
-			return context.constValue[nameId];
+			return context.constValuePool.push(context.tokens[i].line, DefaultClass::nullObject, 0);
 		}
 		default:
 			break;

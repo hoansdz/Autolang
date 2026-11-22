@@ -16,7 +16,10 @@ struct TypealiasData;
 
 struct ClassDeclaration {
 	LibraryData *mode;
-	uint32_t line;
+	uint32_t line = 0;
+	uint32_t col = 1;
+	uint32_t endLine = 0;
+	uint32_t endCol = 1;
 	LexerStringId baseClassLexerStringId;
 	bool nullable = false;
 	// class A<T> => T is generic declaration
@@ -44,11 +47,14 @@ struct ClassDeclaration {
 			}
 			return h;
 		};
-		hash = mix(hash, *classId);
+		if (classId) {
+			hash = mix(hash, *classId);
+		}
 		for (auto classDeclaration : inputClassId) {
-			if (classDeclaration->classId == DefaultClass::functionClassId) {
+			if (!classDeclaration) continue;
+			if (classDeclaration->classId && *classDeclaration->classId == DefaultClass::functionClassId) {
 				hash = mix(hash, classDeclaration->loadHash());
-			} else {
+			} else if (classDeclaration->classId) {
 				hash = mix(hash, *classDeclaration->classId);
 			}
 		}
@@ -59,7 +65,7 @@ struct ClassDeclaration {
 	bool isSame(ClassDeclaration *classDeclaration);
 	bool isMatch(ClassDeclaration *classDeclaration);
 	ClassDeclaration();
-	[[noreturn]] void throwError(std::string message, std::string hint = "");
+	[[noreturn]] void throwError(std::string message, std::string hint = "", std::string code = "");
 };
 
 bool hasUnresolvedGenericDecl(ClassDeclaration *cd, int depth = 0);

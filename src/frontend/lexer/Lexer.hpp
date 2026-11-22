@@ -152,26 +152,49 @@ enum TokenType : uint8_t {
 };
 
 struct Token {
-	uint32_t line;
-	LexerStringId indexData;
-	TokenType type;
+	uint32_t line = 0;
+	uint32_t col = 1;
+	uint32_t endLine = 0;
+	uint32_t endCol = 1;
+	LexerStringId indexData = 0;
+	TokenType type = TokenType::INVALID;
 	Token() {}
 	Token(uint32_t line, TokenType type, LexerStringId indexData)
-	    : line(line), indexData(indexData), type(type) {}
+	    : line(line), col(1), endLine(line), endCol(1), indexData(indexData), type(type) {}
 	Token(uint32_t line, TokenType type)
-	    : line(line), indexData(0), type(type) {}
+	    : line(line), col(1), endLine(line), endCol(1), indexData(0), type(type) {}
+	Token(uint32_t line, uint32_t col, uint32_t endLine, uint32_t endCol, TokenType type, LexerStringId indexData = 0)
+	    : line(line), col(col), endLine(endLine), endCol(endCol), indexData(indexData), type(type) {}
 	std::string toString(ParserContext &context);
 };
 
 class LexerError : public std::exception {
   public:
 	uint32_t line;
+	uint32_t col = 1;
+	uint32_t endLine = 0;
+	uint32_t endCol = 1;
 	std::string message;
 	std::string hint;
-	LexerError(uint32_t line, std::string msg, std::string hint = "")
-	    : line(line), message(std::move(msg)), hint(std::move(hint)) {}
+	std::string code = "SYNTAX";
+	LexerError(uint32_t line, std::string msg, std::string hint = "", std::string code = "SYNTAX")
+	    : line(line), col(1), endLine(line), endCol(1), message(std::move(msg)), hint(std::move(hint)), code(std::move(code)) {}
+	LexerError(uint32_t line, uint32_t col, uint32_t endLine, uint32_t endCol, std::string msg, std::string hint = "", std::string code = "SYNTAX")
+	    : line(line), col(col), endLine(endLine), endCol(endCol), message(std::move(msg)), hint(std::move(hint)), code(std::move(code)) {}
 	const char *what() const noexcept override { return message.c_str(); }
 };
+
+inline uint32_t byteOffsetToCol(const char *line, uint32_t byteOffset) {
+	if (!line) return 1;
+	uint32_t col = 1;
+	for (uint32_t k = 0; k < byteOffset; ++k) {
+		unsigned char c = static_cast<unsigned char>(line[k]);
+		if ((c & 0xC0) != 0x80) {
+			col++;
+		}
+	}
+	return col;
+}
 
 struct Estimate {
 	uint32_t declaration = 0;

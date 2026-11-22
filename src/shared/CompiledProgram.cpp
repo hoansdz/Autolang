@@ -32,6 +32,8 @@ void CompiledProgram::destroy() {
 	allGenericTypeNullable.clear();
 	allOpcodeLines.clear();
 	allMainFunctionOpcodeLines.clear();
+	allHandlers.clear();
+	allFinallyStates.clear();
 	stringArena.reset();
 }
 

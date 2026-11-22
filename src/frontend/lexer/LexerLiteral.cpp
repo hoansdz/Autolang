@@ -381,6 +381,8 @@ void loadQuote(Context &context, uint32_t &i) {
 	constexpr char quote = isChar ? '\'' : '\"';
 	bool isSpecialCase = false;
 	std::string newStr;
+	uint32_t openQuoteLine = context.linePos;
+	uint32_t openQuoteCol = byteOffsetToCol(context.line, context.pos > 0 ? (context.pos - 1) : 0);
 	char chr;
 back:;
 	for (; !isEndOfLine(context, i); ++i) {
@@ -421,22 +423,26 @@ back:;
 							break;
 						}
 						if constexpr (addLParen) {
-							context.tokens.emplace_back(linePos,
-							                            TokenType::LPAREN);
+							context.tokens.emplace_back(
+							    openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
+							    TokenType::LPAREN);
 						}
 						context.tokens.emplace_back(
-						    linePos, TokenType::STRING,
+						    linePos, 0, linePos, 0, TokenType::STRING,
 						    pushLexerString(context, std::move(newStr)));
-						context.tokens.emplace_back(linePos,
- 						                            TokenType::PLUS);
+						context.tokens.emplace_back(linePos, 0, linePos, 0,
+						                            TokenType::PLUS);
 						context.pos = i;
 						pushIdentifier(context, i);
 						if (context.line[i] == quote) {
 							if constexpr (!isRawString) {
 								++i;
 								if constexpr (addLParen) {
+									uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+									uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
 									context.tokens.emplace_back(
-									    linePos, TokenType::RPAREN);
+									    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
+									    TokenType::RPAREN);
 								}
 								return;
 							} else {
@@ -445,28 +451,36 @@ back:;
 								    context.line[i + 2] == '\"') {
 									i += 3;
 									if constexpr (addLParen) {
+										uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+										uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
 										context.tokens.emplace_back(
-										    linePos, TokenType::RPAREN);
+										    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
+										    TokenType::RPAREN);
 									}
 									return;
 								}
 							}
 						}
-						context.tokens.emplace_back(linePos, TokenType::PLUS);
+						context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
 						loadQuote<false, isChar, isRawString>(context, i);
 						if constexpr (addLParen) {
-							context.tokens.emplace_back(linePos,
-							                            TokenType::RPAREN);
+							uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+							uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
+							context.tokens.emplace_back(
+							    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
+							    TokenType::RPAREN);
 						}
 						return;
 					}
 					if constexpr (addLParen) {
-						context.tokens.emplace_back(linePos, TokenType::LPAREN);
+						context.tokens.emplace_back(
+						    openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
+						    TokenType::LPAREN);
 					}
 					context.tokens.emplace_back(
-					    linePos, TokenType::STRING,
+					    linePos, 0, linePos, 0, TokenType::STRING,
 					    pushLexerString(context, std::move(newStr)));
-					context.tokens.emplace_back(linePos, TokenType::PLUS);
+					context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
 					// '{' => '(' to support "Hello ${a}"  => ("Hello" + (a))
 					// instead of ("Hello" + {a})
 					uint32_t bracketReplacePos = context.tokens.size();
@@ -482,8 +496,11 @@ back:;
 						if (context.line[i] == quote) {
 							++i;
 							if constexpr (addLParen) {
-								context.tokens.emplace_back(linePos,
-								                            TokenType::RPAREN);
+								uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+								uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
+								context.tokens.emplace_back(
+								    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
+								    TokenType::RPAREN);
 							}
 							return;
 						}
@@ -494,18 +511,24 @@ back:;
 						    context.line[i + 2] == '\"') {
 							i += 3;
 							if constexpr (addLParen) {
-								context.tokens.emplace_back(linePos,
-								                            TokenType::RPAREN);
+								uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+								uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
+								context.tokens.emplace_back(
+								    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
+								    TokenType::RPAREN);
 							}
 							return;
 						}
 					}
 
-					context.tokens.emplace_back(linePos, TokenType::PLUS);
+					context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
 					loadQuote<false, isChar, isRawString>(context, i);
 					if constexpr (addLParen) {
-						context.tokens.emplace_back(linePos,
-						                            TokenType::RPAREN);
+						uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+						uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
+						context.tokens.emplace_back(
+						    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
+						    TokenType::RPAREN);
 					}
 					return;
 				}
@@ -525,24 +548,39 @@ back:;
 						    "exactly 1 Unicode code point, got " +
 						        std::to_string(newStr.size()) + "", "Char literal must contain exactly one character, use \"...\" for strings");
 					}
+					uint32_t endCol = byteOffsetToCol(context.line, i);
 					context.tokens.emplace_back(
-					    context.linePos, TokenType::CHAR,
+					    openQuoteLine, openQuoteCol, context.linePos, endCol, TokenType::CHAR,
 					    pushLexerString(context, newStr));
 					return;
 				}
 				if constexpr (!isRawString) {
-					context.tokens.emplace_back(
-					    context.linePos, TokenType::STRING,
-					    pushLexerString(context, std::move(newStr)));
+					if constexpr (addLParen) {
+						uint32_t endCol = byteOffsetToCol(context.line, i);
+						context.tokens.emplace_back(
+						    openQuoteLine, openQuoteCol, context.linePos, endCol, TokenType::STRING,
+						    pushLexerString(context, std::move(newStr)));
+					} else {
+						context.tokens.emplace_back(
+						    context.linePos, 0, context.linePos, 0, TokenType::STRING,
+						    pushLexerString(context, std::move(newStr)));
+					}
 					return;
 				} else {
 					if (!isEndOfLine(context, i + 1) &&
 					    context.line[i] == '\"' &&
 					    context.line[i + 1] == '\"') {
 						i += 2;
-						context.tokens.emplace_back(
-						    context.linePos, TokenType::STRING,
-						    pushLexerString(context, std::move(newStr)));
+						if constexpr (addLParen) {
+							uint32_t endCol = byteOffsetToCol(context.line, i);
+							context.tokens.emplace_back(
+							    openQuoteLine, openQuoteCol, context.linePos, endCol, TokenType::STRING,
+							    pushLexerString(context, std::move(newStr)));
+						} else {
+							context.tokens.emplace_back(
+							    context.linePos, 0, context.linePos, 0, TokenType::STRING,
+							    pushLexerString(context, std::move(newStr)));
+						}
 						return;
 					}
 					newStr += '\"';

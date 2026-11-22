@@ -8,6 +8,7 @@ namespace Autolang {
 
 TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token startTok = *token;
 	uint32_t firstLine = token->line;
 	TryCatchNode *node =
 	    context.tryCatchPool.push(firstLine, mustReturnValue); // WhilePool managed
@@ -54,6 +55,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 			    "Expected a variable name after 'catch' but not found", ""
 			    "Provide an exception variable identifier inside catch (e)");
 		}
+		Lexer::Token excTok = *token;
 		LexerStringId baseName = token->indexData;
 		const auto &name = context.lexerString[token->indexData];
 		if (!nextToken(&token, context.tokens, i)) {
@@ -102,10 +104,11 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 			funcInfo->scopes.emplace_back();
 		}
 		auto declarationNode = context.makeDeclarationNode(
-		    in_data, token->line, baseName, name, clause.classDeclaration, true,
+		    in_data, excTok.line, baseName, name, clause.classDeclaration, true,
 		    context.currentFunctionId == context.mainFunctionId &&
 		        !context.currentClosureNode,
-		    false, true, true);
+		    false, true, true, excTok.col, excTok.endLine,
+		    ExprNode::tokenLastCol(excTok));
 		if (!clause.classDeclaration) {
 			declarationNode->classId = Autolang::DefaultClass::exceptionClassId;
 		}
@@ -161,7 +164,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    nullptr, true,
 		    context.currentFunctionId == context.mainFunctionId &&
 		        !context.currentClosureNode,
-		    false, false, true);
+		    false, false, true, 0, firstLine, 0);
 		node->tempExceptionVar->classId = Autolang::DefaultClass::exceptionClassId;
 	}
 
@@ -170,11 +173,15 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    firstLine,
 		    "'try' expression must return a value, so it must have a 'catch' branch", "Add a 'catch (e) { ... }' branch to handle exceptions when evaluated as an expression");
 	}
+	if (i < context.tokens.size()) {
+		node->setSpan(startTok, context.tokens[i]);
+	}
 	return node;
 }
 
 ThrowNode *loadThrow(in_func, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token startTok = *token;
 	uint32_t firstLine = token->line;
 	if (!nextTokenSameLine(&token, context.tokens, i, token->line)) {
 		throw ParserError(
@@ -182,7 +189,11 @@ ThrowNode *loadThrow(in_func, size_t &i) {
 		    "Expected an expression after 'throw' but not found", "Provide "
 		    "an Exception expression to throw: throw Exception(\"...\")");
 	}
-	return context.throwPool.push(firstLine, loadExpression(in_data, 0, i));
+	auto throwNode = context.throwPool.push(firstLine, loadExpression(in_data, 0, i));
+	if (i < context.tokens.size()) {
+		throwNode->setSpan(startTok, context.tokens[i]);
+	}
+	return throwNode;
 }
 
 } // namespace Autolang

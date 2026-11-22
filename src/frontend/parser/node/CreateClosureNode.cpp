@@ -51,11 +51,15 @@ ExprNode *CreateClosureNode::optimize(in_func) {
 			auto currentParameter =
 			    parameter->parameters[parameter->parameters.size() + i -
 			                          classDeclaration->inputClassId.size()];
-			throwError(std::string("Cannot infer type for parameter: '") +
-			           std::string(currentParameter->name) +
-			           "'\nNote: Inference failed because the closure lacks an "
-			           "explicit "
-			           "type and no expected context was found.", "Annotate parameter types explicitly (e.g. (x: Int) => ...) or pass/assign the closure to a typed target.");
+			if (currentParameter) {
+				currentParameter->throwError(std::string("Cannot infer type for parameter: '") +
+				           std::string(currentParameter->name) +
+				           "'\nNote: Inference failed because the closure lacks an "
+				           "explicit "
+				           "type and no expected context was found.", "Annotate parameter types explicitly (e.g. (x: Int) => ...) or pass/assign the closure to a typed target.", "CANNOT_INFER_TYPE_PARAM");
+			} else {
+				throwError(std::string("Cannot infer type for parameter\nNote: Inference failed because the closure lacks an explicit type and no expected context was found."), "Annotate parameter types explicitly (e.g. (x: Int) => ...) or pass/assign the closure to a typed target.", "CANNOT_INFER_TYPE_PARAM");
+			}
 		}
 	}
 	if (declarationThis) {
@@ -73,10 +77,8 @@ ExprNode *CreateClosureNode::optimize(in_func) {
 	}
 	auto lastMustReturnValueNode = context.mustReturnValueNode;
 	context.mustReturnValueNode = this;
-	if (!objects.empty()) {
-		delete[] func->args;
-		func->args = new ClassId[parameter->parameters.size()];
-	}
+	delete[] func->args;
+	func->args = parameter->parameters.empty() ? nullptr : new ClassId[parameter->parameters.size()];
 	for (int i = 0; i < parameter->parameters.size(); ++i) {
 		func->args[i] = parameter->parameters[i]->classId;
 	}
@@ -115,6 +117,16 @@ ExprNode *CreateClosureNode::optimize(in_func) {
 			}
 		}
 	}
+	if (classDeclaration->inputClassId.empty()) {
+		classDeclaration->inputClassId.push_back(nullptr);
+	}
+	if (classDeclaration->inputClassId[0] == nullptr) {
+		auto retDecl = context.classDeclarationAllocator.push();
+		retDecl->classId = DefaultClass::voidClassId;
+		retDecl->nullable = false;
+		retDecl->baseClassLexerStringId = lexerIdVoid;
+		classDeclaration->inputClassId[0] = retDecl;
+	}
 	if (func->returnId != DefaultClass::voidClassId) {
 	}
 	// std::cerr<<funcId<<"\n";
@@ -124,7 +136,9 @@ ExprNode *CreateClosureNode::optimize(in_func) {
 
 void CreateClosureNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	if (!funcId) {
-		std::cerr << "Not found " << this << "\n";
+		if (!context.suppressErrorOutput) {
+			std::cerr << "Not found " << this << "\n";
+		}
 		return;
 	}
 	auto func = compile.functions[*funcId];
@@ -162,6 +176,9 @@ void CreateClosureNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	}
 	auto listOffset =
 	    new DeclarationOffset[funcInfo->parameter->parameters.size()];
+	delete[] func->args;
+	func->args = funcInfo->parameter->parameters.empty() ? nullptr : new ClassId[funcInfo->parameter->parameters.size()];
+	func->argSize = funcInfo->parameter->parameters.size();
 	for (int i = 0; i < funcInfo->parameter->parameters.size(); ++i) {
 		auto declaration = funcInfo->parameter->parameters[i];
 		listOffset[i] = declaration->id;
@@ -196,11 +213,14 @@ void CreateClosureNode::rewrite(in_func, uint8_t *bytecodes) {
 }
 
 void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
-	if (from->classId != DefaultClass::functionClassId) {
+	if (!from) {
+		return;
+	}
+	if (!from->classId || *from->classId != DefaultClass::functionClassId) {
 		throwError("Cannot cast Function to '" + from->getName(in_data) +
 		           "'", "Closures can only be assigned or cast to Function or compatible signature types.");
 	}
-	if (canImplicitIt && parameter->parameters.empty() &&
+	if (canImplicitIt && parameter->parameters.size() == objects.size() &&
 	    classDeclaration->inputClassId.size() == 1 && from->inputClassId.size() == 2) {
 		for (auto decl : newDeclaration) {
 			decl->id += 1;
@@ -239,6 +259,15 @@ void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
 		}
 		if (fromClass && toClass) {
 			if (fromClass->classId && toClass->classId && *fromClass->classId == *toClass->classId) {
+				if (i > 0 && fromClass->isGenericDeclaration && !toClass->isGenericDeclaration) {
+					auto currentParameter =
+					    parameter->parameters[parameter->parameters.size() + i -
+					                          classDeclaration->inputClassId.size()];
+					classDeclaration->inputClassId[i] = toClass;
+					if (currentParameter) {
+						currentParameter->classDeclaration = toClass;
+					}
+				}
 				continue;
 			}
 			if (!fromClass->isSame(toClass)) {
@@ -270,9 +299,15 @@ void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
 		    parameter->parameters[parameter->parameters.size() + i -
 		                          classDeclaration->inputClassId.size()];
 		classDeclaration->inputClassId[i] = toClass;
-		currentParameter->classDeclaration = toClass;
-		currentParameter->classId = *toClass->classId;
-		currentParameter->nullable = toClass->nullable;
+		if (currentParameter) {
+			currentParameter->classDeclaration = toClass;
+			if (toClass && toClass->classId.has_value()) {
+				currentParameter->classId = *toClass->classId;
+			}
+			if (toClass) {
+				currentParameter->nullable = toClass->nullable;
+			}
+		}
 	}
 	mustInfer = false;
 }
@@ -287,6 +322,7 @@ ExprNode *CreateClosureNode::copy(in_func) {
 	auto newParam = parameter->copy(in_data);
 	auto *newNode =
 	    context.createClosurePool.push(line, newParam);
+	newNode->copySpanFrom(this);
 	if (!classDeclaration->classId) {
 		classDeclaration->template load<true>(in_data);
 		if (!classDeclaration->classId) {
@@ -317,6 +353,7 @@ ExprNode *CreateClosureNode::copy(in_func) {
 	newNode->maxDeclaration = maxDeclaration;
 	newNode->newDeclaration = newDeclaration;
 	newNode->parameterCountFirstTime = parameterCountFirstTime;
+	newNode->canImplicitIt = canImplicitIt;
 	if (declarationThis) {
 		newNode->declarationThis =
 		    static_cast<DeclarationNode *>(declarationThis->copy(in_data));
@@ -330,11 +367,53 @@ ExprNode *CreateClosureNode::copy(in_func) {
 	return newNode;
 }
 
+// Kieu con chua tham so generic chua gan (T cua ham chua suy duoc) thi chua the dung lam kieu cho 'it'
+static bool containsUnboundGeneric(ClassDeclaration *decl) {
+	if (!decl) return false;
+	if (decl->isGenericDeclaration) return true;
+	for (auto *sub : decl->inputClassId) {
+		if (containsUnboundGeneric(sub)) return true;
+	}
+	return false;
+}
+
 bool CreateClosureNode::tryInferReturnType(in_func, ClassDeclaration *expectedFuncType) {
 	if (!classDeclaration || classDeclaration->inputClassId.empty()) return false;
 	if (classDeclaration->inputClassId[0] && classDeclaration->inputClassId[0]->classId.has_value() &&
 	    *classDeclaration->inputClassId[0]->classId != DefaultClass::nullClassId) {
 		return true;
+	}
+	if (canImplicitIt && parameter->parameters.size() == objects.size() &&
+	    classDeclaration->inputClassId.size() == 1 && expectedFuncType && expectedFuncType->inputClassId.size() == 2 &&
+	    !containsUnboundGeneric(expectedFuncType->inputClassId[1])) {
+		for (auto decl : newDeclaration) {
+			decl->id += 1;
+		}
+		LexerStringId itNameId = context.createLexerStringIfNotExists("it");
+		const auto &itName = context.lexerString[itNameId];
+		auto *paramType = expectedFuncType->inputClassId[1];
+		if (paramType && !paramType->classId.has_value()) {
+			paramType->template load<false>(in_data);
+			if (!paramType->classId.has_value()) {
+				paramType->template load<true>(in_data);
+			}
+		}
+		auto itDeclaration = context.makeDeclarationNode(
+		    in_data, line, itNameId, itName, paramType, true,
+		    false, false, false, false);
+		itDeclaration->id = 0;
+		if (paramType && paramType->classId.has_value()) {
+			itDeclaration->classId = *paramType->classId;
+			itDeclaration->nullable = paramType->nullable;
+		}
+		parameter->parameters.push_back(itDeclaration);
+		classDeclaration->inputClassId.push_back(paramType);
+		auto &scope = scopes.back();
+		scope[itNameId] = itDeclaration;
+		declarationCount++;
+		maxDeclaration++;
+		parameterCountFirstTime++;
+		canImplicitIt = false;
 	}
 	if (expectedFuncType && expectedFuncType->inputClassId.size() == classDeclaration->inputClassId.size()) {
 		if (parameter->parameters.size() + 1 >= classDeclaration->inputClassId.size()) {

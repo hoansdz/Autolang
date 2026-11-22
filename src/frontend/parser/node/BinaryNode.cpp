@@ -77,28 +77,42 @@ ExprNode *BinaryNode::leftOpRight(in_func, ConstValueNode *l,
 					break;
 				}
 			}
-			throw ParserError(
-			    line, "Cannot use operator '" +
-			              Lexer::Token(0, op).toString(context) + "' between " +
-			              compile.classes[l->classId]->getName(compile) +
-			              " and " +
-			              compile.classes[r->classId]->getName(compile) +
-			              "", "Both operands must have compatible types "
-			              "for constant folding.");
+			throwError(
+			    "Cannot use operator '" +
+			        Lexer::Token(0, op).toString(context) + "' between " +
+			        compile.classes[l->classId]->getName(compile) +
+			        " and " +
+			        compile.classes[r->classId]->getName(compile),
+			    "Both operands must have compatible types for constant folding.");
 		}
 		case Lexer::TokenType::AND_AND:
-			return context.constValuePool.push(line, l->obj->b && r->obj->b);
-		case Lexer::TokenType::OR_OR:
-			return context.constValuePool.push(line, l->obj->b || r->obj->b);
+		case Lexer::TokenType::OR_OR: {
+			if (l->classId != Autolang::DefaultClass::boolClassId ||
+			    r->classId != Autolang::DefaultClass::boolClassId) {
+				throwError(
+				    "Cannot use '" +
+				        Lexer::Token(0, op).toString(context) + "' between " +
+				        compile.classes[l->classId]->getName(compile) +
+				        " and " +
+				        compile.classes[r->classId]->getName(compile),
+				    "Ensure both operand types support operator '" +
+				        Lexer::Token(0, op).toString(context) +
+				        "' or provide a valid type conversion.");
+			}
+			return context.constValuePool.push(
+			    line,
+			    (op == Lexer::TokenType::AND_AND)
+			        ? (l->obj->b && r->obj->b)
+			        : (l->obj->b || r->obj->b));
+		}
 		default:
-			throw ParserError(
-			    line, "Cannot use operator '" +
-			              Lexer::Token(0, op).toString(context) + "' between " +
-			              compile.classes[l->classId]->getName(compile) +
-			              " and " +
-			              compile.classes[r->classId]->getName(compile) +
-			              "", "Both operands must have compatible types "
-			              "for constant folding.");
+			throwError(
+			    "Cannot use operator '" +
+			        Lexer::Token(0, op).toString(context) + "' between " +
+			        compile.classes[l->classId]->getName(compile) +
+			        " and " +
+			        compile.classes[r->classId]->getName(compile),
+			    "Both operands must have compatible types for constant folding.");
 	}
 }
 
@@ -151,11 +165,14 @@ ExprNode *BinaryNode::resolve(in_func) {
 					    line, tokenIndex, contextCallClassId, right,
 					    lexerIdcontains, std::vector<HasClassIdNode *>{left},
 					    context.justFindStatic, true, false);
+					result->copySpanFrom(this);
 					left = nullptr;
 					right = nullptr;
 					if (op == Lexer::TokenType::NOT_IN) {
-						return context.unaryNodePool.push(
+						auto un = context.unaryNodePool.push(
 						    line, Lexer::TokenType::NOT, result, true);
+						un->copySpanFrom(this);
+						return un;
 					}
 					return result;
 				}
@@ -179,9 +196,12 @@ ExprNode *BinaryNode::resolve(in_func) {
 			bool isTargetNullable = isSafeCast || right->isNullable();
 			auto result = context.runtimeCastPool.push(
 			    left, right->classId, isSafeCast, isTargetNullable);
+			result->copySpanFrom(this);
 			left = nullptr;
 			ExprNode::deleteNode(this);
-			return result->resolve(in_data);
+			auto res = result->resolve(in_data);
+			if (res) res->copySpanFrom(result);
+			return res;
 		}
 		default:
 			break;
@@ -204,6 +224,7 @@ ExprNode *BinaryNode::resolve(in_func) {
 	}
 	try {
 		auto value = leftOpRight(in_data, l, r);
+		if (value) value->copySpanFrom(this);
 		left = nullptr;
 		right = nullptr;
 		// ExprNode::deleteNode(l);
@@ -618,18 +639,25 @@ ExprNode *BinaryNode::optimize(in_func) {
 			    line, tokenIndex, left->classId, left, opMethodId,
 			    std::vector<HasClassIdNode *>{right}, false,
 			    left->isNullable(), false);
+			callNode->copySpanFrom(this);
 			left = nullptr;
 			right = nullptr;
 			callNode->resolve(in_data);
 			auto optimizedCall = static_cast<HasClassIdNode *>(callNode->optimize(in_data));
+			if (optimizedCall) optimizedCall->copySpanFrom(this);
 			if (!isComparisonOp) {
 				return optimizedCall;
 			}
 			auto zeroConst = context.constValuePool.push(line, (int64_t)0);
+			zeroConst->col = 0;
+			zeroConst->endCol = 0;
 			auto cmpNode = context.binaryNodePool.push(
 			    line, tokenIndex, context.currentClassId, op, optimizedCall, zeroConst);
+			cmpNode->copySpanFrom(this);
 			cmpNode->resolve(in_data);
-			return cmpNode->optimize(in_data);
+			auto res = cmpNode->optimize(in_data);
+			if (res) res->copySpanFrom(this);
+			return res;
 		}
 	}
 
@@ -1235,10 +1263,12 @@ void BinaryNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 }
 
 ExprNode *BinaryNode::copy(in_func) {
-	return context.binaryNodePool.push(
+	auto newNode = context.binaryNodePool.push(
 	    line, tokenIndex, contextCallClassId, op,
 	    static_cast<HasClassIdNode *>(left->copy(in_data)),
 	    static_cast<HasClassIdNode *>(right->copy(in_data)));
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 } // namespace Autolang

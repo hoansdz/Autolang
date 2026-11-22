@@ -123,6 +123,8 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 	auto declarationThis = context.declarationNodePool.push(
 	    firstLine, context.currentClassId, lexerIdthis, "this", nullptr, true,
 	    false, false);
+	declarationThis->col = 0;
+	declarationThis->endCol = 0;
 	declarationThis->classId = node->classId;
 	//'this' is always input at first position
 	declarationThis->id = 0;

@@ -130,6 +130,10 @@ ExprNode *ForNode::optimize(in_func) {
 				case Autolang::DefaultClass::nullClassId: {
 					detach->declaration->classId =
 					    Autolang::DefaultClass::intClassId;
+					// Bien lap chua ro kieu duoc khai bao nullable luc parse (DebuggerLoop); Range luon cho Int khong null
+					detach->declaration->nullable = false;
+					detach->classId = Autolang::DefaultClass::intClassId;
+					detach->nullable = false;
 					break;
 				}
 				case Autolang::DefaultClass::intClassId: {
@@ -191,6 +195,8 @@ ExprNode *ForNode::optimize(in_func) {
 					case Autolang::DefaultClass::nullClassId: {
 						detach->declaration->classId = DefaultClass::stringClassId;
 						detach->declaration->nullable = false;
+						detach->classId = DefaultClass::stringClassId;
+						detach->nullable = false;
 						break;
 					}
 					case Autolang::DefaultClass::stringClassId: {
@@ -228,6 +234,9 @@ handleCollectionArray:
 							detach->declaration->classId = target;
 							detach->declaration->classDeclaration = classType;
 							detach->declaration->nullable = classType->nullable;
+							detach->classId = target;
+							detach->classDeclaration = classType;
+							detach->nullable = classType->nullable;
 							break;
 						}
 						default: {
@@ -384,10 +393,11 @@ handleCollectionArray:
 					switch (detach->classId) {
 						case Autolang::DefaultClass::nullClassId: {
 							detach->declaration->classId = keyTarget;
-							if (keyTarget == DefaultClass::functionClassId) {
-								detach->declaration->classDeclaration = keyType;
-							}
+							detach->declaration->classDeclaration = keyType;
 							detach->declaration->nullable = keyType->nullable;
+							detach->classId = keyTarget;
+							detach->classDeclaration = keyType;
+							detach->nullable = keyType->nullable;
 							break;
 						}
 						default: {
@@ -414,10 +424,11 @@ handleCollectionArray:
 						switch (detachValue->classId) {
 							case Autolang::DefaultClass::nullClassId: {
 								detachValue->declaration->classId = valTarget;
-								if (valTarget == DefaultClass::functionClassId) {
-									detachValue->declaration->classDeclaration = valType;
-								}
+								detachValue->declaration->classDeclaration = valType;
 								detachValue->declaration->nullable = valType->nullable;
+								detachValue->classId = valTarget;
+								detachValue->classDeclaration = valType;
+								detachValue->nullable = valType->nullable;
 								break;
 							}
 							default: {
@@ -488,6 +499,7 @@ ExprNode *ForNode::copy(in_func) {
 	    line, newDetach,
 	    static_cast<HasClassIdNode *>(data->copy(in_data)), newIteratorNode,
 	    newDetachValue, newCollectionNode, destructureTargets);
+	newNode->copySpanFrom(this);
 	newNode->body.nodes.reserve(body.nodes.size());
 	for (auto *node : body.nodes) {
 		newNode->body.nodes.push_back(node->copy(in_data));

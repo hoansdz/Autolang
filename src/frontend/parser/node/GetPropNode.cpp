@@ -16,7 +16,11 @@ ExprNode *GetPropNode::resolve(in_func) {
 		{
 			auto itLoadConst = classInfo->constValue.find(nameId);
 			if (itLoadConst != classInfo->constValue.end()) {
-				return itLoadConst->second;
+				auto *srcConst = itLoadConst->second;
+				auto *res = context.constValuePool.push(line, srcConst->obj, srcConst->id);
+				res->classId = srcConst->classId;
+				res->copySpanFrom(this);
+				return res;
 			}
 		}
 		auto it = classInfo->staticMember.find(nameId);
@@ -25,8 +29,10 @@ ExprNode *GetPropNode::resolve(in_func) {
 			//            context.lexerString[nameId] + "'");
 			auto declarationNode = it->second;
 			ExprNode::deleteNode(caller);
-			return context.varPool.push(line, declarationNode, isStore,
-			                            nullable);
+			auto res = context.varPool.push(line, declarationNode, isStore,
+			                                  nullable);
+			res->copySpanFrom(this);
+			return res;
 		}
 	}
 	return this;
@@ -36,8 +42,13 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 	caller->optimize(in_data);
 	if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
 		if (!accessNullable) {
-			throwError(
-			    "You can't use '.' with nullable value, you must use '?.'");
+			if (caller) {
+				caller->throwError(
+				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
+			} else {
+				throwError(
+				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
+			}
 		}
 	} else {
 		if (accessNullable) {
@@ -151,8 +162,13 @@ ExprNode *GetPropNode::optimize(in_func) {
 	caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
 	if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
 		if (!accessNullable) {
-			throwError(
-			    "You can't use '.' with nullable value, you must use '?.'");
+			if (caller) {
+				caller->throwError(
+				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
+			} else {
+				throwError(
+				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
+			}
 		}
 	} else {
 		if (accessNullable) {
@@ -207,7 +223,10 @@ ExprNode *GetPropNode::optimize(in_func) {
 					    line, 0, contextCallClassId, caller, nameId,
 					    std::vector<HasClassIdNode *>(), isStatic, nullable,
 					    accessNullable);
-					return callNode->optimize(in_data);
+					callNode->copySpanFrom(this);
+					auto res = callNode->optimize(in_data);
+					if (res) res->copySpanFrom(this);
+					return res;
 				}
 			}
 			std::string bestSuggestion;
@@ -352,6 +371,7 @@ ExprNode *GetPropNode::copy(in_func) {
 	auto newNode = context.getPropPool.push(
 	    line, newDeclaration, contextCallClassId, newCaller, nameId, isInitial,
 	    nullable, accessNullable);
+	newNode->copySpanFrom(this);
 	newNode->isStore = isStore;
 	newNode->classId = classId;
 	newNode->isForceNonNull = isForceNonNull;

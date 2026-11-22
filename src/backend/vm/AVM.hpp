@@ -32,12 +32,13 @@ enum class VMState { READY, RUNNING, HALTED, WAITING, ERR };
 #endif
 
 struct CallFrame {
-	Function *func;
-	uint32_t i;
-	uint32_t fromStackAllocator;
-	uint32_t startStackCount;
-	uint32_t handlerIndex;
-	AObject *exception;
+	// Khởi tạo mặc định: VM mới không được đọc rác (exception khác null làm hasException() báo sai)
+	Function *func = nullptr;
+	uint32_t i = 0;
+	uint32_t fromStackAllocator = 0;
+	uint32_t startStackCount = 0;
+	uint32_t handlerIndex = 0;
+	AObject *exception = nullptr;
 };
 
 class ANotifier;

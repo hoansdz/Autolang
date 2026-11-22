@@ -22,11 +22,16 @@ ExprNode *VarNode::optimize(in_func) {
 	// std::cerr << "loaded " << declaration->getName(compile) << " "
 	//           << compile.classes[declaration->classId]->getName(compile) <<
 	//           "\n";
-	classId = declaration->classId;
-	isVal = declaration->isVal;
-	classDeclaration = declaration->classDeclaration;
-	if (nullable) {
-		nullable = declaration->nullable; // #
+	if (declaration) {
+		if (declaration->isGlobal && declaration->classId == DefaultClass::nullClassId) {
+			declaration->inferGlobalType(in_data);
+		}
+		classId = declaration->classId;
+		isVal = declaration->isVal;
+		classDeclaration = declaration->classDeclaration;
+		if (nullable) {
+			nullable = declaration->nullable; // #
+		}
 	}
 	if (cloneable) {
 		switch (classId) {
@@ -61,6 +66,7 @@ ExprNode *VarNode::copy(in_func) {
 	}
 	auto newNode =
 	    context.varPool.push(line, newDeclaration, isStore, nullable);
+	newNode->copySpanFrom(this);
 	newNode->classId = classId;
 	newNode->cloneable = cloneable;
 	newNode->isForceNonNull = isForceNonNull;

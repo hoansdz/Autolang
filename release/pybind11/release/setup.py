@@ -1,9 +1,10 @@
 import os
+import shutil
 import sys
 from setuptools import setup
 
 try:
-    from pybind11.setup_helpers import Pybind11Extension, build_ext
+    from pybind11.setup_helpers import Pybind11Extension, ParallelCompile, build_ext
 except ImportError:
     print("Please install pybind11 first: pip install pybind11")
     sys.exit(1)
@@ -35,7 +36,7 @@ class build_ext_fix(build_ext):
                     arg for arg in ext.extra_compile_args
                     if not arg.startswith("/") and not arg.startswith("-std=")
                 ]
-                ext.extra_compile_args = ["-std=c++17"] + new_args
+                ext.extra_compile_args = ["-std=c++17", "-g"] + new_args
             else:
                 # GCC / Clang on Linux and macOS: remove Windows-only flags
                 new_args = [
@@ -46,8 +47,18 @@ class build_ext_fix(build_ext):
                 ]
                 ext.extra_compile_args = ["-std=c++17"] + new_args
 
+        # Biên dịch qua sccache nếu có (cache theo nội dung đã tiền xử lý, header đổi thì tự dịch lại)
+        launcher = shutil.which("sccache")
+        if launcher and compiler_type != "msvc":
+            for attr in ("compiler_so", "compiler_so_cxx"):
+                cmd = getattr(self.compiler, attr, None)
+                if cmd and "sccache" not in os.path.basename(cmd[0]).lower():
+                    setattr(self.compiler, attr, [launcher] + list(cmd))
         super().build_extensions()
 
+
+# Dịch song song các tệp nguồn (số luồng đặt qua biến AUTOLANG_BUILD_JOBS, mặc định = số lõi)
+ParallelCompile("AUTOLANG_BUILD_JOBS").install()
 
 # ---------------------------------------------------------------------------
 # Source files and includes

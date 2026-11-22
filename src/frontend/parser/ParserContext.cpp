@@ -423,9 +423,13 @@ void ParserContext::init(CompiledProgram &compile) {
 	                 {Lexer::TokenType::GT, OP_GREATER},
 	                 {Lexer::TokenType::GTE, OP_GREATER_EQ},
 	                 {Lexer::TokenType::LTE, OP_LESS_EQ}};
+
+	stdLexerString = lexerString;
+	stdLexerStringMap = lexerStringMap;
 }
 
 void ParserContext::refresh(CompiledProgram &compile) {
+	diagnostics.clear();
 	gotoFunction(compile.mainFunctionId);
 	mainFunctionId = compile.mainFunctionId;
 
@@ -553,7 +557,8 @@ static std::string escapeJsonString(const std::string& str) {
 	return result;
 }
 
-void ParserContext::logError(uint32_t line, const std::string &message, const std::string &providedHint) {
+void ParserContext::logError(uint32_t line, const std::string &message, const std::string &providedHint,
+                             uint32_t col, uint32_t endLine, uint32_t endCol, const std::string &code) {
 	std::string msg = message;
 	std::string hint = providedHint;
 	if (hint.empty()) {
@@ -564,7 +569,27 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 		}
 	}
 
-	if (outputJsonDiagnostics) {
+	std::string errCode = code.empty() ? classifyErrorCode(msg) : code;
+	uint32_t eLine = (endLine == 0) ? line : endLine;
+	uint32_t sCol = col ? col : 1;
+	uint32_t eCol = (endCol == 0) ? (sCol + 1) : endCol;
+
+	Diagnostic d;
+	if (mode && mode->path != "input.al") {
+		d.file = mode->path;
+	} else {
+		d.file = "";
+	}
+	d.line = line;
+	d.col = sCol;
+	d.endLine = eLine;
+	d.endCol = eCol;
+	d.code = errCode;
+	d.message = msg;
+	d.severity = "error";
+	diagnostics.push_back(std::move(d));
+
+	if (!suppressErrorOutput && outputJsonDiagnostics) {
 		std::cout << "{\n";
 		std::cout << "  \"status\": \"failed\",\n";
 		std::cout << "  \"error\": {\n";
@@ -582,14 +607,20 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 	lastErrorMessage = mes;
 	if (onError) {
 		(*onError)(mes);
-		return;
 	}
-	if (!outputJsonDiagnostics) {
+	if (!suppressErrorOutput && !outputJsonDiagnostics) {
 		std::cerr << mes << std::endl;
 	}
 }
 
+void ParserContext::logError(const Lexer::LexerError &err) {
+	logError(err.line, err.message, err.hint, err.col, err.endLine, err.endCol, err.code);
+}
+
 void ParserContext::warning(uint32_t line, const std::string &message) {
+	if (suppressErrorOutput) {
+		return;
+	}
 	if (onWarning) {
 		std::string mes =
 		    mode->path + ":" + std::to_string(line) + ": " + message;
@@ -691,7 +722,8 @@ isNotStatic:;
 DeclarationNode *ParserContext::makeDeclarationNode(
     in_func, uint32_t line, LexerStringId baseName, std::string_view name,
     ClassDeclaration *classDeclaration, bool isVal, bool isGlobal,
-    bool nullable, bool addToScope, bool loadId) {
+    bool nullable, bool addToScope, bool loadId,
+    uint32_t col, uint32_t endLine, uint32_t endCol) {
 	std::string_view storedName;
 	if (baseName < context.lexerString.size() && name == context.lexerString[baseName]) {
 		storedName = context.lexerString[baseName];
@@ -701,7 +733,7 @@ DeclarationNode *ParserContext::makeDeclarationNode(
 	if (context.currentClosureNode) {
 		if (isGlobal) {
 			throw ParserError(
-			    line,
+			    line, col, endLine ? endLine : line, endCol ? endCol : (col ? col + 1 : 2),
 			    "Error: Static declarations are not allowed inside "
 			    "closures\nNote: Move the declaration to an outer scope", ""
 			    "Move static/global declarations out of closure body");
@@ -711,7 +743,7 @@ DeclarationNode *ParserContext::makeDeclarationNode(
 			auto it = scope.find(baseName);
 			if (it != scope.end()) {
 				throw ParserError(
-				    line,
+				    line, col, endLine ? endLine : line, endCol ? endCol : (col ? col + 1 : 2),
 				    std::string("Redefinition of variable '") + std::string(context.lexerString[baseName]) +
 				        "'. Previous definition here: " +
 				        it->second->mode->path + ":" +
@@ -723,6 +755,9 @@ DeclarationNode *ParserContext::makeDeclarationNode(
 		DeclarationNode *node = declarationNodePool.push(
 		    line, context.currentClassId, baseName, storedName, classDeclaration,
 		    isVal, isGlobal, nullable);
+		node->col = col;
+		node->endLine = endLine;
+		node->endCol = endCol;
 		context.currentClosureNode->newDeclaration.push_back(node);
 		node->classId = Autolang::DefaultClass::nullClassId;
 		node->id = loadId ? context.currentClosureNode->declarationCount++ : 0;
@@ -751,7 +786,7 @@ DeclarationNode *ParserContext::makeDeclarationNode(
 		auto it = scope.find(baseName);
 		if (it != scope.end()) {
 			throw ParserError(
-			    line,
+			    line, col, endLine ? endLine : line, endCol ? endCol : (col ? col + 1 : 2),
 			    std::string("Redefinition of variable '") + std::string(context.lexerString[baseName]) +
 			        "'. Previous definition here: " + it->second->mode->path +
 			        ":" + std::to_string(it->second->line) +
@@ -762,6 +797,9 @@ DeclarationNode *ParserContext::makeDeclarationNode(
 	DeclarationNode *node =
 	    declarationNodePool.push(line, context.currentClassId, baseName, storedName,
 	                             classDeclaration, isVal, isGlobal, nullable);
+	node->col = col;
+	node->endLine = endLine;
+	node->endCol = endCol;
 	node->classId = Autolang::DefaultClass::nullClassId;
 	node->id = loadId ? funcInfo->declaration++ : 0;
 	if (context.currentClassId && !context.preloadGenericData &&

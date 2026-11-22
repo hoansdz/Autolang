@@ -8,6 +8,7 @@ namespace Autolang {
 
 IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token startTok = *token;
 	uint32_t firstLine = token->line;
 	IfNode *node =
 	    context.ifPool.push(firstLine, mustReturnValue); // IfPool managed
@@ -90,10 +91,10 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	extractSmartCasts(in_data, node->condition, node->trueCasts, node->falseCasts);
 
 	for (auto &cast : node->trueCasts) cast.apply();
-	loadBody<false>(in_data, node->ifTrue.nodes, i);
+	loadBody<false>(in_data, node->ifTrue.nodes, i, true, &node->ifTrue);
 	for (auto &cast : node->trueCasts) cast.restore();
 
-	if (!node->ifTrue.nodes.empty()) {
+	if (!node->ifTrue.nodes.empty() && node->ifTrue.nodes.back()) {
 		auto lastKind = node->ifTrue.nodes.back()->kind;
 		if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
 			node->trueBranchReturns = true;
@@ -108,6 +109,9 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 			                  "'if' expression must return a value, so it must "
 			                  "have an 'else' branch", "Add an 'else' branch to single-expression 'if'");
 		}
+		if (i < context.tokens.size()) {
+			node->setSpan(startTok, context.tokens[i]);
+		}
 		return node;
 	}
 	if (!nextToken(&token, context.tokens, i)) {
@@ -118,16 +122,19 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	node->ifFalse = context.blockNodePool.push(token->line);
 
 	for (auto &cast : node->falseCasts) cast.apply();
-	loadBody<false>(in_data, node->ifFalse->nodes, i);
+	loadBody<false>(in_data, node->ifFalse->nodes, i, true, node->ifFalse);
 	for (auto &cast : node->falseCasts) cast.restore();
 
-	if (!node->ifFalse->nodes.empty()) {
+	if (!node->ifFalse->nodes.empty() && node->ifFalse->nodes.back()) {
 		auto falseLastKind = node->ifFalse->nodes.back()->kind;
 		if (falseLastKind == NodeType::RET || falseLastKind == NodeType::THROW || falseLastKind == NodeType::SKIP) {
 			node->falseBranchReturns = true;
 		}
 	}
 
+	if (i < context.tokens.size()) {
+		node->setSpan(startTok, context.tokens[i]);
+	}
 	return node;
 }
 

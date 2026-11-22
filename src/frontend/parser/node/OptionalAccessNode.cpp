@@ -44,8 +44,10 @@ void OptionalAccessNode::rewrite(in_func, uint8_t *bytecodes) {
 }
 
 ExprNode *OptionalAccessNode::copy(in_func) {
-	return context.optionalAccessNodePool.push(
+	auto newNode = context.optionalAccessNodePool.push(
 	    line, static_cast<HasClassIdNode *>(value->copy(in_data)));
+	newNode->copySpanFrom(this);
+	return newNode;
 }
 
 OptionalAccessNode::~OptionalAccessNode() { ExprNode::deleteNode(value); }

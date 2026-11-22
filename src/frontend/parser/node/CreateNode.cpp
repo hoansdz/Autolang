@@ -169,6 +169,34 @@ ExprNode *DeclarationNode::optimize(in_func) {
 	return this;
 }
 
+void DeclarationNode::inferGlobalType(in_func) {
+	if (initNode && isGlobal && classId == DefaultClass::nullClassId && !isInferring) {
+		isInferring = true;
+		auto lastMode = context.mode;
+		ParserContext::mode = initNode->mode;
+		auto lastFuncId = context.currentFunctionId;
+		auto lastClassId = context.currentClassId;
+		context.gotoFunction(context.mainFunctionId);
+		context.currentClassId = std::nullopt;
+		try {
+			initNode = initNode->resolve(in_data);
+			initNode = initNode->optimize(in_data);
+		} catch (const ParserError &err) {
+			context.hasError = true;
+			context.logError(err);
+			context.gotoFunction(lastFuncId);
+			context.currentClassId = lastClassId;
+			context.mode = lastMode;
+			isInferring = false;
+			throw;
+		}
+		context.gotoFunction(lastFuncId);
+		context.currentClassId = lastClassId;
+		context.mode = lastMode;
+		isInferring = false;
+	}
+}
+
 ExprNode *DeclarationNode::copy(in_func) {
 	if (context.currentClassId) {
 		if (baseName == lexerIdthis) {
@@ -186,9 +214,11 @@ ExprNode *DeclarationNode::copy(in_func) {
 	auto newNode = context.declarationNodePool.push(
 	    line, context.currentClassId, baseName, name, newClassDecl, isVal,
 	    isGlobal, nullable);
+	newNode->copySpanFrom(this);
 	newNode->mustInferenceNullable = mustInferenceNullable;
 	newNode->declaredNullable = declaredNullable;
 	newNode->hasInitialValue = hasInitialValue;
+	newNode->initNode = initNode;
 	if (isGlobal && context.newPositionOfStaticDeclaration) {
 		auto it = context.newPositionOfStaticDeclaration->find(id);
 		if (it != context.newPositionOfStaticDeclaration->end()) {

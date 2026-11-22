@@ -79,7 +79,9 @@ WhileNode *loadWhile(in_func, size_t &i) {
 	SmallVector<SmartCastInfo, 2> dummy;
 	extractSmartCasts(in_data, node->condition, node->trueCasts, dummy);
 	for (auto &cast : node->trueCasts) cast.apply();
-	loadBody<false>(in_data, node->body.nodes, i);
+	loadBody<false>(in_data, node->body.nodes, i, true, &node->body);
+	node->endLine = node->body.endLine;
+	node->endCol = node->body.endCol;
 	for (auto &cast : node->trueCasts) cast.restore();
 	return node;
 }
@@ -228,7 +230,8 @@ ExprNode *loadFor(in_func, size_t &i) {
 				    in_data, token->line, baseName, name, nullptr, true,
 				    context.currentFunctionId == context.mainFunctionId &&
 				        !context.currentClosureNode,
-				    false, true, true);
+				    true, true, true, token->col, token->endLine,
+				    ExprNode::tokenLastCol(*token));
 				decl->classId = Autolang::DefaultClass::nullClassId;
 				destructureTargets.push_back(decl);
 			} else {
@@ -271,9 +274,11 @@ ExprNode *loadFor(in_func, size_t &i) {
 		    nullptr, true,
 		    context.currentFunctionId == context.mainFunctionId &&
 		        !context.currentClosureNode,
-		    false, true, true);
+		    true, true, true, 0, firstLine, 0);
 		elementDecl->classId = Autolang::DefaultClass::nullClassId;
 		declaration = context.varPool.push(firstLine, elementDecl, false, false);
+		declaration->col = 0;
+		declaration->endCol = 0;
 	} else {
 		if (expect(token, Lexer::TokenType::VAR) ||
 		    expect(token, Lexer::TokenType::VAL)) {
@@ -294,14 +299,19 @@ ExprNode *loadFor(in_func, size_t &i) {
 		}
 		auto baseName = token->indexData;
 		const auto &name = context.lexerString[token->indexData];
+		// Kieu bien lap chua biet luc parse: khai bao nullable de cac tham chieu trong than vong lap
+		// (chep co nullable luc parse) khong bi coi la khong null; ForNode::optimize gan co that truoc khi optimize than
 		auto declarationNode = context.makeDeclarationNode(
 		    in_data, token->line, baseName, name, nullptr, true,
 		    context.currentFunctionId == context.mainFunctionId &&
 		        !context.currentClosureNode,
-		    false, true, true);
+		    true, true, true, token->col, token->endLine,
+		    ExprNode::tokenLastCol(*token));
 		declarationNode->classId = Autolang::DefaultClass::nullClassId;
 		declaration =
 		    context.varPool.push(firstLine, declarationNode, false, false);
+		declaration->col = 0;
+		declaration->endCol = 0;
 
 		if (nextToken(&token, context.tokens, i)) {
 			if (expect(token, Lexer::TokenType::COMMA)) {
@@ -320,10 +330,13 @@ ExprNode *loadFor(in_func, size_t &i) {
 				    in_data, token->line, baseNameVal, nameVal, nullptr, true,
 				    context.currentFunctionId == context.mainFunctionId &&
 				        !context.currentClosureNode,
-				    false, true, true);
+				    true, true, true, token->col, token->endLine,
+				    ExprNode::tokenLastCol(*token));
 				declarationValNode->classId = Autolang::DefaultClass::nullClassId;
 				declarationValue =
 				    context.varPool.push(token->line, declarationValNode, false, false);
+				declarationValue->col = 0;
+				declarationValue->endCol = 0;
 			} else {
 				--i;
 			}
@@ -356,10 +369,16 @@ ExprNode *loadFor(in_func, size_t &i) {
 				throw ParserError(context.tokens[i].line, "Expected step expression after 'step'");
 			}
 			HasClassIdNode *stepExpr = loadExpression(in_data, 0, i);
+			uint32_t dataStartLine = data ? data->line : firstLine;
+			uint32_t dataStartCol = data ? data->col : 1;
 			data = context.callNodePool.push(
-			    token->line, i, data->classId, data, lexerIdstep,
+			    dataStartLine, i, data->classId, data, lexerIdstep,
 			    std::vector<HasClassIdNode *>{stepExpr}, false,
 			    data->isNullable(), false);
+			data->col = dataStartCol;
+			if (i < context.tokens.size()) {
+				data->setEndFromToken(context.tokens[i]);
+			}
 		} else {
 			--i;
 		}
@@ -374,10 +393,12 @@ ExprNode *loadFor(in_func, size_t &i) {
 		    nullptr, true,
 		    context.currentFunctionId == context.mainFunctionId &&
 		        !context.currentClosureNode,
-		    false, true, true);
+		    false, true, true, 0, token->line, 0);
 		declarationNode->classId = Autolang::DefaultClass::intClassId;
 		iteratorNode =
 		    context.varPool.push(firstLine, declarationNode, false, false);
+		iteratorNode->col = 0;
+		iteratorNode->endCol = 0;
 		if (data->kind != NodeType::VAR) {
 			auto collectionDecl = context.makeDeclarationNode(
 			    in_data, token->line,
@@ -385,10 +406,12 @@ ExprNode *loadFor(in_func, size_t &i) {
 			    nullptr, true,
 			    context.currentFunctionId == context.mainFunctionId &&
 			        !context.currentClosureNode,
-			    false, false, true);
+			    false, false, true, 0, token->line, 0);
 			collectionDecl->classId = Autolang::DefaultClass::nullClassId;
 			collectionNode =
 			    context.varPool.push(firstLine, collectionDecl, false, false);
+			collectionNode->col = 0;
+			collectionNode->endCol = 0;
 		}
 	}
 	if (hasOuterParen) {
@@ -410,7 +433,9 @@ ExprNode *loadFor(in_func, size_t &i) {
 	}
 	auto node =
 	    context.forPool.push(firstLine, declaration, data, iteratorNode, declarationValue, collectionNode, destructureTargets);
-	loadBody<false>(in_data, node->body.nodes, i, false);
+	loadBody<false>(in_data, node->body.nodes, i, false, &node->body);
+	node->endLine = node->body.endLine;
+	node->endCol = node->body.endCol;
 	context.getCurrentFunctionInfo(in_data)->popBackScope();
 	return node;
 	//}

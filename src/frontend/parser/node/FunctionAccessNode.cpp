@@ -18,6 +18,7 @@ ExprNode *FunctionAccessNode::copy(in_func) {
 	auto newCaller =
 	    caller ? static_cast<HasClassIdNode *>(caller->copy(in_data)) : nullptr;
 	auto node = context.functionAccessPool.push(line, newCaller, nameId);
+	node->copySpanFrom(this);
 	node->funcId = funcId;
 	node->classDeclaration = classDeclaration;
 	node->classId = classId;
@@ -178,8 +179,17 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 			auto vecs = funcs[idx];
 			for (auto candidateId : *vecs) {
 				auto func = compile.functions[candidateId];
-				if (func->returnId !=
-				    *classDeclaration->inputClassId[0]->classId) {
+				if (classDeclaration->inputClassId.empty()) {
+					if (matchFuncId) {
+						throwError("Ambiguous function call: overload conflict for '" + func->getName(compile) +
+						           "'", "Multiple overloaded functions match the targeted signature. Explicitly specify types or cast arguments to resolve conflict.");
+					}
+					matchFuncId = candidateId;
+					continue;
+				}
+				if (!classDeclaration->inputClassId[0] ||
+				    !classDeclaration->inputClassId[0]->classId.has_value() ||
+				    func->returnId != *classDeclaration->inputClassId[0]->classId) {
 					continue;
 				}
 				bool isStatic = (func->functionFlags & FunctionFlags::FUNC_IS_STATIC) != 0;
@@ -189,12 +199,16 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 					if (classDeclaration->inputClassId.size() - 1 != func->argSize) {
 						continue;
 					}
-					if (func->args[0] != *classDeclaration->inputClassId[1]->classId) {
+					if (!classDeclaration->inputClassId[1] ||
+					    !classDeclaration->inputClassId[1]->classId.has_value() ||
+					    func->args[0] != *classDeclaration->inputClassId[1]->classId) {
 						continue;
 					}
 					bool argsMatch = true;
 					for (int p = 1; p < func->argSize; ++p) {
-						if (func->args[p] != *classDeclaration->inputClassId[p + 1]->classId) {
+						if (!classDeclaration->inputClassId[p + 1] ||
+						    !classDeclaration->inputClassId[p + 1]->classId.has_value() ||
+						    func->args[p] != *classDeclaration->inputClassId[p + 1]->classId) {
 							argsMatch = false;
 							break;
 						}
@@ -207,7 +221,9 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 					}
 					bool argsMatch = true;
 					for (int p = 1; p < func->argSize; ++p) {
-						if (func->args[p] != *classDeclaration->inputClassId[p]->classId) {
+						if (!classDeclaration->inputClassId[p] ||
+						    !classDeclaration->inputClassId[p]->classId.has_value() ||
+						    func->args[p] != *classDeclaration->inputClassId[p]->classId) {
 							argsMatch = false;
 							break;
 						}
@@ -220,7 +236,9 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 					}
 					bool argsMatch = true;
 					for (int p = 0; p < func->argSize; ++p) {
-						if (func->args[p] != *classDeclaration->inputClassId[p + 1]->classId) {
+						if (!classDeclaration->inputClassId[p + 1] ||
+						    !classDeclaration->inputClassId[p + 1]->classId.has_value() ||
+						    func->args[p] != *classDeclaration->inputClassId[p + 1]->classId) {
 							argsMatch = false;
 							break;
 						}

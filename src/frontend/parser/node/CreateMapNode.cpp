@@ -4,6 +4,7 @@
 #include "Node.hpp"
 #include "frontend/parser/ClassDeclaration.hpp"
 #include "frontend/parser/Debugger.hpp"
+#include "frontend/parser/ImplicitConversion.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/DefaultClass.hpp"
 
@@ -24,8 +25,24 @@ ExprNode *CreateMapNode::optimize(in_func) {
 		}
 		classId = *classDeclaration->classId;
 	}
-	if (classId == DefaultClass::nullClassId) {
+	ClassId targetExpectedId = classId;
+	if (classId == DefaultClass::nullClassId ||
+	    (!classDeclaration && compile.classes[classId]->genericBaseClassId != DefaultClass::mapClassId)) {
 		optimizeAndInferenceType(in_data);
+		if (targetExpectedId != DefaultClass::nullClassId && targetExpectedId != DefaultClass::anyClassId) {
+			bool ok = (classId == targetExpectedId);
+			if (!ok && targetExpectedId < compile.classes.size() && compile.classes[classId]) {
+				ok = compile.classes[classId]->inheritance.get(targetExpectedId) ||
+				     canImplicitConvert(in_data, targetExpectedId, this);
+			}
+			if (!ok) {
+				throwError("Type mismatch: Expected " +
+				           compile.classes[targetExpectedId]->getName(compile) +
+				           " but '" +
+				           compile.classes[classId]->getName(compile) +
+				           "' found", "Ensure target variable type is compatible with Map.");
+			}
+		}
 		return this;
 	}
 	auto clazz = compile.classes[classId];
@@ -553,6 +570,7 @@ ExprNode *CreateMapNode::copy(in_func) {
 	auto *newNode = context.createMapPool.push(
 	    line, nullptr,
 	    std::vector<std::pair<HasClassIdNode *, HasClassIdNode *>>());
+	newNode->copySpanFrom(this);
 	newNode->canSkipFindType = canSkipFindType;
 	for (auto &[key, value] : values) {
 		newNode->values.push_back(std::make_pair(

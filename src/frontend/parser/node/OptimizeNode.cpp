@@ -413,7 +413,8 @@ ConstValueNode *op_eqeq(in_func, ConstValueNode *left, ConstValueNode *right) {
 	if (left->classId == right->classId &&
 	    compile.classes[left->classId]->classFlags &
 	        ClassFlags::CLASS_IS_ENUM) {
-		return context.constValuePool.push(left->line, left == right);
+		// So doi tuong enum (moi lan truy cap la mot ban sao nut mang cung obj)
+		return context.constValuePool.push(left->line, left->obj == right->obj);
 	}
 
 	throw ParserError(left->line, "Invalid types for operator == between '" +
@@ -478,7 +479,8 @@ ConstValueNode *op_not_eq(in_func, ConstValueNode *left,
 	if (left->classId == right->classId &&
 	    compile.classes[left->classId]->classFlags &
 	        ClassFlags::CLASS_IS_ENUM) {
-		return context.constValuePool.push(left->line, left != right);
+		// So doi tuong enum (moi lan truy cap la mot ban sao nut mang cung obj)
+		return context.constValuePool.push(left->line, left->obj != right->obj);
 	}
 
 	throw ParserError(left->line, "Invalid types for operator != between '" +
