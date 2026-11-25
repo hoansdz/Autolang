@@ -5,6 +5,7 @@
 #include "frontend/parser/ParserContext.hpp"
 #include "frontend/parser/IntrinsicFunctions.hpp"
 #include "shared/ClassFlags.hpp"
+#include <algorithm>
 #include <rapidfuzz/fuzz.hpp>
 
 namespace Autolang {
@@ -404,10 +405,63 @@ ClassId loadClassGenerics(in_func, std::string &name,
 	// std::cerr << "Created " << newClass->getName(compile) << "\n ";
 
 	if (baseCreateClassNode->superDeclaration) {
+		auto itCycle = std::find(context.resolvingGenericSuperBases.begin(),
+		                         context.resolvingGenericSuperBases.end(),
+		                         classId);
+		if (itCycle != context.resolvingGenericSuperBases.end()) {
+			std::string cycleChain;
+			for (; itCycle != context.resolvingGenericSuperBases.end(); ++itCycle) {
+				if (!cycleChain.empty()) {
+					cycleChain += " -> ";
+				}
+				cycleChain += compile.classes[*itCycle]->getName(compile);
+			}
+			cycleChain += " -> " + clazz->getName(compile);
+			classDeclaration->throwError(
+			    "Cyclic inheritance detected: " + cycleChain,
+			    "Break circular dependency in class hierarchy.");
+		}
+		struct GenericSuperGuard {
+			SmallVector<ClassId, 8> &bases;
+			SuperLoadState &nodeState;
+			ClassDeclaration *superDecl;
+			GenericSuperGuard(SmallVector<ClassId, 8> &b, ClassId cid,
+			                  SuperLoadState &st, ClassDeclaration *sd)
+			    : bases(b), nodeState(st), superDecl(sd) {
+				bases.push_back(cid);
+				nodeState = SuperLoadState::VISITING;
+			}
+			~GenericSuperGuard() {
+				bases.pop_back();
+				nodeState = SuperLoadState::UNVISITED;
+				if (superDecl) {
+					superDecl->classId = std::nullopt;
+				}
+			}
+		} genericSuperGuard(context.resolvingGenericSuperBases, classId,
+		                    newCreateClassNode->superLoadState,
+		                    baseCreateClassNode->superDeclaration);
+
 		baseCreateClassNode->superDeclaration->classId = std::nullopt;
 		baseCreateClassNode->superDeclaration->template load<true>(in_data);
 		if (baseCreateClassNode->superDeclaration->classId) {
 			auto superClassId = *baseCreateClassNode->superDeclaration->classId;
+			if (superClassId == newClassId) {
+				classDeclaration->throwError(
+				    "Cyclic inheritance detected: " +
+				        newClass->getName(compile) + " -> " +
+				        newClass->getName(compile),
+				    "Break circular dependency in class hierarchy.");
+			}
+			auto *superNode = context.findCreateClassNode(superClassId);
+			if (superNode &&
+			    superNode->superLoadState == SuperLoadState::VISITING) {
+				classDeclaration->throwError(
+				    "Cyclic inheritance detected: " +
+				        newClass->getName(compile) + " -> " +
+				        compile.classes[superClassId]->getName(compile),
+				    "Break circular dependency in class hierarchy.");
+			}
 			newClass->parentId = superClassId;
 			auto superDecl = context.classDeclarationAllocator.push();
 			superDecl->classId = superClassId;
@@ -417,7 +471,6 @@ ClassId loadClassGenerics(in_func, std::string &name,
 			superDecl->mode = baseCreateClassNode->mode;
 			newCreateClassNode->superDeclaration = superDecl;
 		}
-		baseCreateClassNode->superDeclaration->classId = std::nullopt;
 	}
 
 	for (auto *member : classInfo->member) {

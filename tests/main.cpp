@@ -2942,6 +2942,424 @@ assert(gFlag == 2, "p12 runtime g closure call")
 		}
 	}
 
+	{
+		totalCount++;
+		Autolang::ACompiler comp;
+		bool ok = true;
+
+		struct CyclicCase {
+			const char *name;
+			const char *code;
+			bool requireCyclicMessage;
+		};
+
+		CyclicCase failCases[] = {
+			{
+				"self_empty",
+				"class Square extends Square {}\n",
+				true
+			},
+			{
+				"self_ctor_method",
+				"class Square extends Square {\n"
+				"    constructor() {\n"
+				"        super()\n"
+				"    }\n"
+				"    fun area(): Int { return 0 }\n"
+				"}\n",
+				true
+			},
+			{
+				"self_no_constructor",
+				"@no_constructor class Square extends Square {\n"
+				"    fun area(): Int { return 0 }\n"
+				"}\n",
+				true
+			},
+			{
+				"self_typealias",
+				"typealias SquareAlias = Square\n"
+				"class Square extends SquareAlias {\n"
+				"    constructor() {\n"
+				"        super()\n"
+				"    }\n"
+				"}\n",
+				true
+			},
+			{
+				"cycle_2_no_ctor",
+				"class A extends B {}\n"
+				"class B extends A {}\n",
+				false
+			},
+			{
+				"cycle_2_ctor_method",
+				"class A extends B {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 1 }\n"
+				"}\n"
+				"class B extends A {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 2 }\n"
+				"}\n",
+				true
+			},
+			{
+				"cycle_3_ctor_method",
+				"class A extends B {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 1 }\n"
+				"}\n"
+				"class B extends C {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 2 }\n"
+				"}\n"
+				"class C extends A {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 3 }\n"
+				"}\n",
+				true
+			},
+			{
+				"cycle_rho_ctor_method",
+				"class D extends A {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 4 }\n"
+				"}\n"
+				"class A extends B {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 1 }\n"
+				"}\n"
+				"class B extends A {\n"
+				"    constructor() { super() }\n"
+				"    fun ping(): Int { return 2 }\n"
+				"}\n",
+				true
+			},
+			{
+				"generic_self",
+				"class Box<T> extends Box<T> {\n"
+				"    constructor() { super() }\n"
+				"}\n"
+				"val b = Box<Int>()\n",
+				true
+			},
+			{
+				"generic_cycle_2",
+				"class GA<T> extends GB<T> {\n"
+				"    constructor() { super() }\n"
+				"}\n"
+				"class GB<T> extends GA<T> {\n"
+				"    constructor() { super() }\n"
+				"}\n"
+				"val a = GA<Int>()\n",
+				true
+			},
+			{
+				"generic_recursive_super",
+				"class GR<T> extends GR<Array<T>> {\n"
+				"    constructor() { super() }\n"
+				"}\n"
+				"val r = GR<Int>()\n",
+				true
+			}
+		};
+
+		for (const auto &c : failCases) {
+			auto res = comp.checkScript(c.code);
+			if (res.ok || res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "CyclicInheritance: Expected compile error with diagnostics for '" << c.name << "'\n";
+				continue;
+			}
+			if (c.requireCyclicMessage) {
+				bool hasCyclicMsg = false;
+				for (const auto &diag : res.diagnostics) {
+					if (diag.message.find("Cyclic inheritance") != std::string::npos) {
+						hasCyclicMsg = true;
+						break;
+					}
+				}
+				if (!hasCyclicMsg) {
+					ok = false;
+					std::cerr << "CyclicInheritance: Expected 'Cyclic inheritance' message for '" << c.name
+					          << "', got '" << res.diagnostics[0].message << "'\n";
+				}
+			}
+		}
+
+		// Reflection traversal safety after a failed cyclic compile
+		{
+			Autolang::ACompiler reflCycleComp;
+			reflCycleComp.setOnError([](std::string_view) {});
+			bool compiledCycle = reflCycleComp.compileSource(
+			    "class A extends B {\n"
+			    "    constructor() { super() }\n"
+			    "    fun ping(): Int { return 1 }\n"
+			    "}\n"
+			    "class B extends A {\n"
+			    "    constructor() { super() }\n"
+			    "    fun ping(): Int { return 2 }\n"
+			    "}\n");
+			if (compiledCycle) {
+				ok = false;
+				std::cerr << "CyclicInheritance: Expected compileSource to fail for 2-class cycle\n";
+			}
+			uint32_t aId = reflCycleComp.getTypeId("A");
+			if (aId != UINT32_MAX) {
+				auto members = reflCycleComp.getMembersForType("A");
+				uint32_t cnt = reflCycleComp.getMemberCountByType(aId);
+				uint32_t pingId = reflCycleComp.getMemberIdByType(aId, "ping");
+				(void)members;
+				(void)cnt;
+				(void)pingId;
+			}
+		}
+
+		const char *validMultilevel =
+			"class Animal {\n"
+			"    val name: String\n"
+			"    constructor(n: String) {\n"
+			"        this.name = n\n"
+			"    }\n"
+			"    fun speak(): String { return \"...\" }\n"
+			"    fun kind(): String { return \"animal\" }\n"
+			"    fun legs(): Int { return 4 }\n"
+			"}\n"
+			"class Dog extends Animal {\n"
+			"    constructor(n: String) {\n"
+			"        super(n)\n"
+			"    }\n"
+			"    @override\n"
+			"    fun speak(): String { return \"Woof\" }\n"
+			"    @override\n"
+			"    fun kind(): String { return \"dog\" }\n"
+			"}\n"
+			"class Puppy extends Dog {\n"
+			"    constructor(n: String) {\n"
+			"        super(n)\n"
+			"    }\n"
+			"    @override\n"
+			"    fun speak(): String { return \"Yip\" }\n"
+			"    @override\n"
+			"    fun legs(): Int { return 4 }\n"
+			"}\n"
+			"val a: Animal = Animal(\"A\")\n"
+			"val d: Animal = Dog(\"D\")\n"
+			"val p: Animal = Puppy(\"P\")\n"
+			"val p2: Puppy = Puppy(\"Milo\")\n"
+			"assert(a.speak() == \"...\")\n"
+			"assert(d.speak() == \"Woof\")\n"
+			"assert(p.speak() == \"Yip\")\n"
+			"assert(d.kind() == \"dog\")\n"
+			"assert(p.kind() == \"dog\")\n"
+			"assert(p.legs() == 4)\n"
+			"assert(p2.name == \"Milo\")\n";
+
+		const char *validForwardMultilevel =
+			"class Puppy extends Dog {\n"
+			"    constructor(n: String) {\n"
+			"        super(n)\n"
+			"    }\n"
+			"    @override\n"
+			"    fun speak(): String { return \"Yip\" }\n"
+			"    @override\n"
+			"    fun legs(): Int { return 4 }\n"
+			"}\n"
+			"class Dog extends Animal {\n"
+			"    constructor(n: String) {\n"
+			"        super(n)\n"
+			"    }\n"
+			"    @override\n"
+			"    fun speak(): String { return \"Woof\" }\n"
+			"    @override\n"
+			"    fun kind(): String { return \"dog\" }\n"
+			"}\n"
+			"class Animal {\n"
+			"    val name: String\n"
+			"    constructor(n: String) {\n"
+			"        this.name = n\n"
+			"    }\n"
+			"    fun speak(): String { return \"...\" }\n"
+			"    fun kind(): String { return \"animal\" }\n"
+			"    fun legs(): Int { return 4 }\n"
+			"}\n"
+			"val a: Animal = Animal(\"A\")\n"
+			"val d: Animal = Dog(\"D\")\n"
+			"val p: Animal = Puppy(\"P\")\n"
+			"val p2: Puppy = Puppy(\"Milo\")\n"
+			"assert(a.speak() == \"...\")\n"
+			"assert(d.speak() == \"Woof\")\n"
+			"assert(p.speak() == \"Yip\")\n"
+			"assert(d.kind() == \"dog\")\n"
+			"assert(p.kind() == \"dog\")\n"
+			"assert(p.legs() == 4)\n"
+			"assert(p2.name == \"Milo\")\n";
+
+		for (const char *src : {validMultilevel, validForwardMultilevel}) {
+			auto checkRes = comp.checkScript(src);
+			if (!checkRes.ok) {
+				ok = false;
+				std::cerr << "CyclicInheritance: Expected valid multilevel inheritance to checkScript pass: "
+				          << (checkRes.diagnostics.empty() ? "" : checkRes.diagnostics[0].message) << "\n";
+			}
+			Autolang::ACompiler runComp;
+			runComp.setLimitOpcodeCount(1000000);
+			runComp.setMaxManagedMemory(1024 * 1024);
+			if (!runComp.compileSource(src)) {
+				ok = false;
+				std::cerr << "CyclicInheritance: Expected valid multilevel inheritance to compile: "
+				          << runComp.getLastError() << "\n";
+			} else {
+				runComp.run();
+				if (runComp.hasException()) {
+					ok = false;
+					std::cerr << "CyclicInheritance: Runtime exception in multilevel inheritance: "
+					          << runComp.getException() << "\n";
+				}
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testCyclicAndMultilevelInheritance\n";
+		} else {
+			std::cerr << "Failed testCyclicAndMultilevelInheritance\n";
+		}
+	}
+
+	{
+		totalCount++;
+		Autolang::ACompiler comp;
+		comp.setShowWarnings(false);
+		std::string allErrors;
+		comp.setOnError([&](std::string_view err) {
+			if (!allErrors.empty()) allErrors += "\n";
+			allErrors += err;
+		});
+		bool ok = true;
+
+		const char *preloadScript =
+			"@import(\"std/date\")\n"
+			"@import(\"std/http\")\n"
+			"@import(\"std/json\")\n"
+			"@import(\"std/math\")\n"
+			"@import(\"std/regex\")\n"
+			"@import(\"std/time\")\n";
+
+		if (!comp.compile("init_preload.al", "")) {
+			ok = false;
+			std::cerr << "GenericTypealiasCast: init_preload failed: " << allErrors << "\n";
+		}
+
+		for (int round = 0; round < 5 && ok; ++round) {
+			const char *okScripts[] = {
+				"fun f() {\n}\n",
+				"fun fX(v: Int) {\n}\n",
+				"fun f(v: Int) {\n}\n"
+			};
+			for (const char *s : okScripts) {
+				allErrors.clear();
+				if (!comp.compile("reflection_preload.al", preloadScript) || comp.hasError()) {
+					ok = false;
+					std::cerr << "GenericTypealiasCast: preload failed: " << allErrors << "\n";
+					break;
+				}
+				allErrors.clear();
+				if (!comp.compile("script.al", s) || comp.hasError()) {
+					ok = false;
+					std::cerr << "GenericTypealiasCast: valid script failed: " << allErrors << "\n";
+					break;
+				}
+			}
+
+			const char *badScripts[] = {
+				"class AdaaiProbeClass\n"
+				"fun adaaiProbeArg(x: Any) {\n"
+				"    val adaaiProbeArgR = x as? List\n"
+				"    val z: AdaaiProbeClass = adaaiProbeArgR!!\n"
+				"}\n",
+				"class AdaaiProbeClass\n"
+				"fun adaaiProbeArg(x: Any) {\n"
+				"    val adaaiProbeArgR = x as? List\n"
+				"    val z: Int = adaaiProbeArgR\n"
+				"}\n",
+				"class AdaaiProbeClass\n"
+				"fun adaaiProbeArg(x: Any) {\n"
+				"    val adaaiProbeArgR = x as? List\n"
+				"    val z: Int? = adaaiProbeArgR\n"
+				"}\n"
+			};
+			for (size_t idx = 0; idx < sizeof(badScripts) / sizeof(badScripts[0]); ++idx) {
+				allErrors.clear();
+				if (!comp.compile("reflection_preload.al", preloadScript) || comp.hasError()) {
+					ok = false;
+					std::cerr << "GenericTypealiasCast: preload before bad failed: " << allErrors << "\n";
+					break;
+				}
+				allErrors.clear();
+				bool compiled = comp.compile("script.al", badScripts[idx]);
+				if (compiled || !comp.hasError()) {
+					ok = false;
+					std::cerr << "GenericTypealiasCast: expected error for bare 'as? List' case " << idx << "\n";
+					break;
+				}
+				if (allErrors.find("expects") == std::string::npos ||
+				    allErrors.find("type argument") == std::string::npos ||
+				    allErrors.find("found 'Int'") != std::string::npos) {
+					ok = false;
+					std::cerr << "GenericTypealiasCast: unexpected error message for case " << idx
+					          << ": " << allErrors << "\n";
+					break;
+				}
+			}
+		}
+
+		const char *otherGenericAliases[] = {
+			"fun f(x: Any) { val n = x as List }\n",
+			"fun f(x: Any) { val n = x is List }\n",
+			"fun f(x: Any) { val n = x as? MutableList }\n",
+			"fun f(x: Any) { val n = x as? HashMap }\n",
+			"fun f(x: Any) { val n = x as? Optional }\n"
+		};
+		for (const char *code : otherGenericAliases) {
+			allErrors.clear();
+			if (comp.compile("alias_err.al", code) || !comp.hasError()) {
+				ok = false;
+				std::cerr << "GenericTypealiasCast: expected compile error for: " << code << "\n";
+			} else if (allErrors.find("expects") == std::string::npos) {
+				ok = false;
+				std::cerr << "GenericTypealiasCast: expected 'expects' in error, got: " << allErrors << "\n";
+			}
+		}
+
+		const char *validAliases =
+			"typealias MyAlias = Int\n"
+			"typealias MyArr = Array<Int>\n"
+			"fun f(x: Any): Int? {\n"
+			"    val a = x as? IntArray\n"
+			"    val b = x as? Double\n"
+			"    val c = x as? MyAlias\n"
+			"    val d = x as? MyArr\n"
+			"    if (a != null && d != null) return d.size()\n"
+			"    return c\n"
+			"}\n"
+			"assert(f(42) == 42)\n"
+			"assert(f([1, 2, 3]) == 3)\n";
+		allErrors.clear();
+		if (!comp.compileAndRun("valid_aliases.al", validAliases) || comp.hasError() || comp.hasException()) {
+			ok = false;
+			std::cerr << "GenericTypealiasCast: valid non-generic typealiases failed: " << allErrors << "\n";
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testGenericTypealiasCastAfterRefresh\n";
+		} else {
+			std::cerr << "Failed testGenericTypealiasCastAfterRefresh\n";
+		}
+	}
+
 	totalCount += AutolangTests::runAllCompileTimeRules(sharedCompiler, "tests/rule/compile_time", passedCount);
 	totalCount += AutolangTests::runAllRuntimeRules(sharedCompiler, "tests/rule/runtime", passedCount);
 

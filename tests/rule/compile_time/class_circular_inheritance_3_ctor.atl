@@ -1,0 +1,26 @@
+class Cycle3A extends Cycle3B {
+    constructor() {
+        super()
+    }
+    fun ping(): Int {
+        return 1
+    }
+}
+
+class Cycle3B extends Cycle3C {
+    constructor() {
+        super()
+    }
+    fun ping(): Int {
+        return 2
+    }
+}
+
+class Cycle3C extends Cycle3A {
+    constructor() {
+        super()
+    }
+    fun ping(): Int {
+        return 3
+    }
+}

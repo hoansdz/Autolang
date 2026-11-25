@@ -168,6 +168,13 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 		if (expect(token, Lexer::TokenType::EXTENDS)) {
 			node->superDeclaration =
 			    loadClassDeclaration(in_data, i, token->line, false);
+			if (node->superDeclaration->baseClassLexerStringId == nameId) {
+				throw ParserError(
+				    firstLine,
+				    "Cyclic inheritance detected: class '" + std::string(name) +
+				        "' cannot extend itself",
+				    "Break circular dependency in class hierarchy.");
+			}
 			if (!node->superDeclaration->isGenerics(in_data)) {
 				context.allClassDeclarations.push_back(node->superDeclaration);
 			}

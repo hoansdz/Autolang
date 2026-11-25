@@ -5,6 +5,7 @@
 #include "frontend/parser/Parameter.hpp"
 #include "frontend/parser/node/Node.hpp"
 #include "shared/DefaultClass.hpp"
+#include "shared/SmallVector.hpp"
 #include <cmath>
 #include <iostream>
 #include <vector>
@@ -87,13 +88,19 @@ struct CreateConstructorNode : HasClassIdNode {
 	//~CreateConstructorNode(){}
 };
 
+enum class SuperLoadState : uint8_t {
+	UNVISITED = 0,
+	VISITING = 1,
+	VISITED = 2,
+};
+
 // class name(arguments) { body }
 struct CreateClassNode : HasClassIdNode {
 	LexerStringId nameId;
 	ClassDeclaration *superDeclaration;
 	uint32_t classFlags;
 	BlockNode body;
-	bool loadedSuper = false;
+	SuperLoadState superLoadState = SuperLoadState::UNVISITED;
 	bool optimized;
 	CreateClassNode(uint32_t line, LexerStringId nameId, uint32_t classFlags)
 	    : HasClassIdNode(NodeType::CREATE_CLASS, 0, line), body(line),
@@ -102,6 +109,7 @@ struct CreateClassNode : HasClassIdNode {
 	void pushClass(in_func);
 	ExprNode *optimize(in_func) override;
 	void loadSuper(in_func);
+	void loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack);
 	~CreateClassNode() {}
 };
 

@@ -465,6 +465,7 @@ void ParserContext::refresh(CompiledProgram &compile) {
 	typealiasDepth = 0;
 	typealiasTraceIndex = 0;
 	typealiasStackTrace.clear();
+	resolvingGenericSuperBases.clear();
 
 	closureCount = 0;
 	currentClosureNode = nullptr;

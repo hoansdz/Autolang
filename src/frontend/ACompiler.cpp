@@ -27,6 +27,7 @@
 #ifndef NO_INCLUDE_LIBS_HTTP
 #include "frontend/libs/http.hpp"
 #endif
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -1527,7 +1528,13 @@ uint32_t ACompiler::getMemberIdByTypeId(uint32_t type_id,
 	}
 
 	ClassId traceClassId = static_cast<ClassId>(type_id);
+	SmallVector<ClassId, 8> visitedClasses;
 	while (traceClassId < vm.data.classes.size() && vm.data.classes[traceClassId]) {
+		if (std::find(visitedClasses.begin(), visitedClasses.end(), traceClassId) !=
+		    visitedClasses.end()) {
+			break;
+		}
+		visitedClasses.push_back(traceClassId);
 		// 1. Kiểm tra parserContext.classInfo
 		if (traceClassId < parserContext.classInfo.size() && parserContext.classInfo[traceClassId]) {
 			ClassInfo *cInfo = parserContext.classInfo[traceClassId];
@@ -1845,7 +1852,13 @@ uint32_t ACompiler::getMemberCountByType(uint32_t type_id) const {
 
 	ankerl::unordered_dense::set<std::string_view> seen;
 	ClassId traceClassId = static_cast<ClassId>(type_id);
+	SmallVector<ClassId, 8> visitedClasses;
 	while (traceClassId < vm.data.classes.size() && vm.data.classes[traceClassId]) {
+		if (std::find(visitedClasses.begin(), visitedClasses.end(), traceClassId) !=
+		    visitedClasses.end()) {
+			break;
+		}
+		visitedClasses.push_back(traceClassId);
 		AClass *clazz = vm.data.classes[traceClassId];
 
 		// 1. parserContext.classInfo
@@ -1946,7 +1959,13 @@ std::vector<std::string> ACompiler::getMembersForType(const std::string &target_
 
 	ankerl::unordered_dense::set<std::string> seen;
 	ClassId traceClassId = *classIdOpt;
+	SmallVector<ClassId, 8> visitedClasses;
 	while (traceClassId < vm.data.classes.size() && vm.data.classes[traceClassId]) {
+		if (std::find(visitedClasses.begin(), visitedClasses.end(), traceClassId) !=
+		    visitedClasses.end()) {
+			break;
+		}
+		visitedClasses.push_back(traceClassId);
 		AClass *clazz = vm.data.classes[traceClassId];
 
 		// 1. parserContext.classInfo

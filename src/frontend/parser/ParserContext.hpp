@@ -361,6 +361,7 @@ struct ParserContext {
 	uint32_t typealiasDepth = 0;
 	uint32_t typealiasTraceIndex = 0;
 	std::vector<LexerStringId> typealiasStackTrace;
+	SmallVector<ClassId, 8> resolvingGenericSuperBases;
 
 	NonReallocatePool<DeclarationNode> declarationNodePool;
 	ChunkArena<GenericDeclarationNode, 16> genericDeclarationNodePool;

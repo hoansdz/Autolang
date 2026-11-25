@@ -37,6 +37,10 @@ class InheritanceBitset {
 	}
 	void from(InheritanceBitset &inheritance,
 	          uint32_t maxSize) { // At compiler time
+		if (this == &inheritance) {
+			resize(maxSize);
+			return;
+		}
 		delete[] bits;
 		size = std::max((maxSize + 63) / 64, inheritance.size);
 		bits = new uint64_t[size]{};

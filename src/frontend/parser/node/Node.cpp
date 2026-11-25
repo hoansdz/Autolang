@@ -6,6 +6,7 @@
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "frontend/parser/node/CreateNode.hpp"
+#include <algorithm>
 
 namespace Autolang {
 
@@ -156,11 +157,21 @@ ClassId ExprNode::getCommonSuperType(in_func, ClassId a, ClassId b) {
 		SmallVector<ClassId, 8> ancestorsA;
 		ClassId cur = a;
 		while (cur != 0 && cur < compile.classes.size() && compile.classes[cur]) {
+			if (std::find(ancestorsA.begin(), ancestorsA.end(), cur) !=
+			    ancestorsA.end()) {
+				break;
+			}
 			ancestorsA.push_back(cur);
 			cur = compile.classes[cur]->parentId;
 		}
+		SmallVector<ClassId, 8> visitedB;
 		cur = b;
 		while (cur != 0 && cur < compile.classes.size() && compile.classes[cur]) {
+			if (std::find(visitedB.begin(), visitedB.end(), cur) !=
+			    visitedB.end()) {
+				break;
+			}
+			visitedB.push_back(cur);
 			for (auto anc : ancestorsA) {
 				if (cur == anc) {
 					return cur;

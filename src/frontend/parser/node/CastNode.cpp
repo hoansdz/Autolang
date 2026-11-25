@@ -257,6 +257,11 @@ ExprNode *RuntimeCastNode::resolve(in_func) {
 
 ExprNode *RuntimeCastNode::optimize(in_func) {
 	value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+	if (value->classId >= compile.classes.size() || !compile.classes[value->classId] ||
+	    classId >= compile.classes.size() || !compile.classes[classId]) {
+		throwError("Cannot resolve type for runtime cast",
+		           "Ensure both source and target types are valid classes.");
+	}
 	if (value->classId == classId ||
 	    compile.classes[value->classId]->inheritance.get(classId)) {
 		return this;
@@ -277,6 +282,11 @@ ExprNode *RuntimeCastNode::optimize(in_func) {
 void RuntimeCastNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
 	value->putBytecodes(in_data, bytecodes);
+	if (value->classId >= compile.classes.size() || !compile.classes[value->classId] ||
+	    classId >= compile.classes.size() || !compile.classes[classId]) {
+		throwError("Cannot resolve type for runtime cast",
+		           "Ensure both source and target types are valid classes.");
+	}
 	if (value->classId == classId ||
 	    compile.classes[value->classId]->inheritance.get(classId) ||
 	    classId == DefaultClass::anyClassId ||

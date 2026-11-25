@@ -192,6 +192,10 @@ ExprNode *BinaryNode::resolve(in_func) {
 				           "Provide a valid class name on the right side of "
 				           "'as' (e.g. value as Type).");
 			}
+			if (right->classId >= compile.classes.size() || !compile.classes[right->classId]) {
+				throwError("Right operand of 'as' is not a valid resolved class",
+				           "Provide a concrete class name on the right side of 'as'.");
+			}
 			bool isSafeCast = (op == Lexer::TokenType::SAFE_CAST);
 			bool isTargetNullable = isSafeCast || right->isNullable();
 			auto result = context.runtimeCastPool.push(
@@ -305,6 +309,13 @@ ExprNode *BinaryNode::optimize(in_func) {
 				           "name on the right side of '" +
 				           Lexer::Token(0, op).toString(context) + "' (e.g. obj " +
 				           Lexer::Token(0, op).toString(context) + " ClassName).");
+			}
+			if (right->classId >= compile.classes.size() || !compile.classes[right->classId]) {
+				throwError("Right operand of '" +
+				           Lexer::Token(0, op).toString(context) +
+				           "' is not a valid resolved class",
+				           "Provide a concrete class name on the right side of '" +
+				           Lexer::Token(0, op).toString(context) + "'.");
 			}
 			classId = DefaultClass::boolClassId;
 			return this;

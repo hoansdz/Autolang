@@ -1,0 +1,17 @@
+class CycleA extends CycleB {
+    constructor() {
+        super()
+    }
+    fun ping(): Int {
+        return 1
+    }
+}
+
+class CycleB extends CycleA {
+    constructor() {
+        super()
+    }
+    fun ping(): Int {
+        return 2
+    }
+}

@@ -1,0 +1,8 @@
+class Square extends Square {
+    constructor() {
+        super()
+    }
+    fun area(): Int {
+        return 0
+    }
+}

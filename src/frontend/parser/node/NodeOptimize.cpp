@@ -3,6 +3,7 @@
 
 #include "frontend/parser/node/NodeOptimize.hpp"
 #include "frontend/parser/Debugger.hpp"
+#include "frontend/parser/GenericData.hpp"
 #include "frontend/parser/ImplicitConversion.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "frontend/parser/node/CreateNode.hpp"
@@ -65,7 +66,49 @@ ExprNode *UnknowNode::resolve(in_func) {
 	{
 		auto it = context.typealiasMap.find(nameId);
 		if (it != context.typealiasMap.end()) {
-			auto result = context.classAccessPool.push(line, *(it->second->classDeclaration->classId), this->explicitNullable);
+			TypealiasData *typealiasData = it->second;
+			if (!typealiasData || !typealiasData->classDeclaration) {
+				throwError(
+				    "Cannot resolve typealias '" +
+				        std::string(context.lexerString[nameId]) + "'",
+				    "Ensure the typealias target is defined and valid.");
+			}
+			if (typealiasData->genericData != nullptr) {
+				throwError(
+				    "Typealias '" + std::string(context.lexerString[nameId]) +
+				        "' expects " +
+				        std::to_string(
+				            typealiasData->genericData->genericDeclarations.size()) +
+				        " type argument but 0 were given",
+				    "Provide required generic type arguments '<...>' for the typealias.");
+			}
+			if (!typealiasData->classDeclaration->classId.has_value()) {
+				if (typealiasData->state == TypealiasState::TAS_UNVISITED) {
+					struct TypealiasVisitGuard {
+						TypealiasData *data;
+						bool committed = false;
+						explicit TypealiasVisitGuard(TypealiasData *d) : data(d) {
+							data->state = TypealiasState::TAS_VISITING;
+						}
+						~TypealiasVisitGuard() {
+							data->state = committed ? TypealiasState::TAS_VISITED
+							                        : TypealiasState::TAS_UNVISITED;
+						}
+					} visitGuard(typealiasData);
+					typealiasData->classDeclaration->template load<true>(in_data);
+					visitGuard.committed = true;
+				}
+			}
+			if (!typealiasData->classDeclaration->classId.has_value() ||
+			    *typealiasData->classDeclaration->classId >= compile.classes.size() ||
+			    !compile.classes[*typealiasData->classDeclaration->classId]) {
+				throwError(
+				    "Cannot resolve typealias '" +
+				        std::string(context.lexerString[nameId]) + "'",
+				    "Ensure the target type of the typealias is defined and valid.");
+			}
+			auto result = context.classAccessPool.push(
+			    line, *typealiasData->classDeclaration->classId, this->explicitNullable);
 			result->copySpanFrom(this);
 			return result;
 		}

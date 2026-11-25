@@ -7,6 +7,7 @@
 #include "shared/ClassFlags.hpp"
 #include "shared/DefaultFunction.hpp"
 #include "shared/Type.hpp"
+#include <algorithm>
 #include <functional>
 #include <rapidfuzz/fuzz.hpp>
 
@@ -523,23 +524,68 @@ ExprNode *CreateClassNode::optimize(in_func) {
 			           "'", "Check if the base class exists and is "
 			           "imported properly.");
 		}
+		ClassId superClassId = *superDeclaration->classId;
+		if (superClassId == classId) {
+			throwError("Cyclic inheritance detected: class '" +
+			               compile.classes[classId]->getName(compile) +
+			               "' cannot extend itself",
+			           "Break circular dependency in class hierarchy.");
+		}
 		auto clazz = compile.classes[classId];
-		clazz->parentId = *superDeclaration->classId;
+		clazz->parentId = superClassId;
 	}
 	return this;
 }
 
 void CreateClassNode::loadSuper(in_func) {
-	if ((classFlags & ClassFlags::CLASS_HAS_PARENT) && !loadedSuper) {
+	SmallVector<ClassId, 8> visitingStack;
+	loadSuper(in_data, visitingStack);
+}
+
+void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack) {
+	if (!(classFlags & ClassFlags::CLASS_HAS_PARENT) ||
+	    superLoadState == SuperLoadState::VISITED) {
+		return;
+	}
+	if (superLoadState == SuperLoadState::VISITING) {
+		std::string cycleChain;
+		auto it = std::find(visitingStack.begin(), visitingStack.end(), classId);
+		if (it != visitingStack.end()) {
+			for (; it != visitingStack.end(); ++it) {
+				if (!cycleChain.empty()) {
+					cycleChain += " -> ";
+				}
+				cycleChain += compile.classes[*it]->getName(compile);
+			}
+			cycleChain += " -> ";
+		}
+		cycleChain += compile.classes[classId]->getName(compile);
+		throwError("Cyclic inheritance detected: " + cycleChain,
+		           "Break circular dependency in class hierarchy.");
+	}
+	{
 		auto clazz = compile.classes[classId];
 		auto classInfo = context.classInfo[classId];
-		auto superClassId = clazz->parentId;
-		auto superClass = compile.classes[superClassId];
-		auto superClassInfo = context.classInfo[superClassId];
-
 		if (classInfo->genericData) {
 			return;
 		}
+		auto superClassId = clazz->parentId;
+		if (superClassId == 0 || superClassId >= compile.classes.size() ||
+		    !compile.classes[superClassId] ||
+		    superClassId >= context.classInfo.size() ||
+		    !context.classInfo[superClassId]) {
+			throwError("Unresolved superclass for class '" +
+			               clazz->getName(compile) + "'",
+			           "Check if the base class exists and is imported properly.");
+		}
+		if (superClassId == classId) {
+			std::string className = clazz->getName(compile);
+			throwError("Cyclic inheritance detected: " + className + " -> " +
+			               className,
+			           "Break circular dependency in class hierarchy.");
+		}
+		auto superClass = compile.classes[superClassId];
+		auto superClassInfo = context.classInfo[superClassId];
 
 		if (superClass->classFlags & ClassFlags::CLASS_NO_EXTENDS) {
 			throwError(
@@ -548,7 +594,23 @@ void CreateClassNode::loadSuper(in_func) {
 			    "from the base class or avoid extending it.");
 		}
 
-		loadedSuper = true;
+		struct SuperLoadGuard {
+			SuperLoadState &state;
+			SmallVector<ClassId, 8> &stack;
+			bool committed = false;
+			SuperLoadGuard(SuperLoadState &s, SmallVector<ClassId, 8> &st,
+			               ClassId cid)
+			    : state(s), stack(st) {
+				state = SuperLoadState::VISITING;
+				stack.push_back(cid);
+			}
+			~SuperLoadGuard() {
+				stack.pop_back();
+				if (!committed) {
+					state = SuperLoadState::UNVISITED;
+				}
+			}
+		} guard(superLoadState, visitingStack, classId);
 
 		{
 			auto node = context.findCreateClassNode(superClassId);
@@ -559,7 +621,7 @@ void CreateClassNode::loadSuper(in_func) {
 				           "", "Internal compiler error - missing class "
 				           "AST node.");
 			}
-			node->loadSuper(in_data);
+			node->loadSuper(in_data, visitingStack);
 		}
 
 		if (superClass->inheritance.get(classId)) {
@@ -647,7 +709,19 @@ void CreateClassNode::loadSuper(in_func) {
 							    "and cannot be redefined.");
 						}
 						ClassId parentId = clazz->parentId;
-						while (true) {
+						SmallVector<ClassId, 8> visitedParents;
+						visitedParents.push_back(classId);
+						while (parentId != 0 &&
+						       parentId < compile.classes.size() &&
+						       compile.classes[parentId] &&
+						       parentId < context.classInfo.size() &&
+						       context.classInfo[parentId]) {
+							if (std::find(visitedParents.begin(),
+							              visitedParents.end(),
+							              parentId) != visitedParents.end()) {
+								break;
+							}
+							visitedParents.push_back(parentId);
 							auto parentClassInfo = context.classInfo[parentId];
 							auto it1 = parentClassInfo->func.find(funcNameId);
 							if (it1 == parentClassInfo->func.end())
@@ -718,6 +792,9 @@ void CreateClassNode::loadSuper(in_func) {
 				vecs.push_back(val);
 			}
 		}
+
+		superLoadState = SuperLoadState::VISITED;
+		guard.committed = true;
 	}
 }
 
