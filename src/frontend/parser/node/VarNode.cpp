@@ -36,7 +36,8 @@ ExprNode *VarNode::optimize(in_func) {
 	if (cloneable) {
 		switch (classId) {
 			case DefaultClass::intClassId:
-			case DefaultClass::floatClassId: {
+			case DefaultClass::floatClassId:
+			case DefaultClass::charClassId: {
 				break;
 			}
 			default: {

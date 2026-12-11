@@ -3360,6 +3360,815 @@ assert(gFlag == 2, "p12 runtime g closure call")
 		}
 	}
 
+	// ==================== Non-local return value aliasing & COW ====================
+	{
+		totalCount++;
+		bool ok = true;
+
+		struct AliasCase {
+			const char *name;
+			const char *code;
+		};
+
+		const AliasCase cases[] = {
+			{
+				"case1_object_field_plus_eq",
+				R"###(
+class C {
+    var n = 0
+    fun inc(): Int {
+        n += 1
+        return n
+    }
+}
+val c = C()
+val a1 = c.inc()
+val a2 = c.inc()
+assert(a1 == 1, "case1: a1 must stay 1")
+assert(a2 == 2, "case1: a2 must be 2")
+assert(c.n == 2, "case1: c.n must be 2")
+)###"
+			},
+			{
+				"case2_global_expr_body_plus_eq",
+				R"###(
+var g = 10
+fun get(): Int = g
+val a1 = get()
+g += 1
+assert(a1 == 10, "case2: a1 must stay 10")
+assert(g == 11, "case2: g must be 11")
+)###"
+			},
+			{
+				"case3_static_var_in_function",
+				R"###(
+fun tick(): Int {
+    static var count = 10
+    count += 1
+    return count
+}
+val a = tick()
+val b = tick()
+assert(a == 11, "case3: a must stay 11")
+assert(b == 12, "case3: b must be 12")
+)###"
+			},
+			{
+				"case4_static_var_in_class",
+				R"###(
+class Counter {
+    static var total = 10
+    static fun next(): Int {
+        total += 1
+        return total
+    }
+}
+val a = Counter.next()
+val b = Counter.next()
+assert(a == 11, "case4: a must stay 11")
+assert(b == 12, "case4: b must be 12")
+)###"
+			},
+			{
+				"case5_global_block_return_minus_eq",
+				R"###(
+var g = 10
+fun get(): Int {
+    return g
+}
+val a1 = get()
+g -= 3
+assert(a1 == 10, "case5: a1 must stay 10")
+assert(g == 7, "case5: g must be 7")
+)###"
+			},
+			{
+				"case6_float_global_plus_eq",
+				R"###(
+var f = 1.5
+fun get(): Float {
+    return f
+}
+val a1 = get()
+f += 1.0
+assert(a1 == 1.5, "case6: a1 must stay 1.5")
+assert(f == 2.5, "case6: f must be 2.5")
+)###"
+			},
+			{
+				"preserved_local_var_return",
+				R"###(
+fun getLocal(): Int {
+    var loc = 5
+    return loc
+}
+val a1 = getLocal()
+assert(a1 == 5, "local var return must stay 5")
+)###"
+			},
+			{
+				"preserved_global_assign_plus",
+				R"###(
+var g = 10
+fun get(): Int {
+    return g
+}
+val a1 = get()
+g = g + 1
+assert(a1 == 10, "g = g + 1: a1 must stay 10")
+assert(g == 11, "g = g + 1: g must be 11")
+)###"
+			},
+			{
+				"preserved_string_plus_eq",
+				R"###(
+var s = "a"
+fun get(): String {
+    return s
+}
+val a1 = get()
+s += "b"
+assert(a1 == "a", "string +=: a1 must stay 'a'")
+assert(s == "ab", "string +=: s must be 'ab'")
+)###"
+			},
+			{
+				"extra_compound_ops_mul_div_mod_inc_dec",
+				R"###(
+var x = 20
+fun getX(): Int = x
+val s1 = getX()
+x *= 3
+assert(s1 == 20 && x == 60, "*= must not alias")
+val s2 = getX()
+x /= 4
+assert(s2 == 60 && x == 15, "/= must not alias")
+val s3 = getX()
+x %= 4
+assert(s3 == 15 && x == 3, "%= must not alias")
+fun two(): Int = 2
+val s4 = getX()
+x %= two()
+assert(s4 == 3 && x == 1, "%= call RHS must work and not alias")
+val s5 = getX()
+x++
+assert(s5 == 1 && x == 2, "x++ must not alias")
+val s6 = ++x
+val s6b = ++x
+assert(s6 == 3 && s6b == 4 && x == 4, "++x result must not alias subsequent ++x")
+val s7 = getX()
+x--
+assert(s7 == 4 && x == 3, "x-- must not alias")
+)###"
+			},
+			{
+				"extra_any_aliasing_and_nested_rhs",
+				R"###(
+var g = 10
+val anyRef: Any = g
+g += 5
+assert(anyRef == 10 && g == 15, "Any alias must not mutate on +=")
+
+var other = 1
+var snap: Any = 0
+fun bumpAndSnap(): Int {
+    other += 10
+    snap = g
+    return 7
+}
+g += bumpAndSnap()
+assert(other == 11, "nested += in RHS must update other")
+assert(snap == 15, "snap taken during RHS must stay 15")
+assert(g == 22, "outer += must add 7 to g")
+
+class Box {
+    var v = 42
+}
+val b = Box()
+fun getBox(): Box = b
+val bv = getBox().v
+b.v += 8
+assert(bv == 42 && b.v == 50, "chained property load must not alias")
+)###"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			bool ran = comp.compileAndRun(tc.name, tc.code);
+			if (!ran || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "NonLocalReturnAlias failed [" << tc.name << "]: " << errs << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testNonLocalReturnNoAliasing\n";
+		} else {
+			std::cerr << "Failed testNonLocalReturnNoAliasing\n";
+		}
+	}
+
+	// Regression tests for Float.toInt() / toLong() / toChar() / toByte() / toShort() truncation toward zero
+	{
+		totalCount++;
+		bool ok = true;
+		struct FloatTruncCase {
+			const char *name;
+			const char *code;
+		};
+		const std::vector<FloatTruncCase> cases = {
+			{
+				"float_to_int_truncation_cases",
+				R"###(
+val f = 3.7
+assert(f.toInt() == 3, "3.7.toInt() must truncate to 3")
+assert(f.toLong() == 3, "3.7.toLong() must truncate to 3")
+assert(f.toByte() == 3, "3.7.toByte() must truncate to 3")
+assert(f.toShort() == 3, "3.7.toShort() must truncate to 3")
+val ch = 65.9
+assert(ch.toChar() == 65, "65.9.toChar() must truncate to 65")
+
+val g = -3.7
+assert(g.toInt() == -3, "-3.7.toInt() must truncate toward zero to -3")
+assert(g.toLong() == -3, "-3.7.toLong() must truncate toward zero to -3")
+
+val h = 2.5
+assert(h.toInt() == 2, "2.5.toInt() must truncate to 2")
+val nh = -2.5
+assert(nh.toInt() == -2, "-2.5.toInt() must truncate toward zero to -2")
+
+val smallPos = 0.99
+assert(smallPos.toInt() == 0, "0.99.toInt() must truncate to 0")
+val smallNeg = -0.99
+assert(smallNeg.toInt() == 0, "-0.99.toInt() must truncate to 0")
+
+assert((7.0 / 2.0).toInt() == 3, "(7.0 / 2.0).toInt() must be 3")
+assert((-7.0 / 2.0).toInt() == -3, "(-7.0 / 2.0).toInt() must be -3")
+
+val nanVal = (-1.0).sqrt()
+assert(nanVal.isNaN(), "(-1.0).sqrt() must be NaN")
+assert(nanVal.toInt() == 0, "NaN.toInt() must be 0")
+assert(nanVal.toLong() == 0, "NaN.toLong() must be 0")
+
+val implicitPos: Int = 3.7
+assert(implicitPos == f.toInt(), "implicit Int assignment must match Float.toInt()")
+)###"
+			},
+			{
+				"float_rounding_and_other_to_int_preserved",
+				R"###(
+val f = 3.7
+val g = -3.7
+val h = 2.5
+assert(f.roundToInt() == 4, "3.7.roundToInt() must stay 4")
+assert(f.roundToLong() == 4, "3.7.roundToLong() must stay 4")
+assert(g.roundToInt() == -4, "-3.7.roundToInt() must stay -4")
+assert(h.roundToInt() == 3, "2.5.roundToInt() must stay 3")
+
+assert(f.round() == 4.0, "3.7.round() must stay 4.0")
+assert(f.truncate() == 3.0, "3.7.truncate() must stay 3.0")
+assert(g.truncate() == -3.0, "-3.7.truncate() must stay -3.0")
+assert(f.floor() == 3.0, "3.7.floor() must stay 3.0")
+assert(g.floor() == -4.0, "-3.7.floor() must stay -4.0")
+assert(f.ceil() == 4.0, "3.7.ceil() must stay 4.0")
+assert(g.ceil() == -3.0, "-3.7.ceil() must stay -3.0")
+
+val iv: Int = 42
+assert(iv.toInt() == 42, "Int.toInt() must stay 42")
+val sv: String = "42"
+assert(sv.toInt() == 42, "String.toInt() must stay 42")
+val cv: Char = 'A'
+assert(cv.toInt() == 65, "Char.toInt() must stay 65")
+)###"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			bool ran = comp.compileAndRun(tc.name, tc.code);
+			if (!ran || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "FloatToIntTruncate failed [" << tc.name << "]: " << errs << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testFloatToIntTruncate\n";
+		} else {
+			std::cerr << "Failed testFloatToIntTruncate\n";
+		}
+	}
+
+	// Regression tests for sibling subclass vtable when a later sibling overrides a base method
+	{
+		totalCount++;
+		bool ok = true;
+		struct InheritSiblingCase {
+			const char *name;
+			const char *code;
+		};
+		const std::vector<InheritSiblingCase> cases = {
+			{
+				"sibling_override_basic_before_pro",
+				R"###(
+class Plan {
+    fun limit(): Int = 100
+}
+class BasicPlan extends Plan {
+    constructor() {
+        super()
+    }
+}
+class ProPlan extends Plan {
+    constructor() {
+        super()
+    }
+    override fun limit(): Int = 500
+}
+assert(BasicPlan().limit() == 100, "BasicPlan().limit() must be 100")
+)###"
+			},
+			{
+				"sibling_override_both_calls",
+				R"###(
+class Plan {
+    fun limit(): Int = 100
+}
+class BasicPlan extends Plan {
+    constructor() {
+        super()
+    }
+}
+class ProPlan extends Plan {
+    constructor() {
+        super()
+    }
+    override fun limit(): Int = 500
+}
+val b = BasicPlan()
+val p = ProPlan()
+assert(b.limit() == 100, "BasicPlan limit must be 100")
+assert(p.limit() == 500, "ProPlan limit must be 500")
+assert(ProPlan().limit() == 500, "ProPlan temp limit must be 500")
+assert(BasicPlan().limit() == 100, "BasicPlan temp limit must be 100")
+)###"
+			},
+			{
+				"sibling_override_array_polymorphism",
+				R"###(
+class Plan {
+    fun limit(): Int = 100
+}
+class BasicPlan extends Plan {
+    constructor() {
+        super()
+    }
+}
+class ProPlan extends Plan {
+    constructor() {
+        super()
+    }
+    override fun limit(): Int = 500
+}
+val plans: Array<Plan> = [BasicPlan(), ProPlan(), Plan()]
+assert(plans[0].limit() == 100, "plans[0] BasicPlan must be 100")
+assert(plans[1].limit() == 500, "plans[1] ProPlan must be 500")
+assert(plans[2].limit() == 100, "plans[2] Plan must be 100")
+var total = 0
+for (item in plans) {
+    total += item.limit()
+}
+assert(total == 700, "sum of polymorphic limits must be 700")
+)###"
+			},
+			{
+				"sibling_override_three_subclasses_orders",
+				R"###(
+class BaseA {
+    fun value(): Int = 10
+}
+class PlainA1 extends BaseA {
+    constructor() { super() }
+}
+class OverA extends BaseA {
+    constructor() { super() }
+    override fun value(): Int = 99
+}
+class PlainA2 extends BaseA {
+    constructor() { super() }
+}
+
+class BaseB {
+    fun value(): Int = 20
+}
+class PlainB1 extends BaseB {
+    constructor() { super() }
+}
+class PlainB2 extends BaseB {
+    constructor() { super() }
+}
+class OverB extends BaseB {
+    constructor() { super() }
+    override fun value(): Int = 88
+}
+
+class BaseC {
+    fun value(): Int = 30
+}
+class OverC extends BaseC {
+    constructor() { super() }
+    override fun value(): Int = 77
+}
+class PlainC1 extends BaseC {
+    constructor() { super() }
+}
+class PlainC2 extends BaseC {
+    constructor() { super() }
+}
+
+assert(PlainA1().value() == 10 && OverA().value() == 99 && PlainA2().value() == 10, "order plain-over-plain")
+assert(PlainB1().value() == 20 && PlainB2().value() == 20 && OverB().value() == 88, "order plain-plain-over")
+assert(OverC().value() == 77 && PlainC1().value() == 30 && PlainC2().value() == 30, "order over-plain-plain")
+)###"
+			},
+			{
+				"multilevel_vtable_no_slot_collision",
+				R"###(
+class A {
+    fun f(): Int = 1
+    fun g(): Int = 10
+}
+class B extends A {
+    constructor() { super() }
+    override fun f(): Int = 2
+    fun bOnly(): Int = 20
+}
+class B1 extends B {
+    constructor() { super() }
+    override fun bOnly(): Int = 21
+}
+class B2 extends B {
+    constructor() { super() }
+}
+class C extends A {
+    constructor() { super() }
+    override fun g(): Int = 30
+}
+val arr: Array<A> = [A(), B(), B1(), B2(), C()]
+assert(arr[0].f() == 1 && arr[0].g() == 10, "A virtuals")
+assert(arr[1].f() == 2 && arr[1].g() == 10, "B virtuals")
+assert(arr[2].f() == 2 && arr[2].g() == 10, "B1 virtuals")
+assert(arr[3].f() == 2 && arr[3].g() == 10, "B2 virtuals")
+assert(arr[4].f() == 1 && arr[4].g() == 30, "C virtuals")
+val bs: Array<B> = [B(), B1(), B2()]
+assert(bs[0].bOnly() == 20 && bs[1].bOnly() == 21 && bs[2].bOnly() == 20, "B hierarchy bOnly virtuals")
+)###"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			bool ran = comp.compileAndRun(tc.name, tc.code);
+			if (!ran || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "InheritSiblingOverride failed [" << tc.name << "]: " << errs << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testInheritSiblingOverride\n";
+		} else {
+			std::cerr << "Failed testInheritSiblingOverride\n";
+		}
+	}
+
+	// Regression tests for member access on float literals while preserving ranges
+	{
+		totalCount++;
+		bool ok = true;
+		struct FloatLiteralMemberCase {
+			const char *name;
+			const char *code;
+		};
+		const std::vector<FloatLiteralMemberCase> cases = {
+			{
+				"float_literal_member_calls",
+				R"###(
+assert(3.7.toInt() == 3, "3.7.toInt() must be 3")
+assert((3.7).toInt() == 3, "(3.7).toInt() must be 3")
+assert(2.5.toString() == "2.500000", "2.5.toString() must work")
+assert((-1.5).toInt() == -1, "(-1.5).toInt() must be -1")
+assert(3.7.roundToInt() == 4, "3.7.roundToInt() must be 4")
+assert(1e2.toInt() == 100, "1e2.toInt() must be 100")
+assert(1.5e1.toInt() == 15, "1.5e1.toInt() must be 15")
+)###"
+			},
+			{
+				"range_syntax_preserved",
+				R"###(
+val r = 1..3
+var sum1 = 0
+for (i in r) {
+    sum1 += i
+}
+assert(sum1 == 6, "val r = 1..3 sum must be 6")
+
+var sum2 = 0
+for (i in 1..3) {
+    sum2 += i
+}
+assert(sum2 == 6, "for (i in 1..3) sum must be 6")
+
+var sum3 = 0
+for (i in 1..5) {
+    sum3 += i
+}
+assert(sum3 == 15, "1..5 sum must be 15")
+
+var sum4 = 0
+for (i in 1..<4) {
+    sum4 += i
+}
+assert(sum4 == 6, "1..<4 sum must be 6")
+)###"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			bool ran = comp.compileAndRun(tc.name, tc.code);
+			if (!ran || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "FloatLiteralMember failed [" << tc.name << "]: " << errs << "\n";
+			}
+		}
+
+		// Invalid double-dot decimal literals must still be rejected by lexer
+		const char *invalidCases[] = {
+			"val x = 3.7.2",
+			"val y = 1e2.5"
+		};
+		for (const char *badCode : invalidCases) {
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			bool compiled = comp.compile("invalid_float_literal.atl", badCode);
+			if (compiled && !comp.hasError()) {
+				ok = false;
+				std::cerr << "FloatLiteralMember expected compile error for: " << badCode << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testFloatLiteralMember\n";
+		} else {
+			std::cerr << "Failed testFloatLiteralMember\n";
+		}
+	}
+
+	// Regression tests for .indices() and concrete generic return types across generic specializations
+	{
+		totalCount++;
+		bool ok = true;
+		struct GenericConcreteReturnCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+		};
+		const std::vector<GenericConcreteReturnCase> cases = {
+			{
+				"indices_int_then_string_loop",
+				R"###(
+val a = [1, 2]
+val d = ["R", "U"]
+for (k in a.indices()) {
+    println(k)
+}
+for (i in d.indices()) {
+    println(i)
+}
+)###",
+				"0\n1\n0\n1\n"
+			},
+			{
+				"indices_string_then_int_inference",
+				R"###(
+val a = [1, 2]
+val d = ["R", "U"]
+val x = d.indices()
+val y = a.indices()
+println(x.size() + y.size())
+)###",
+				"4\n"
+			},
+			{
+				"indices_string_then_int_loop",
+				R"###(
+val d = ["R", "U"]
+val a = [1, 2]
+for (i in d.indices()) {
+    println(i)
+}
+for (k in a.indices()) {
+    println(k)
+}
+)###",
+				"0\n1\n0\n1\n"
+			},
+			{
+				"indices_nested_loops",
+				R"###(
+val a = [1, 2]
+val d = ["R", "U"]
+for (k in a.indices()) {
+    for (i in d.indices()) {
+        println("$k:$i")
+    }
+}
+)###",
+				"0:0\n0:1\n1:0\n1:1\n"
+			},
+			{
+				"indices_in_function_with_array_int_param",
+				R"###(
+fun sumIndices(arr: Array<Int>): Int {
+    var total = 0
+    for (k in arr.indices()) {
+        total += k
+    }
+    val idx = arr.indices()
+    return total + idx.size()
+}
+val a = [10, 20, 30]
+val d = ["R", "U"]
+val s1 = sumIndices(a)
+var s2 = 0
+for (i in d.indices()) {
+    s2 += i
+}
+val di = d.indices()
+println(s1 + s2 + di.size())
+)###",
+				"9\n"
+			},
+			{
+				"indices_int_string_float_same_script",
+				R"###(
+val a = [1, 2]
+val d = ["R", "U"]
+val f = [1.5, 2.5, 3.5]
+val ia = a.indices()
+val id = d.indices()
+val ifl = f.indices()
+var sum = 0
+for (i in a.indices()) { sum += i }
+for (i in d.indices()) { sum += i }
+for (i in f.indices()) { sum += i }
+println("${ia.size()} ${id.size()} ${ifl.size()} $sum")
+)###",
+				"2 2 3 5\n"
+			},
+			{
+				"stdlib_and_user_generic_concrete_returns",
+				R"###(
+class Box<T>(val v: T) {
+    fun nums(): Array<Int> = [1, 2]
+    fun emptyNums(): Array<Int> {
+        return []
+    }
+    fun info(): Map<String, Int> = mapOf("a" to 1)
+}
+val b1 = Box<Int>(1)
+val b2 = Box<String>("a")
+val bn1 = b1.nums()
+val bn2 = b2.nums()
+val be1 = b1.emptyNums()
+val be2 = b2.emptyNums()
+val bm1 = b1.info()
+val bm2 = b2.info()
+assert(bn1.size() + bn2.size() == 4, "Box.nums() must work across specializations")
+assert(be1.size() + be2.size() == 0, "Box.emptyNums() must infer [] from Array<Int>")
+assert(bm1.size() + bm2.size() == 2, "Box.info() must work across specializations")
+
+val p1 = Pair<Int, Int>(1, 2)
+val p2 = Pair<String, String>("a", "b")
+val pl1 = p1.toList()
+val pl2 = p2.toList()
+assert(pl1.size() + pl2.size() == 4, "Pair.toList() must work across specializations")
+
+val t1 = Triple<Int, Int, Int>(1, 2, 3)
+val t2 = Triple<String, String, String>("a", "b", "c")
+val tl1 = t1.toList()
+val tl2 = t2.toList()
+assert(tl1.size() + tl2.size() == 6, "Triple.toList() must work across specializations")
+
+val m1 = mapOf("a" to 1, "b" to 2)
+val m2 = mapOf(1 to "x", 2 to "y")
+val mk1 = m1.keys()
+val mk2 = m2.keys()
+val mv1 = m1.values()
+val mv2 = m2.values()
+val me1 = m1.entries()
+val me2 = m2.entries()
+val ml1 = m1.toList()
+val ml2 = m2.toList()
+assert(mk1.size() + mk2.size() + mv1.size() + mv2.size() == 8, "Map keys/values must work")
+assert(me1.size() + me2.size() + ml1.size() + ml2.size() == 8, "Map entries/toList must work")
+
+val s1 = setOf(3, 1, 2)
+val s2 = setOf("b", "a")
+val sa1 = s1.toArray()
+val sa2 = s2.toArray()
+val sl1 = s1.toList()
+val sl2 = s2.toList()
+val ss1 = s1.sorted()
+val ss2 = s2.sorted()
+assert(sa1.size() + sa2.size() + sl1.size() + sl2.size() + ss1.size() + ss2.size() == 15, "Set methods must work")
+
+val arr1 = [10, 20, 30]
+val arr2 = ["x", "y", "z"]
+val as1 = arr1.toSet()
+val as2 = arr2.toSet()
+val ac1 = arr1.chunked(2)
+val ac2 = arr2.chunked(2)
+val aw1 = arr1.withIndex()
+val aw2 = arr2.withIndex()
+val az1 = arr1.zipWithNext()
+val az2 = arr2.zipWithNext()
+val ap1 = arr1.partition { it > 15 }
+val ap2 = arr2.partition { it == "x" }
+val slc1 = arr1.slice(arr1.indices())
+val slc2 = arr2.slice(arr2.indices())
+assert(as1.size() + as2.size() == 6, "Array.toSet must work")
+assert(ac1.size() + ac2.size() == 4, "Array.chunked must work")
+assert(aw1.size() + aw2.size() == 6, "Array.withIndex must work")
+assert(az1.size() + az2.size() == 4, "Array.zipWithNext must work")
+assert(ap1.first.size() + ap2.first.size() == 3, "Array.partition must work")
+assert(slc1.size() + slc2.size() == 6, "Array.slice(indices()) must work")
+println("OK")
+)###",
+				"OK\n"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			std::ostringstream captured;
+			std::streambuf *oldCerr = std::cerr.rdbuf(captured.rdbuf());
+			bool ran = false;
+			try {
+				ran = comp.compileAndRun(tc.name, tc.code);
+			} catch (...) {
+				std::cerr.rdbuf(oldCerr);
+				throw;
+			}
+			std::cerr.rdbuf(oldCerr);
+
+			std::string actualOut = captured.str();
+			// Normalize CRLF if any
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (!ran || comp.hasError() || comp.hasException() || actualOut != tc.expectedOut) {
+				ok = false;
+				std::cerr << "GenericConcreteReturn failed [" << tc.name << "]:\n"
+				          << "  errs: " << errs << "\n"
+				          << "  expected: " << tc.expectedOut << "\n"
+				          << "  actual:   " << actualOut << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testGenericConcreteReturnTypes\n";
+		} else {
+			std::cerr << "Failed testGenericConcreteReturnTypes\n";
+		}
+	}
+
 	totalCount += AutolangTests::runAllCompileTimeRules(sharedCompiler, "tests/rule/compile_time", passedCount);
 	totalCount += AutolangTests::runAllRuntimeRules(sharedCompiler, "tests/rule/runtime", passedCount);
 

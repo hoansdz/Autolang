@@ -52,6 +52,9 @@
 @import("./basic/destructure_lambda_and_map.atl")
 @import("./basic/advanced_deferred_and_destructuring.atl")
 @import("./basic/fixes_regression.atl")
+@import("./basic/decl_type_keep.atl")
+@import("./basic/try_catch_branch.atl")
+@import("./basic/try_catch_generic.atl")
 
 @import("./stdlib/array.atl")
 @import("./stdlib/set.atl")

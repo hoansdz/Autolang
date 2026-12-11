@@ -146,7 +146,8 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 	if (cloneable) {
 		switch (classId) {
 			case DefaultClass::intClassId:
-			case DefaultClass::floatClassId: {
+			case DefaultClass::floatClassId:
+			case DefaultClass::charClassId: {
 				break;
 			}
 			default: {
@@ -342,7 +343,8 @@ ExprNode *GetPropNode::optimize(in_func) {
 	if (cloneable) {
 		switch (classId) {
 			case DefaultClass::intClassId:
-			case DefaultClass::floatClassId: {
+			case DefaultClass::floatClassId:
+			case DefaultClass::charClassId: {
 				break;
 			}
 			default: {
@@ -455,6 +457,9 @@ void GetPropNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			put_opcode_u32(bytecodes, id);
 			if (isForceNonNull) {
 				bytecodes.emplace_back(Opcode::CHECK_FORCE_NON_NULL);
+			}
+			if (cloneable && !isGetPointer) {
+				bytecodes.emplace_back(Opcode::CLONE);
 			}
 		}
 		return;

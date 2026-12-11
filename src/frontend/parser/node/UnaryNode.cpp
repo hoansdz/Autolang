@@ -455,12 +455,20 @@ void UnaryNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			break;
 		}
 		case Lexer::TokenType::PLUS_PLUS: {
+			if (value->kind == NodeType::VAR ||
+			    value->kind == NodeType::GET_PROP) {
+				static_cast<AccessNode *>(value)->isGetPointer = true;
+			}
 			value->putBytecodes(in_data, bytecodes);
 			bytecodes.emplace_back(isLeft ? Opcode::PLUS_PLUS_VALUE
 			                              : Opcode::VALUE_PLUS_PLUS);
 			break;
 		}
 		case Lexer::TokenType::MINUS_MINUS: {
+			if (value->kind == NodeType::VAR ||
+			    value->kind == NodeType::GET_PROP) {
+				static_cast<AccessNode *>(value)->isGetPointer = true;
+			}
 			value->putBytecodes(in_data, bytecodes);
 			bytecodes.emplace_back(isLeft ? Opcode::MINUS_MINUS_VALUE
 			                              : Opcode::VALUE_MINUS_MINUS);

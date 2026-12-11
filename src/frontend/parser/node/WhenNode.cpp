@@ -29,8 +29,6 @@ ExprNode *WhenNode::optimize(in_func) {
 				ifNode->classDeclaration = classDeclaration;
 			}
 			ifNode->nullable = nullable;
-			ifNode = static_cast<IfNode *>(ifNode->optimize(in_data));
-			return this;
 		}
 		ifNode = static_cast<IfNode *>(ifNode->optimize(in_data));
 		classId = ifNode->classId;

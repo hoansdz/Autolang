@@ -342,7 +342,10 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				if (context.mustReturnValueNode->kind == NodeType::IF) {
 					targetExpectedClassId = static_cast<IfNode *>(context.mustReturnValueNode)->classId;
 				} else if (context.mustReturnValueNode->kind == NodeType::TRY_CATCH) {
-					targetExpectedClassId = static_cast<TryCatchNode *>(context.mustReturnValueNode)->classId;
+					auto *tc = static_cast<TryCatchNode *>(context.mustReturnValueNode);
+					if (tc->classId != DefaultClass::voidClassId) {
+						targetExpectedClassId = tc->classId;
+					}
 				} else if (context.mustReturnValueNode->kind == NodeType::CREATE_CLOSURE) {
 					auto *cn = static_cast<CreateClosureNode *>(context.mustReturnValueNode);
 					if (cn->classDeclaration && !cn->classDeclaration->inputClassId.empty() && cn->classDeclaration->inputClassId[0]) {
@@ -373,6 +376,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				n = static_cast<HasClassIdNode *>(node);
 				checkExpectedTarget(n);
 				currentClassId = n->classId;
+				if (n->classDeclaration) {
+					newClassDeclaration = n->classDeclaration;
+				}
 				break;
 			}
 			if (n->classDeclaration) {
@@ -419,7 +425,10 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				if (context.mustReturnValueNode->kind == NodeType::IF) {
 					targetExpectedClassId = static_cast<IfNode *>(context.mustReturnValueNode)->classId;
 				} else if (context.mustReturnValueNode->kind == NodeType::TRY_CATCH) {
-					targetExpectedClassId = static_cast<TryCatchNode *>(context.mustReturnValueNode)->classId;
+					auto *tc = static_cast<TryCatchNode *>(context.mustReturnValueNode);
+					if (tc->classId != DefaultClass::voidClassId) {
+						targetExpectedClassId = tc->classId;
+					}
 				} else if (context.mustReturnValueNode->kind == NodeType::CREATE_CLOSURE) {
 					auto *cn = static_cast<CreateClosureNode *>(context.mustReturnValueNode);
 					if (cn->classDeclaration && !cn->classDeclaration->inputClassId.empty() && cn->classDeclaration->inputClassId[0]) {
@@ -450,6 +459,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				n = static_cast<HasClassIdNode *>(node);
 				checkExpectedTarget(n);
 				currentClassId = n->classId;
+				if (n->classDeclaration) {
+					newClassDeclaration = n->classDeclaration;
+				}
 				break;
 			}
 			if (n->classDeclaration) {
@@ -636,8 +648,37 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 		}
 		case NodeType::TRY_CATCH: {
 			auto *tc = static_cast<TryCatchNode *>(node);
+			bool parentRequiresValue = false;
+			if (context.mustReturnValueNode) {
+				if (context.mustReturnValueNode->kind == NodeType::IF) {
+					parentRequiresValue = static_cast<IfNode *>(context.mustReturnValueNode)->mustReturnValue;
+				} else if (context.mustReturnValueNode->kind == NodeType::TRY_CATCH) {
+					parentRequiresValue = static_cast<TryCatchNode *>(context.mustReturnValueNode)->mustReturnValue;
+				} else if (context.mustReturnValueNode->kind == NodeType::CREATE_CLOSURE) {
+					auto *cn = static_cast<CreateClosureNode *>(context.mustReturnValueNode);
+					if (cn->classDeclaration && !cn->classDeclaration->inputClassId.empty() && cn->classDeclaration->inputClassId[0]) {
+						parentRequiresValue = (cn->classDeclaration->inputClassId[0]->classId.has_value() &&
+						                       *cn->classDeclaration->inputClassId[0]->classId != DefaultClass::voidClassId &&
+						                       *cn->classDeclaration->inputClassId[0]->classId != DefaultClass::nullClassId);
+					}
+				}
+			}
+			if (parentRequiresValue && !tc->mustReturnValue) {
+				if (!tc->hasCatch) {
+					tc->throwError(
+					    "'try' expression must return a value, so it must have a 'catch' branch",
+					    "Add a 'catch (e) { ... }' branch to handle exceptions when evaluated as an expression");
+				}
+				tc->mustReturnValue = true;
+			}
 			node = tc->optimize(in_data);
 			tc = static_cast<TryCatchNode *>(node);
+			if (autoCastToFloat) {
+				tc->body.autoCastToFloat = true;
+				for (auto &clause : tc->catchClauses) {
+					clause.body.autoCastToFloat = true;
+				}
+			}
 			if (tc->mustReturnValue) {
 				if (tc->classId != DefaultClass::voidClassId) {
 					if (!hasValue) {
@@ -1464,6 +1505,26 @@ void BlockNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 								}
 							}
 
+							node->putBytecodes(in_data, bytecodes);
+							break;
+						}
+						if (autoCastToFloat) {
+							ReturnNode::putOptimizedBytecodes(
+							    in_data,
+							    context.castPool.push(
+							        static_cast<HasClassIdNode *>(node),
+							        DefaultClass::floatClassId),
+							    bytecodes);
+							break;
+						}
+						ReturnNode::putOptimizedBytecodes(
+						    in_data, static_cast<HasClassIdNode *>(node),
+						    bytecodes);
+						break;
+					}
+					case NodeType::TRY_CATCH: {
+						auto *tc = static_cast<TryCatchNode *>(node);
+						if (!tc->mustReturnValue || tc->classId == DefaultClass::voidClassId) {
 							node->putBytecodes(in_data, bytecodes);
 							break;
 						}

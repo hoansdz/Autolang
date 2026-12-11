@@ -9,6 +9,57 @@
 namespace Autolang {
 namespace DefaultFunction {
 
+static inline void assignIntSlot(ANotifier &notifier, AObject *obj1, void *ptr,
+                                 int64_t newVal) {
+	AObject **slotPtr = static_cast<AObject **>(ptr);
+	if (obj1 && !(obj1->flags & AObject::Flags::OBJ_IS_CONST) &&
+	    obj1->refCount <= 2 && *slotPtr == obj1) {
+		obj1->i = newVal;
+		return;
+	}
+	auto newObj = notifier.createInt(newVal);
+	newObj->retain();
+	AObject *oldSlot = *slotPtr;
+	*slotPtr = newObj;
+	if (oldSlot) {
+		notifier.release(oldSlot);
+	}
+}
+
+static inline void assignFloatSlot(ANotifier &notifier, AObject *obj1,
+                                   void *ptr, double newVal) {
+	AObject **slotPtr = static_cast<AObject **>(ptr);
+	if (obj1 && !(obj1->flags & AObject::Flags::OBJ_IS_CONST) &&
+	    obj1->refCount <= 2 && *slotPtr == obj1) {
+		obj1->f = newVal;
+		return;
+	}
+	auto newObj = notifier.createFloat(newVal);
+	newObj->retain();
+	AObject *oldSlot = *slotPtr;
+	*slotPtr = newObj;
+	if (oldSlot) {
+		notifier.release(oldSlot);
+	}
+}
+
+static inline void assignCharSlot(ANotifier &notifier, AObject *obj1, void *ptr,
+                                  AChar newVal) {
+	AObject **slotPtr = static_cast<AObject **>(ptr);
+	if (obj1 && !(obj1->flags & AObject::Flags::OBJ_IS_CONST) &&
+	    obj1->refCount <= 2 && *slotPtr == obj1) {
+		obj1->chr = newVal;
+		return;
+	}
+	auto newObj = notifier.createChar(newVal);
+	newObj->retain();
+	AObject *oldSlot = *slotPtr;
+	*slotPtr = newObj;
+	if (oldSlot) {
+		notifier.release(oldSlot);
+	}
+}
+
 AObject *plus_eq(NativeFuncInData) {
 	auto obj1 = args[0];
 	auto obj2 = args[1];
@@ -20,19 +71,16 @@ AObject *plus_eq(NativeFuncInData) {
 	if (ptr != nullptr) {
 		switch (ptrClassId) {
 			case Autolang::DefaultClass::intClassId: {
-				auto valPtr = static_cast<int64_t *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
-						*valPtr += obj2->i;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i + obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
-						*valPtr += static_cast<int64_t>(obj2->f);
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr,
+						              obj1->i + static_cast<int64_t>(obj2->f));
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
-						*valPtr += obj2->b;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i + obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -40,28 +88,23 @@ AObject *plus_eq(NativeFuncInData) {
 				break;
 			}
 			case Autolang::DefaultClass::charClassId: {
-				auto valPtr = static_cast<AChar *>(ptr);
 				if (obj2->type == Autolang::DefaultClass::intClassId) {
-					*valPtr = static_cast<AChar>(*valPtr + obj2->i);
-					if (obj1) obj1->chr = *valPtr;
+					assignCharSlot(notifier, obj1, ptr,
+					               static_cast<AChar>(obj1->chr + obj2->i));
 					return nullptr;
 				}
 				break;
 			}
 			case Autolang::DefaultClass::floatClassId: {
-				auto valPtr = static_cast<double *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
-						*valPtr += obj2->i;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f + obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
-						*valPtr += obj2->f;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f + obj2->f);
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
-						*valPtr += obj2->b;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f + obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -243,19 +286,16 @@ AObject *minus_eq(NativeFuncInData) {
 	if (ptr != nullptr) {
 		switch (ptrClassId) {
 			case Autolang::DefaultClass::intClassId: {
-				auto valPtr = static_cast<int64_t *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
-						*valPtr -= obj2->i;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i - obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
-						*valPtr -= static_cast<int64_t>(obj2->f);
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr,
+						              obj1->i - static_cast<int64_t>(obj2->f));
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
-						*valPtr -= obj2->b;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i - obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -263,28 +303,23 @@ AObject *minus_eq(NativeFuncInData) {
 				break;
 			}
 			case Autolang::DefaultClass::charClassId: {
-				auto valPtr = static_cast<AChar *>(ptr);
 				if (obj2->type == Autolang::DefaultClass::intClassId) {
-					*valPtr = static_cast<AChar>(*valPtr - obj2->i);
-					if (obj1) obj1->chr = *valPtr;
+					assignCharSlot(notifier, obj1, ptr,
+					               static_cast<AChar>(obj1->chr - obj2->i));
 					return nullptr;
 				}
 				break;
 			}
 			case Autolang::DefaultClass::floatClassId: {
-				auto valPtr = static_cast<double *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
-						*valPtr -= obj2->i;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f - obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
-						*valPtr -= obj2->f;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f - obj2->f);
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
-						*valPtr -= obj2->b;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f - obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -382,19 +417,16 @@ AObject *mul_eq(NativeFuncInData) {
 	if (ptr != nullptr) {
 		switch (ptrClassId) {
 			case Autolang::DefaultClass::intClassId: {
-				auto valPtr = static_cast<int64_t *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
-						*valPtr *= obj2->i;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i * obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
-						*valPtr = static_cast<int64_t>(*valPtr * obj2->f);
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr,
+						              static_cast<int64_t>(obj1->i * obj2->f));
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
-						*valPtr *= obj2->b;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i * obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -402,19 +434,15 @@ AObject *mul_eq(NativeFuncInData) {
 				break;
 			}
 			case Autolang::DefaultClass::floatClassId: {
-				auto valPtr = static_cast<double *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
-						*valPtr *= obj2->i;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f * obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
-						*valPtr *= obj2->f;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f * obj2->f);
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
-						*valPtr *= obj2->b;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f * obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -506,25 +534,22 @@ AObject *divide_eq(NativeFuncInData) {
 	if (ptr != nullptr) {
 		switch (ptrClassId) {
 			case Autolang::DefaultClass::intClassId: {
-				auto valPtr = static_cast<int64_t *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
 						if (obj2->i == 0)
 							goto divideByZero;
-						*valPtr /= obj2->i;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i / obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
 						if (obj2->f == 0)
 							goto divideByZero;
-						*valPtr = static_cast<int64_t>(*valPtr / obj2->f);
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr,
+						              static_cast<int64_t>(obj1->i / obj2->f));
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
 						if (obj2->b == false)
 							goto divideByZero;
-						*valPtr /= obj2->b;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i / obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -532,25 +557,21 @@ AObject *divide_eq(NativeFuncInData) {
 				break;
 			}
 			case Autolang::DefaultClass::floatClassId: {
-				auto valPtr = static_cast<double *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
 						if (obj2->i == 0)
 							goto divideByZero;
-						*valPtr /= obj2->i;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f / obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
 						if (obj2->f == 0)
 							goto divideByZero;
-						*valPtr /= obj2->f;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f / obj2->f);
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
 						if (obj2->b == false)
 							goto divideByZero;
-						*valPtr /= obj2->b;
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr, obj1->f / obj2->b);
 						return nullptr;
 					default:
 						break;
@@ -632,19 +653,18 @@ AObject *mod_eq(NativeFuncInData) {
 	if (ptr != nullptr) {
 		switch (ptrClassId) {
 			case Autolang::DefaultClass::intClassId: {
-				auto valPtr = static_cast<int64_t *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
 						if (obj2->i == 0)
 							goto divideByZero;
-						*valPtr %= obj2->i;
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(notifier, obj1, ptr, obj1->i % obj2->i);
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
 						if (obj2->f == 0)
 							goto divideByZero;
-						*valPtr = static_cast<int64_t>(std::fmod(*valPtr, obj2->f));
-						if (obj1) obj1->i = *valPtr;
+						assignIntSlot(
+						    notifier, obj1, ptr,
+						    static_cast<int64_t>(std::fmod(obj1->i, obj2->f)));
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
 						if (obj2->b == false)
@@ -656,19 +676,18 @@ AObject *mod_eq(NativeFuncInData) {
 				break;
 			}
 			case Autolang::DefaultClass::floatClassId: {
-				auto valPtr = static_cast<double *>(ptr);
 				switch (obj2->type) {
 					case Autolang::DefaultClass::intClassId:
 						if (obj2->i == 0)
 							goto divideByZero;
-						*valPtr = std::fmod(*valPtr, obj2->i);
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr,
+						                std::fmod(obj1->f, obj2->i));
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
 						if (obj2->f == 0)
 							goto divideByZero;
-						*valPtr = std::fmod(*valPtr, obj2->f);
-						if (obj1) obj1->f = *valPtr;
+						assignFloatSlot(notifier, obj1, ptr,
+						                std::fmod(obj1->f, obj2->f));
 						return nullptr;
 					case Autolang::DefaultClass::boolClassId:
 						if (obj2->b == false)

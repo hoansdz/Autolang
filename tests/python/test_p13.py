@@ -1,29 +1,35 @@
-import os
-import sys
 import ast
+import os
 import pytest
-
-if os.path.exists(r"D:\mingw64\bin"):
-    os.add_dll_directory(r"D:\mingw64\bin")
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "../.."))
-PYD_P13_DIR = os.environ.get("AUTOLANG_PYD_DIR") or os.environ.get("PYTHONPATH") or os.path.abspath(os.path.join(PROJECT_ROOT, "build_p13"))
-if os.path.isdir(PYD_P13_DIR):
-    PYD_P13_DIR = os.path.abspath(PYD_P13_DIR)
-
-# Ensure build_p13 is first in sys.path
-sys.path.insert(0, PYD_P13_DIR)
 
 import autolang
 
-print(f"Loaded autolang from: {autolang.__file__}")
-assert os.path.abspath(autolang.__file__).lower().startswith(PYD_P13_DIR.lower()), (
-    f"Must load autolang from {PYD_P13_DIR}, but got {autolang.__file__}"
-)
+
+def _is_safe_helper_expr(node: ast.AST, known_names: set[str]) -> bool:
+    """Chi chap nhan bieu thuc du lieu thuan khong tac dung phu khi nap hang helper."""
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, (str, int, float, bool, type(None)))
+    if isinstance(node, ast.Name):
+        return node.id in known_names
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mult, ast.BitOr)):
+        return _is_safe_helper_expr(node.left, known_names) and _is_safe_helper_expr(node.right, known_names)
+    if isinstance(node, ast.JoinedStr):
+        return all(_is_safe_helper_expr(v, known_names) for v in node.values)
+    if isinstance(node, ast.FormattedValue):
+        return _is_safe_helper_expr(node.value, known_names)
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return all(_is_safe_helper_expr(elt, known_names) for elt in node.elts)
+    if isinstance(node, ast.Starred):
+        return _is_safe_helper_expr(node.value, known_names)
+    if isinstance(node, ast.Call):
+        if isinstance(node.func, ast.Name) and node.func.id in ("_j", "chr", "frozenset", "set", "tuple", "list"):
+            return all(_is_safe_helper_expr(a, known_names) for a in node.args) and all(
+                _is_safe_helper_expr(k.value, known_names) for k in node.keywords
+            )
+    return False
 
 
-def _load_adaai_probe_cases(max_cases=0):
+def _load_adaai_probe_cases(max_cases: int = 0) -> list[tuple[str, str]]:
     """Doc va trich xuat cac ca test tu D:\\code\\AdaAI\\tests\\fast\\test_constraint_probe_bugs.py (chi doc)."""
     probe_path = r"D:\code\AdaAI\tests\fast\test_constraint_probe_bugs.py"
     if not os.path.exists(probe_path):
@@ -36,11 +42,12 @@ def _load_adaai_probe_cases(max_cases=0):
     NL = chr(10)
     BS = chr(92)
 
-    def _j(*lines):
+    def _j(*lines: str) -> str:
         return NL.join(lines) + NL
 
-    ns = {"NL": NL, "BS": BS, "_j": _j}
-    collected = []
+    ns: dict[str, object] = {"NL": NL, "BS": BS, "_j": _j}
+    collected: list[tuple[str, str]] = []
+    seen_names: set[str] = set()
 
     for node in tree.body:
         target_name = None
@@ -61,9 +68,10 @@ def _load_adaai_probe_cases(max_cases=0):
                 val = eval(compile(expr, filename="<ast>", mode="eval"), ns)
                 ns[target_name] = val
                 for item in val:
-                    if isinstance(item, tuple) and len(item) >= 2:
+                    if isinstance(item, tuple) and len(item) >= 2 and item[0] not in seen_names:
+                        seen_names.add(item[0])
                         collected.append(item)
-            elif target_name in ("_FE", "NL", "BS"):
+            elif target_name != "_j" and _is_safe_helper_expr(val_node, set(ns)):
                 expr = ast.Expression(body=val_node)
                 val = eval(compile(expr, filename="<ast>", mode="eval"), ns)
                 ns[target_name] = val

@@ -437,6 +437,14 @@ ExprNode *ReturnNode::optimize(in_func) {
 	}
 	auto func = compile.functions[funcId];
 	auto funcInfo = context.functionInfo[funcId];
+	if (funcInfo->returnClass && func->returnId == DefaultClass::nullClassId) {
+		if (!funcInfo->returnClass->classId) {
+			funcInfo->returnClass->template load<true>(in_data);
+		}
+		if (funcInfo->returnClass->classId) {
+			func->returnId = *funcInfo->returnClass->classId;
+		}
+	}
 	// std::cerr<<"Loading "<<func->getName(compile)<<"\n";
 	if (value) {
 		if (func->returnId == DefaultClass::voidClassId && throwErrIfVoid) {
@@ -561,6 +569,28 @@ ExprNode *ReturnNode::optimize(in_func) {
 					return this;
 				}
 				if (func->returnId != DefaultClass::anyClassId) {
+					value->classId = func->returnId;
+				}
+				n->nullable =
+				    func->functionFlags & FunctionFlags::FUNC_RETURN_NULLABLE;
+				if (func->returnId == DefaultClass::functionClassId) {
+					n->classDeclaration = funcInfo->returnClass;
+				}
+				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+				break;
+			}
+			case NodeType::TRY_CATCH: {
+				auto n = static_cast<TryCatchNode *>(value);
+				if (func->returnId == DefaultClass::nullClassId) {
+					value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+					func->returnId = value->classId;
+					if (n->nullable) {
+						func->functionFlags |=
+						    FunctionFlags::FUNC_RETURN_NULLABLE;
+					}
+					return this;
+				}
+				if (func->returnId != DefaultClass::anyClassId && func->returnId != DefaultClass::voidClassId) {
 					value->classId = func->returnId;
 				}
 				n->nullable =

@@ -1,22 +1,6 @@
-import os
-import sys
 import pytest
 
-if os.path.exists(r"D:\mingw64\bin"):
-    try:
-        os.add_dll_directory(r"D:\mingw64\bin")
-    except Exception:
-        pass
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "../.."))
-PYD_DIR = os.environ.get("AUTOLANG_PYD_DIR") or os.path.abspath(os.path.join(PROJECT_ROOT, "build_p16c"))
-
-sys.path.insert(0, PYD_DIR)
-
 import autolang
-
-print(f"Loaded autolang from: {autolang.__file__}")
 
 
 def run_code(code: str) -> tuple[bool, str]:

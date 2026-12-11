@@ -238,5 +238,142 @@ fun testMultipleCatches() {
 	println("Passed ${__FUNC__}")
 }
 
+fun testTryCatchGenerics() {
+	val listVal = try {
+		listOf(1)
+	} catch (e) {
+		listOf(2)
+	}
+	assert(listVal.size() == 1)
+	assert(listVal[0] == 1)
+
+	val mutListVal = try {
+		mutableListOf(1)
+	} catch (e) {
+		mutableListOf(2)
+	}
+	assert(mutListVal.size() == 1)
+	assert(mutListVal[0] == 1)
+
+	val arrVal = try {
+		arrayOf(1)
+	} catch (e) {
+		arrayOf(2)
+	}
+	assert(arrVal.size() == 1)
+	assert(arrVal[0] == 1)
+
+	val mapVal = try {
+		mapOf(1 to 2)
+	} catch (e) {
+		mapOf(3 to 4)
+	}
+	assert(mapVal.size() == 1)
+	assert(mapVal[1] == 2)
+
+	val catchVal = try {
+		throw Exception("err")
+		listOf(1)
+	} catch (e) {
+		listOf(99)
+	}
+	assert(catchVal.size() == 1)
+	assert(catchVal[0] == 99)
+
+	println("Passed ${__FUNC__}")
+}
+
+fun testTryCatchBranch() {
+	val k = 1
+
+	val o1 = when (k) {
+		1 -> try { 1 } catch (e) { 2 }
+		else -> 0
+	}
+	assert(o1 == 1)
+
+	val o2 = if (true) try { 1 } catch (e) { 2 } else 0
+	assert(o2 == 1)
+
+	val o3 = if (true) {
+		try { listOf(1) } catch (e) { listOf(2) }
+	} else {
+		listOf(3)
+	}
+	assert(o3.size() == 1)
+	assert(o3[0] == 1)
+
+	val o4 = try {
+		try { 1 } catch (e) { 2 }
+	} catch (e) {
+		3
+	}
+	assert(o4 == 1)
+
+	val o5 = when (k) {
+		1 -> {
+			try { listOf(1) } catch (e) { listOf(2) }
+		}
+		else -> listOf(0)
+	}
+	assert(o5.size() == 1)
+	assert(o5[0] == 1)
+
+	val o6 = when (k) {
+		1 -> if (true) listOf(1) else listOf(2)
+		else -> listOf(0)
+	}
+	assert(o6.size() == 1)
+	assert(o6[0] == 1)
+
+	val o7 = try {
+		if (true) listOf(1) else listOf(2)
+	} catch (e) {
+		listOf(3)
+	}
+	assert(o7.size() == 1)
+	assert(o7[0] == 1)
+
+	val o8 = when (k) {
+		1 -> try {
+			throw Exception("err")
+			1
+		} catch (e) {
+			99
+		}
+		else -> 0
+	}
+	assert(o8 == 99)
+
+	val o9 = if (true) {
+		try {
+			throw Exception("err")
+			listOf(1)
+		} catch (e) {
+			listOf(99)
+		}
+	} else {
+		listOf(0)
+	}
+	assert(o9.size() == 1)
+	assert(o9[0] == 99)
+
+	val o10 = try {
+		try {
+			throw Exception("inner")
+			1
+		} catch (e) {
+			42
+		}
+	} catch (e) {
+		99
+	}
+	assert(o10 == 42)
+
+	println("Passed ${__FUNC__}")
+}
+
 testExceptionFeatures()
 testMultipleCatches()
+testTryCatchGenerics()
+testTryCatchBranch()

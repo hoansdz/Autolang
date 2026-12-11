@@ -1780,9 +1780,13 @@ ExprNode *CallNode::optimize(in_func) {
 			}
 		}
 	}
-	if (funcInfo->returnClass && !funcInfo->returnClass->classId) {
-		funcInfo->returnClass->template load<true>(in_data);
-		if (funcInfo->returnClass->classId) {
+	if (funcInfo->returnClass) {
+		if (!funcInfo->returnClass->classId) {
+			funcInfo->returnClass->template load<true>(in_data);
+			if (funcInfo->returnClass->classId) {
+				first.func->returnId = *funcInfo->returnClass->classId;
+			}
+		} else if (first.func->returnId == DefaultClass::nullClassId) {
 			first.func->returnId = *funcInfo->returnClass->classId;
 		}
 	}

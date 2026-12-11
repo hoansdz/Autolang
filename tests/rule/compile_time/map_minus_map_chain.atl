@@ -1,0 +1,4 @@
+val sessions = mapOf(1 to "phone", 2 to "computer")
+val expiredTokens = mapOf(2 to "expired")
+val activeSessions = sessions - expiredTokens - mapOf(2 to "phone")
+println(activeSessions.size())

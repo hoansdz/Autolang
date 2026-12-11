@@ -81,6 +81,9 @@ ExprNode *TryCatchNode::optimize(in_func) {
 			classDeclaration = body.classDeclaration;
 			nullable = body.isNullable();
 		}
+		if (classId == DefaultClass::anyClassId || (!classDeclaration && classId != DefaultClass::nullClassId && classId != DefaultClass::voidClassId)) {
+			classDeclaration = ExprNode::getOrCreateClassDeclaration(in_data, classId, line, nullable);
+		}
 	} else {
 		context.mustReturnValueNode = nullptr;
 		body.optimize(in_data);

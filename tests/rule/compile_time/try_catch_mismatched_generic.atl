@@ -1,0 +1,5 @@
+val x = try {
+    listOf(1)
+} catch (e) {
+    listOf("abc")
+}

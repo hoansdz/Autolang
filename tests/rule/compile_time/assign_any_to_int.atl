@@ -1,0 +1,3 @@
+val a: Any = "x"
+var o: Int = 0
+o = a

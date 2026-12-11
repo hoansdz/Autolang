@@ -1,0 +1,2 @@
+var o: String = ""
+o = if (false) 1 else 2

@@ -1,23 +1,6 @@
-import os
-import sys
 import pytest
 
-if os.path.exists(r"D:\mingw64\bin"):
-    os.add_dll_directory(r"D:\mingw64\bin")
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "../.."))
-PYD_P9_DIR = os.path.abspath(os.path.join(PROJECT_ROOT, "build_p9"))
-
-# Ensure build_p9 is first in sys.path
-sys.path.insert(0, PYD_P9_DIR)
-
 import autolang
-
-print(f"Loaded autolang from: {autolang.__file__}")
-assert os.path.abspath(autolang.__file__).lower().startswith(PYD_P9_DIR.lower()), (
-    f"Must load autolang from {PYD_P9_DIR}, but got {autolang.__file__}"
-)
 
 
 def test_p9_minimal_with_parens():

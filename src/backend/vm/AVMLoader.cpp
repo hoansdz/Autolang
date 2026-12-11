@@ -91,6 +91,8 @@ void AVM::restart() {
 	callFrames.index = 0;
 	callFrames.objects[0].exception = nullptr;
 	stackAllocator.restart();
+	pointerVariable = nullptr;
+	pointerClassId = 0;
 	timeoutCheckCounter = 0;
 	if (globalVariables && data.main) {
 		for (size_t i = 0; i < data.main->maxDeclaration; ++i) {

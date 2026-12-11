@@ -22,7 +22,9 @@ struct FunctionInfo {
 	ClassDeclaration *returnClass = nullptr;
 	SmallVector<ClassDeclaration *, 2> genericTypeId;
 	HashMap<DeclarationNode *, DeclarationNode *> reflectDeclarationMap;
-	Offset virtualPosition;
+	Offset virtualPosition = 0;
+	bool hasVirtualPosition = false;
+	std::optional<FunctionId> overriddenFuncId;
 	uint32_t id;
 	uint32_t declaration; // Count declaration
 	uint32_t tokenIndex;

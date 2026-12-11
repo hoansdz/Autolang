@@ -323,6 +323,7 @@ struct ParserContext {
 	bool justFindStatic = false;
 	bool justFindStaticMember = false;
 	bool isInGeneric = false;
+	bool vtablesBuilt = false;
 	// Be used when put bytecodes with break or continue
 	uint32_t continuePos = 0;
 	uint32_t breakPos = 0;

@@ -113,6 +113,8 @@ struct CreateClassNode : HasClassIdNode {
 	~CreateClassNode() {}
 };
 
+void buildClassVtable(in_func, ClassId classId);
+
 } // namespace Autolang
 
 #endif

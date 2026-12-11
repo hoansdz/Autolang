@@ -1,0 +1,133 @@
+// Test try-catch generic expressions and preserved cases
+
+class TryGenericP {
+    val n: Int
+    constructor(n: Int) {
+        this.n = n
+    }
+}
+
+fun testTryCatchGenericCases() {
+    // 1. listOf
+    val listVal = try {
+        listOf(1)
+    } catch (e) {
+        listOf(2)
+    }
+    assert(listVal.size() == 1)
+    assert(listVal[0] == 1)
+    println(listVal)
+
+    // 2. mutableListOf
+    val mutListVal = try {
+        mutableListOf(1)
+    } catch (e) {
+        mutableListOf(2)
+    }
+    assert(mutListVal.size() == 1)
+    assert(mutListVal[0] == 1)
+    println(mutListVal)
+
+    // 3. arrayOf
+    val arrVal = try {
+        arrayOf(1)
+    } catch (e) {
+        arrayOf(2)
+    }
+    assert(arrVal.size() == 1)
+    assert(arrVal[0] == 1)
+    println(arrVal)
+
+    // 4. mapOf
+    val mapVal = try {
+        mapOf(1 to 2)
+    } catch (e) {
+        mapOf(3 to 4)
+    }
+    assert(mapVal.size() == 1)
+    assert(mapVal[1] == 2)
+    println(mapVal)
+
+    // 5. Try throws exception and falls back to catch value
+    val catchVal = try {
+        throw Exception("test error")
+        listOf(1)
+    } catch (e) {
+        listOf(99)
+    }
+    assert(catchVal.size() == 1)
+    assert(catchVal[0] == 99)
+    println(catchVal)
+}
+
+fun returnTryGeneric(): Any {
+    return try {
+        listOf(1)
+    } catch (e) {
+        listOf(2)
+    }
+}
+
+fun testTryCatchPreservedCases() {
+    // String
+    val s = try { "hello" } catch (e) { "world" }
+    assert(s == "hello")
+    println(s)
+
+    // Int
+    val i = try { 1 } catch (e) { 2 }
+    assert(i == 1)
+    println(i)
+
+    // Float
+    val f = try { 1.5 } catch (e) { 2.5 }
+    assert(f == 1.5)
+    println(f)
+
+    // Long
+    val l = try { 100L } catch (e) { 200L }
+    assert(l == 100L)
+    println(l)
+
+    // Bool
+    val b = try { true } catch (e) { false }
+    assert(b == true)
+    println(b)
+
+    // Char
+    val c = try { 'a' } catch (e) { 'b' }
+    assert(c == 'a')
+    println(c)
+
+    // Non-generic script class
+    val p = try { TryGenericP(1) } catch (e) { TryGenericP(2) }
+    assert(p.n == 1)
+    println(p.n)
+
+    // Mixed 1 and null
+    val mixNull = try { 1 } catch (e) { null }
+    assert(mixNull == 1)
+    println(mixNull)
+
+    // Mixed P(1) and null
+    val mixPNull = try { TryGenericP(1) } catch (e) { null }
+    assert(mixPNull != null)
+    println(mixPNull?.n)
+
+    // Mixed 1 and 2.5 (Float/Double coercion)
+    val mixNum = try { 1 } catch (e) { 2.5 }
+    assert(mixNum == 1.0)
+    println(mixNum)
+
+    // If-else equivalent
+    val ifGeneric = if (true) listOf(1) else listOf(2)
+    assert(ifGeneric[0] == 1)
+    println(ifGeneric)
+}
+
+testTryCatchGenericCases()
+val ret = returnTryGeneric()
+println(ret)
+testTryCatchPreservedCases()
+println("Passed testTryCatchGenericCases")
+println("All try-catch tests passed successfully!")

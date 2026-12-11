@@ -264,6 +264,10 @@ std::string loadNumber(Context &context, uint32_t &i) {
 			}
 			case '.': {
 				if (scientific) {
+					if (isEndOfLine(context, i + 1) ||
+					    !std::isdigit(static_cast<unsigned char>(context.line[i + 1]))) {
+						goto ended;
+					}
 					std::string num = std::string(context.line + context.pos,
 					                              i - context.pos);
 					throw LexerError(context.linePos,
@@ -273,7 +277,6 @@ std::string loadNumber(Context &context, uint32_t &i) {
 				if (hasDot) {
 					if (isEndOfLine(context, i + 1) ||
 					    !std::isdigit(static_cast<unsigned char>(context.line[i + 1]))) {
-						--i;
 						goto ended;
 					}
 					std::string num = std::string(context.line + context.pos,

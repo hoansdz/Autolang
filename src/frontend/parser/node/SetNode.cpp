@@ -279,8 +279,34 @@ ExprNode *SetNode::optimize(in_func) {
 					}
 					break;
 				}
+				case NodeType::TRY_CATCH: {
+					auto tcNode = static_cast<TryCatchNode *>(value);
+					if (detach->classId != DefaultClass::anyClassId && detach->classId != DefaultClass::nullClassId && detach->classId != DefaultClass::voidClassId) {
+						tcNode->classId = detach->classId;
+					}
+					tcNode->nullable = detach->isNullable();
+					if (tcNode->classId == DefaultClass::functionClassId) {
+						tcNode->classDeclaration = detach->classDeclaration;
+					}
+					break;
+				}
 				default:
 					break;
+			}
+			break;
+		}
+		case DefaultClass::voidClassId: {
+			if (value->kind == NodeType::TRY_CATCH) {
+				auto tcNode = static_cast<TryCatchNode *>(value);
+				if (tcNode->mustReturnValue) {
+					if (detach->classId != DefaultClass::anyClassId && detach->classId != DefaultClass::nullClassId && detach->classId != DefaultClass::voidClassId) {
+						tcNode->classId = detach->classId;
+					}
+					tcNode->nullable = detach->isNullable();
+					if (tcNode->classId == DefaultClass::functionClassId) {
+						tcNode->classDeclaration = detach->classDeclaration;
+					}
+				}
 			}
 			break;
 		}
@@ -858,8 +884,7 @@ ExprNode *SetNode::optimize(in_func) {
 	if (detach->isNullable() && value->classId == DefaultClass::nullClassId) {
 		return this;
 	}
-	if (value->classId == DefaultClass::anyClassId ||
-	    detach->classId == DefaultClass::anyClassId ||
+	if (detach->classId == DefaultClass::anyClassId ||
 	    compile.classes[value->classId]->inheritance.get(detach->classId)) {
 		return this;
 	}
@@ -878,7 +903,6 @@ ExprNode *SetNode::optimize(in_func) {
 				value->throwError("Type mismatch: expected '" +
 				           detach->getClassName(in_data) + "' but found '" +
 				           value->getClassName(in_data) +
-				           (value->isNullable() ? "?" : "") +
 				           "'", "Assigned expression type does not match "
 				           "target variable/property type.", "TYPE_MISMATCH");
 			} else {
@@ -990,6 +1014,7 @@ void SetNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		operator_equal_case(MINUS_EQUAL, MINUS_EQUAL);
 		operator_equal_case(STAR_EQUAL, MUL_EQUAL);
 		operator_equal_case(SLASH_EQUAL, DIVIDE_EQUAL);
+		operator_equal_case(PERCENT_EQUAL, MOD_EQUAL);
 		default: {
 			break;
 			// throwError("Unexpected op "+ Lexer::Token(0,

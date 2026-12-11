@@ -3,20 +3,9 @@ import sys
 import subprocess
 import pytest
 
-if os.path.exists(r"D:\mingw64\bin"):
-    os.add_dll_directory(r"D:\mingw64\bin")
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "../.."))
-PYD_BUILD_DIR = os.path.abspath(os.path.join(PROJECT_ROOT, "build/lib.win-amd64-cpython-313"))
-PYD_P9_DIR = os.path.abspath(os.path.join(PROJECT_ROOT, "build_p9"))
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, PYD_BUILD_DIR)
-if os.path.exists(PYD_P9_DIR):
-    sys.path.insert(0, PYD_P9_DIR)
-
 import autolang
-print(f"Loaded autolang from: {autolang.__file__}")
+
+AUTOLANG_DIR: str = os.path.dirname(os.path.abspath(autolang.__file__))
 
 
 def test_p8_minimal_when():
@@ -135,10 +124,7 @@ import sys
 if os.path.exists(r"D:\\mingw64\\bin"):
     os.add_dll_directory(r"D:\\mingw64\\bin")
 
-PROJECT_ROOT = r"{PROJECT_ROOT}"
-PYD_BUILD_DIR = r"{PYD_BUILD_DIR}"
-sys.path.insert(0, PROJECT_ROOT)
-sys.path.insert(0, PYD_BUILD_DIR)
+sys.path.insert(0, r"{AUTOLANG_DIR}")
 
 import autolang
 

@@ -74,6 +74,7 @@
 #include "backend/libs/map.hpp"
 #include "backend/libs/set.hpp"
 #include "backend/vm/AVM.hpp"
+#include "frontend/parser/OperatorId.hpp"
 #include "shared/DefaultOperator.hpp"
 #include <chrono>
 #include <functional>
@@ -81,7 +82,104 @@
 
 namespace Autolang {
 
+static inline bool isCompoundAssignOperator(uint8_t tablePos) {
+	return tablePos == OperatorId::OP_PLUS_EQ ||
+	       tablePos == OperatorId::OP_MINUS_EQ ||
+	       tablePos == OperatorId::OP_MUL_EQ ||
+	       tablePos == OperatorId::OP_DIV_EQ ||
+	       tablePos == OperatorId::OP_MOD_EQ;
+}
+
+static inline AObject *cloneIfPrimitive(ANotifier *notifier, AObject *obj) {
+	switch (obj->type) {
+		case DefaultClass::intClassId: {
+			auto newObj = notifier->createInt(obj->i);
+			newObj->retain();
+			return newObj;
+		}
+		case DefaultClass::floatClassId: {
+			auto newObj = notifier->createFloat(obj->f);
+			newObj->retain();
+			return newObj;
+		}
+		case DefaultClass::charClassId: {
+			auto newObj = notifier->createChar(obj->chr);
+			newObj->retain();
+			return newObj;
+		}
+		default: {
+			obj->retain();
+			return obj;
+		}
+	}
+}
+
+static inline void detachPrimitiveForWrite(ANotifier *notifier,
+                                           AObject *&slotRef) {
+	AObject *slotObj = slotRef;
+	if (!slotObj) {
+		return;
+	}
+	if ((slotObj->flags & AObject::Flags::OBJ_IS_CONST) ||
+	    slotObj->refCount > 1) {
+		AObject *newObj = nullptr;
+		switch (slotObj->type) {
+			case DefaultClass::intClassId:
+				newObj = notifier->createInt(slotObj->i);
+				break;
+			case DefaultClass::floatClassId:
+				newObj = notifier->createFloat(slotObj->f);
+				break;
+			case DefaultClass::charClassId:
+				newObj = notifier->createChar(slotObj->chr);
+				break;
+			default:
+				return;
+		}
+		newObj->retain();
+		notifier->release(slotObj);
+		slotRef = newObj;
+	}
+}
+
 #define DATA_CAL_DATA(opcode, data1, data2)                                    \
+	do_##opcode : {                                                            \
+		uint8_t tablePos = bytecodes[ip++];                                    \
+		AObject *&slot1 = data1[get_u32(bytecodes, ip)];                       \
+		uint32_t idx2 = get_u32(bytecodes, ip);                                \
+		if (!slot1 || !data2[idx2]) {                                          \
+			notifier->throwException("Variable is used before initialization");\
+			goto resumeCallFrame;                                              \
+		}                                                                      \
+		if (isCompoundAssignOperator(tablePos)) {                              \
+			detachPrimitiveForWrite(notifier, slot1);                          \
+			void *outerPtr = pointerVariable;                                  \
+			ClassId outerClassId = pointerClassId;                             \
+			if (slot1->type == DefaultClass::stringClassId ||                  \
+			    (slot1->flags & AObject::Flags::OBJ_IS_ARRAY)) {               \
+				pointerVariable = &slot1;                                      \
+				pointerClassId = slot1->type;                                  \
+			} else {                                                           \
+				pointerVariable = nullptr;                                     \
+				pointerClassId = 0;                                            \
+			}                                                                  \
+			tempAllocateArea[0] = slot1;                                       \
+			tempAllocateArea[1] = data2[idx2];                                 \
+			bool ok = fastOperate<2>(operatorTable[tablePos]);                 \
+			pointerVariable = outerPtr;                                        \
+			pointerClassId = outerClassId;                                     \
+			if (!ok)                                                           \
+				goto resumeCallFrame;                                          \
+			DISPATCH();                                                        \
+		}                                                                      \
+		tempAllocateArea[0] = slot1;                                           \
+		tempAllocateArea[1] = data2[idx2];                                     \
+		if (!fastOperate<2>(operatorTable[tablePos]))                          \
+			goto resumeCallFrame;                                              \
+		DISPATCH();                                                            \
+	}
+
+#define CONST_CAL_DATA(opcode, data1, data2)                                   \
 	do_##opcode : {                                                            \
 		uint8_t tablePos = bytecodes[ip++];                                    \
 		tempAllocateArea[0] = data1[get_u32(bytecodes, ip)];                   \
@@ -104,19 +202,80 @@ namespace Autolang {
 			notifier->throwException("Variable is used before initialization");\
 			goto resumeCallFrame;                                              \
 		}                                                                      \
-		tempAllocateArea[0] =                                                  \
-		    parent->member->data[get_u32(bytecodes, ip)];                      \
-		tempAllocateArea[1] = data2[get_u32(bytecodes, ip)];                   \
-		if (!tempAllocateArea[1]) {                                            \
+		AObject *&slot1 = parent->member->data[get_u32(bytecodes, ip)];        \
+		uint32_t idx2 = get_u32(bytecodes, ip);                                \
+		if (!slot1 || !data2[idx2]) {                                          \
 			notifier->throwException("Variable is used before initialization");\
 			goto resumeCallFrame;                                              \
 		}                                                                      \
+		if (isCompoundAssignOperator(tablePos)) {                              \
+			detachPrimitiveForWrite(notifier, slot1);                          \
+			void *outerPtr = pointerVariable;                                  \
+			ClassId outerClassId = pointerClassId;                             \
+			if (slot1->type == DefaultClass::stringClassId ||                  \
+			    (slot1->flags & AObject::Flags::OBJ_IS_ARRAY)) {               \
+				pointerVariable = &slot1;                                      \
+				pointerClassId = slot1->type;                                  \
+			} else {                                                           \
+				pointerVariable = nullptr;                                     \
+				pointerClassId = 0;                                            \
+			}                                                                  \
+			tempAllocateArea[0] = slot1;                                       \
+			tempAllocateArea[1] = data2[idx2];                                 \
+			bool ok = fastOperate<2>(operatorTable[tablePos]);                 \
+			pointerVariable = outerPtr;                                        \
+			pointerClassId = outerClassId;                                     \
+			if (!ok)                                                           \
+				goto resumeCallFrame;                                          \
+			DISPATCH();                                                        \
+		}                                                                      \
+		tempAllocateArea[0] = slot1;                                           \
+		tempAllocateArea[1] = data2[idx2];                                     \
 		if (!fastOperate<2>(operatorTable[tablePos]))                          \
 			goto resumeCallFrame;                                              \
 		DISPATCH();                                                            \
 	}
 
 #define DATA_CAL_DATA_MEMBER(opcode, data1, data2)                             \
+	do_##opcode : {                                                            \
+		uint8_t tablePos = bytecodes[ip++];                                    \
+		AObject *&slot1 = data1[get_u32(bytecodes, ip)];                       \
+		uint32_t pos = get_u32(bytecodes, ip);                                 \
+		AObject *parent = data2[pos];                                          \
+		if (!parent || !slot1) {                                               \
+			notifier->throwException("Variable is used before initialization");\
+			goto resumeCallFrame;                                              \
+		}                                                                      \
+		uint32_t memberIdx2 = get_u32(bytecodes, ip);                          \
+		if (isCompoundAssignOperator(tablePos)) {                              \
+			detachPrimitiveForWrite(notifier, slot1);                          \
+			void *outerPtr = pointerVariable;                                  \
+			ClassId outerClassId = pointerClassId;                             \
+			if (slot1->type == DefaultClass::stringClassId ||                  \
+			    (slot1->flags & AObject::Flags::OBJ_IS_ARRAY)) {               \
+				pointerVariable = &slot1;                                      \
+				pointerClassId = slot1->type;                                  \
+			} else {                                                           \
+				pointerVariable = nullptr;                                     \
+				pointerClassId = 0;                                            \
+			}                                                                  \
+			tempAllocateArea[0] = slot1;                                       \
+			tempAllocateArea[1] = parent->member->data[memberIdx2];            \
+			bool ok = fastOperate<2>(operatorTable[tablePos]);                 \
+			pointerVariable = outerPtr;                                        \
+			pointerClassId = outerClassId;                                     \
+			if (!ok)                                                           \
+				goto resumeCallFrame;                                          \
+			DISPATCH();                                                        \
+		}                                                                      \
+		tempAllocateArea[0] = slot1;                                           \
+		tempAllocateArea[1] = parent->member->data[memberIdx2];                \
+		if (!fastOperate<2>(operatorTable[tablePos]))                          \
+			goto resumeCallFrame;                                              \
+		DISPATCH();                                                            \
+	}
+
+#define CONST_CAL_DATA_MEMBER(opcode, data1, data2)                            \
 	do_##opcode : {                                                            \
 		uint8_t tablePos = bytecodes[ip++];                                    \
 		tempAllocateArea[0] = data1[get_u32(bytecodes, ip)];                   \
@@ -142,16 +301,37 @@ namespace Autolang {
 			notifier->throwException("Variable is used before initialization");\
 			goto resumeCallFrame;                                              \
 		}                                                                      \
-		tempAllocateArea[0] =                                                  \
-		    parent1->member->data[get_u32(bytecodes, ip)];                     \
+		AObject *&slot1 = parent1->member->data[get_u32(bytecodes, ip)];       \
 		uint32_t pos2 = get_u32(bytecodes, ip);                                \
 		AObject *parent2 = data2[pos2];                                        \
-		if (!parent2) {                                                        \
+		if (!parent2 || !slot1) {                                              \
 			notifier->throwException("Variable is used before initialization");\
 			goto resumeCallFrame;                                              \
 		}                                                                      \
-		tempAllocateArea[1] =                                                  \
-		    parent2->member->data[get_u32(bytecodes, ip)];                     \
+		uint32_t memberIdx2 = get_u32(bytecodes, ip);                          \
+		if (isCompoundAssignOperator(tablePos)) {                              \
+			detachPrimitiveForWrite(notifier, slot1);                          \
+			void *outerPtr = pointerVariable;                                  \
+			ClassId outerClassId = pointerClassId;                             \
+			if (slot1->type == DefaultClass::stringClassId ||                  \
+			    (slot1->flags & AObject::Flags::OBJ_IS_ARRAY)) {               \
+				pointerVariable = &slot1;                                      \
+				pointerClassId = slot1->type;                                  \
+			} else {                                                           \
+				pointerVariable = nullptr;                                     \
+				pointerClassId = 0;                                            \
+			}                                                                  \
+			tempAllocateArea[0] = slot1;                                       \
+			tempAllocateArea[1] = parent2->member->data[memberIdx2];           \
+			bool ok = fastOperate<2>(operatorTable[tablePos]);                 \
+			pointerVariable = outerPtr;                                        \
+			pointerClassId = outerClassId;                                     \
+			if (!ok)                                                           \
+				goto resumeCallFrame;                                          \
+			DISPATCH();                                                        \
+		}                                                                      \
+		tempAllocateArea[0] = slot1;                                           \
+		tempAllocateArea[1] = parent2->member->data[memberIdx2];               \
 		if (!fastOperate<2>(operatorTable[tablePos]))                          \
 			goto resumeCallFrame;                                              \
 		DISPATCH();                                                            \
@@ -344,6 +524,8 @@ resumeCallFrame:;
 				auto obj = stack.pop();
 				data.manager.release(obj);
 			}
+			pointerVariable = currentCallFrame->savedPointerVariable;
+			pointerClassId = currentCallFrame->savedPointerClassId;
 			if (callFrames.getSize() == topCallFrame) {
 				callFrames.pop();
 				state = VMState::ERR;
@@ -665,6 +847,7 @@ resumeCallFrame:;
 			dispatchTable[Autolang::Opcode::MINUS_EQUAL] = &&do_MINUS_EQUAL;
 			dispatchTable[Autolang::Opcode::MUL_EQUAL] = &&do_MUL_EQUAL;
 			dispatchTable[Autolang::Opcode::DIVIDE_EQUAL] = &&do_DIVIDE_EQUAL;
+			dispatchTable[Autolang::Opcode::MOD_EQUAL] = &&do_MOD_EQUAL;
 			dispatchTable[Autolang::Opcode::MOD] = &&do_MOD;
 			dispatchTable[Autolang::Opcode::BITWISE_AND] = &&do_BITWISE_AND;
 			dispatchTable[Autolang::Opcode::BITWISE_OR] = &&do_BITWISE_OR;
@@ -2030,8 +2213,7 @@ resumeCallFrame:;
 			notifier->throwException("Variable is used before initialization");
 			goto resumeCallFrame;
 		}
-		obj->retain();
-		stack.push(obj);
+		stack.push(cloneIfPrimitive(notifier, obj));
 		goto doneReturnFunction;
 	}
 
@@ -2049,8 +2231,7 @@ resumeCallFrame:;
 		}
 		auto obj =
 		    parent->member->data[get_u32(bytecodes, ip)];
-		obj->retain();
-		stack.push(obj);
+		stack.push(cloneIfPrimitive(notifier, obj));
 		goto doneReturnFunction;
 	}
 
@@ -2068,8 +2249,7 @@ resumeCallFrame:;
 		}
 		auto obj =
 		    parent->member->data[get_u32(bytecodes, ip)];
-		obj->retain();
-		stack.push(obj);
+		stack.push(cloneIfPrimitive(notifier, obj));
 		goto doneReturnFunction;
 	}
 
@@ -2355,19 +2535,22 @@ resumeCallFrame:;
 	}
 
 	do_PLUS_PLUS_GLOBAL: {
-		auto obj = globalVariables[get_u32(bytecodes, ip)];
-		if (!obj) {
+		AObject *&slot = globalVariables[get_u32(bytecodes, ip)];
+		if (!slot) {
 			notifier->throwException("Variable is used before initialization");
 			goto resumeCallFrame;
 		}
-		++obj->i;
+		detachPrimitiveForWrite(notifier, slot);
+		++slot->i;
 		DISPATCH();
 	}
 
 	do_PLUS_PLUS_LOCAL: {
 		// if (!operate<Autolang::DefaultFunction::plus_plus, 1>())
 		// 	goto resumeCallFrame;
-		++stackAllocator[get_u32(bytecodes, ip)]->i;
+		AObject *&slot = stackAllocator[get_u32(bytecodes, ip)];
+		detachPrimitiveForWrite(notifier, slot);
+		++slot->i;
 		DISPATCH();
 	}
 
@@ -2393,12 +2576,12 @@ resumeCallFrame:;
 		DATA_CAL_DATA_MEMBER(LOCAL_CAL_LOCAL_MEMBER, stackAllocator,
 		                     stackAllocator)
 
-		DATA_CAL_DATA(CONST_CAL_GLOBAL, data.constPool, globalVariables)
-		DATA_CAL_DATA(CONST_CAL_LOCAL, data.constPool, stackAllocator)
-		DATA_CAL_DATA_MEMBER(CONST_CAL_GLOBAL_MEMBER, data.constPool,
-		                     globalVariables)
-		DATA_CAL_DATA_MEMBER(CONST_CAL_LOCAL_MEMBER, data.constPool,
-		                     stackAllocator)
+		CONST_CAL_DATA(CONST_CAL_GLOBAL, data.constPool, globalVariables)
+		CONST_CAL_DATA(CONST_CAL_LOCAL, data.constPool, stackAllocator)
+		CONST_CAL_DATA_MEMBER(CONST_CAL_GLOBAL_MEMBER, data.constPool,
+		                      globalVariables)
+		CONST_CAL_DATA_MEMBER(CONST_CAL_LOCAL_MEMBER, data.constPool,
+		                      stackAllocator)
 
 		DATA_MEMBER_CAL_DATA(GLOBAL_MEMBER_CAL_GLOBAL, globalVariables,
 		                     globalVariables)
@@ -2581,6 +2764,11 @@ resumeCallFrame:;
 
 	do_DIVIDE_EQUAL:
 		if (!operate<Autolang::DefaultFunction::divide_eq, 2, false>())
+			goto resumeCallFrame;
+		DISPATCH();
+
+	do_MOD_EQUAL:
+		if (!operate<Autolang::DefaultFunction::mod_eq, 2, false>())
 			goto resumeCallFrame;
 		DISPATCH();
 
@@ -2964,6 +3152,8 @@ resumeCallFrame:;
 		stackAllocator.clear(data.manager, currentCallFrame->fromStackAllocator,
 		                     stackAllocator.getTop() +
 		                         currentCallFrame->func->maxDeclaration - 1);
+		pointerVariable = currentCallFrame->savedPointerVariable;
+		pointerClassId = currentCallFrame->savedPointerClassId;
 		if (callFrames.getSize() == topCallFrame) {
 			callFrames.pop();
 			stackAllocator.freeTo(callFrames.getSize() != 0

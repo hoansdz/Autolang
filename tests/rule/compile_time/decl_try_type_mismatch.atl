@@ -1,0 +1,1 @@
+val o: Int = try { "a" } catch (e) { "b" }

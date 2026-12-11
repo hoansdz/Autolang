@@ -1,0 +1,145 @@
+// Tests that must remain valid and keep working correctly
+
+class DeclTypeAnimal {
+    fun speak(): String = "a"
+}
+
+class DeclTypeDog extends DeclTypeAnimal {
+    constructor() {
+        super()
+    }
+    @override
+    fun speak(): String = "d"
+}
+
+class DeclTypeCat extends DeclTypeAnimal {
+    constructor() {
+        super()
+    }
+    @override
+    fun speak(): String = "c"
+}
+
+fun funcReturnFloat(): Float {
+    return if (true) 1 else 2
+}
+
+fun funcArgFloat(x: Float): Float = x
+
+fun funcPickDeclAnimal(b: Bool): DeclTypeAnimal {
+    return if (b) DeclTypeDog() else DeclTypeCat()
+}
+
+fun testDeclTypeKeep() {
+    // 1. Int <-> Float auto-conversion
+    val o1: Float = 1
+    assert(o1 == 1.0)
+    println(o1)
+
+    val x = 1
+    val o2: Float = x
+    assert(o2 == 1.0)
+    println(o2)
+
+    val o3: Int = 1.5
+    assert(o3 == 1)
+    println(o3)
+
+    val o4: Float = if (true) 1 else 2
+    assert(o4 == 1.0)
+    println(o4)
+
+    val o5: Int = if (true) 1.5 else 2.5
+    assert(o5 == 1)
+    println(o5)
+
+    val retF = funcReturnFloat()
+    assert(retF == 1.0)
+    println(retF)
+
+    val argF = funcArgFloat(if (true) 1 else 2)
+    assert(argF == 1.0)
+    println(argF)
+
+    // 2. Smart-cast after 'is'
+    val a: Any = 3
+    if (a is Int) {
+        val oSmart: Int = a
+        assert(oSmart + 1 == 4)
+        println(oSmart + 1)
+    }
+
+    // 3. Explicit cast
+    val oCast: Int = a as Int
+    assert(oCast + 1 == 4)
+    println(oCast + 1)
+
+    // 4. Class inheritance with if, when, try, reassignment, return
+    val oAni: DeclTypeAnimal = if (false) DeclTypeDog() else DeclTypeCat()
+    assert(oAni.speak() == "c")
+    println(oAni.speak())
+
+    val k = 2
+    val oWhenAni: DeclTypeAnimal = when (k) {
+        1 -> DeclTypeDog()
+        else -> DeclTypeCat()
+    }
+    assert(oWhenAni.speak() == "c")
+    println(oWhenAni.speak())
+
+    val oTryAni: DeclTypeAnimal = try { DeclTypeDog() } catch (e) { DeclTypeCat() }
+    assert(oTryAni.speak() == "d")
+    println(oTryAni.speak())
+
+    var oReassignAni: DeclTypeAnimal = DeclTypeDog()
+    oReassignAni = if (true) DeclTypeCat() else DeclTypeDog()
+    assert(oReassignAni.speak() == "c")
+    println(oReassignAni.speak())
+
+    val oPick = funcPickDeclAnimal(false)
+    assert(oPick.speak() == "c")
+    println(oPick.speak())
+
+    // 5. Any and Nullable
+    val oAny1: Any = 1
+    assert(oAny1 == 1)
+    println(oAny1)
+
+    val oAny2: Any = if (false) 1 else "x"
+    assert(oAny2 == "x")
+    println(oAny2)
+
+    val oNullInt: Int? = if (false) 1 else null
+    assert(oNullInt == null)
+    println(oNullInt)
+
+    val m = mapOf(1 to 2)
+    val oMapVal: Int? = m[1]
+    assert(oMapVal == 2)
+    println(oMapVal)
+
+    val oMapNonNull: Int = m[1]!!
+    assert(oMapNonNull == 2)
+    println(oMapNonNull)
+
+    val xs: Array<Any> = [1, "str"]
+    assert(xs.size() == 2)
+    println(xs)
+
+    val rawPayload: Any = 105
+    assert(rawPayload == 105)
+    println(rawPayload)
+
+    val oInferredAny = if (false) 1 else "x"
+    assert(oInferredAny == "x")
+    println(oInferredAny)
+
+    val oSameTypeInt: Int = if (false) 1 else 2
+    assert(oSameTypeInt == 2)
+    println(oSameTypeInt)
+
+    println("Passed testDeclTypeKeep")
+    println("All decl_type_keep tests passed successfully!")
+}
+
+testDeclTypeKeep()

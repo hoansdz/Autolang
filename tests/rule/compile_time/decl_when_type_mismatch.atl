@@ -1,0 +1,5 @@
+val k = 1
+val o: Int = when (k) {
+    1 -> "a"
+    else -> "b"
+}

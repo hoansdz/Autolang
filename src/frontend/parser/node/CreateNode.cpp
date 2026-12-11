@@ -682,7 +682,8 @@ void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack)
 			}
 		}
 
-		clazz->vtable = superClass->vtable;
+		superClassInfo->childClasses.push_back(classId);
+
 		InheritanceBitset funcOverride;
 
 		for (auto &[funcNameId, superFuncHash] : superClassInfo->func) {
@@ -708,48 +709,14 @@ void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack)
 							    "Method in base class is marked @no_override "
 							    "and cannot be redefined.");
 						}
-						ClassId parentId = clazz->parentId;
-						SmallVector<ClassId, 8> visitedParents;
-						visitedParents.push_back(classId);
-						while (parentId != 0 &&
-						       parentId < compile.classes.size() &&
-						       compile.classes[parentId] &&
-						       parentId < context.classInfo.size() &&
-						       context.classInfo[parentId]) {
-							if (std::find(visitedParents.begin(),
-							              visitedParents.end(),
-							              parentId) != visitedParents.end()) {
-								break;
-							}
-							visitedParents.push_back(parentId);
-							auto parentClassInfo = context.classInfo[parentId];
-							auto it1 = parentClassInfo->func.find(funcNameId);
-							if (it1 == parentClassInfo->func.end())
-								break;
-							auto &hashMap = it1->second;
-							auto it2 = hashMap.find(hashValue);
-							if (it2 == hashMap.end())
-								break;
-							auto parentClass = compile.classes[parentId];
-							parentClass->vtable.push_back(offset);
-							if (!parentClass->parentId)
-								break;
-							parentId = parentClass->parentId;
-						}
-						superFuncInfo->virtualPosition = clazz->vtable.size();
 						superFunc->functionFlags |=
 						    FunctionFlags::FUNC_IS_VIRTUAL;
-
-						funcInfo->virtualPosition =
-						    superFuncInfo->virtualPosition;
-						clazz->vtable.push_back(it->second);
-						func->functionFlags |= FunctionFlags::FUNC_IS_VIRTUAL;
-					} else {
-						funcInfo->virtualPosition =
-						    superFuncInfo->virtualPosition;
-						clazz->vtable[funcInfo->virtualPosition] = it->second;
-						func->functionFlags |= FunctionFlags::FUNC_IS_VIRTUAL;
 					}
+					func->functionFlags |= FunctionFlags::FUNC_IS_VIRTUAL;
+					funcInfo->overriddenFuncId = offset;
+					classInfo->overriddenFunctions.emplace_back(it->second,
+					                                            offset);
+
 					funcOverride.resize(superFunc->id + 1);
 					// std::cerr << superFunc->getName(compile) << " & " <<
 					// func->getName(compile) <<
@@ -793,9 +760,124 @@ void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack)
 			}
 		}
 
+		if (context.vtablesBuilt) {
+			for (auto &[childFuncId, baseFuncId] :
+			     classInfo->overriddenFunctions) {
+				auto *baseFuncInfo = context.functionInfo[baseFuncId];
+				if (!baseFuncInfo->hasVirtualPosition && baseFuncInfo->clazz) {
+					ClassId rootClassId = baseFuncInfo->clazz->id;
+					SmallVector<ClassId, 16> subtree;
+					SmallVector<ClassId, 16> stack;
+					stack.push_back(rootClassId);
+					Offset newSlot = superClass->vtable.size();
+					while (!stack.empty()) {
+						ClassId curId = stack.back();
+						stack.pop_back();
+						if (curId == classId ||
+						    curId >= compile.classes.size() ||
+						    !compile.classes[curId] ||
+						    curId >= context.classInfo.size() ||
+						    !context.classInfo[curId]) {
+							continue;
+						}
+						if (std::find(subtree.begin(), subtree.end(), curId) !=
+						    subtree.end()) {
+							continue;
+						}
+						subtree.push_back(curId);
+						auto *curClass = compile.classes[curId];
+						if (curClass->vtable.size() > newSlot) {
+							newSlot = curClass->vtable.size();
+						}
+						auto *curInfo = context.classInfo[curId];
+						for (ClassId childId : curInfo->childClasses) {
+							stack.push_back(childId);
+						}
+					}
+					baseFuncInfo->virtualPosition = newSlot;
+					baseFuncInfo->hasVirtualPosition = true;
+					for (ClassId descId : subtree) {
+						auto *descClass = compile.classes[descId];
+						if (descClass->vtable.size() <= newSlot) {
+							descClass->vtable.resize(newSlot + 1);
+						}
+						descClass->vtable[newSlot] = baseFuncId;
+					}
+				}
+			}
+			buildClassVtable(in_data, classId);
+		}
+
 		superLoadState = SuperLoadState::VISITED;
 		guard.committed = true;
 	}
+}
+
+void buildClassVtable(in_func, ClassId classId) {
+	if (classId >= compile.classes.size() || !compile.classes[classId] ||
+	    classId >= context.classInfo.size() || !context.classInfo[classId]) {
+		return;
+	}
+	auto *clazz = compile.classes[classId];
+	auto *classInfo = context.classInfo[classId];
+	if (classInfo->genericData || classInfo->vtableBuilt) {
+		return;
+	}
+
+	if ((clazz->classFlags & ClassFlags::CLASS_HAS_PARENT) &&
+	    clazz->parentId != 0 && clazz->parentId != classId) {
+		buildClassVtable(in_data, clazz->parentId);
+		auto *superClass = compile.classes[clazz->parentId];
+		clazz->vtable = superClass->vtable;
+	} else {
+		clazz->vtable.clear();
+	}
+
+	auto assignOwnVirtualSlot = [&](FunctionId fid) {
+		if (fid >= compile.functions.size() || !compile.functions[fid] ||
+		    fid >= context.functionInfo.size() || !context.functionInfo[fid]) {
+			return;
+		}
+		auto *func = compile.functions[fid];
+		auto *funcInfo = context.functionInfo[fid];
+		if (funcInfo->clazz != clazz) {
+			return;
+		}
+		if ((func->functionFlags & FunctionFlags::FUNC_IS_VIRTUAL) &&
+		    !funcInfo->overriddenFuncId.has_value() &&
+		    !funcInfo->hasVirtualPosition) {
+			funcInfo->virtualPosition = clazz->vtable.size();
+			funcInfo->hasVirtualPosition = true;
+			clazz->vtable.push_back(fid);
+		}
+	};
+
+	for (auto *createFuncNode : classInfo->createFunctionNodes) {
+		assignOwnVirtualSlot(createFuncNode->id);
+	}
+	for (auto &[funcNameId, funcHash] : classInfo->func) {
+		for (auto &[_, fid] : funcHash) {
+			assignOwnVirtualSlot(fid);
+		}
+	}
+
+	for (auto &[childFuncId, baseFuncId] : classInfo->overriddenFunctions) {
+		auto *baseFuncInfo = context.functionInfo[baseFuncId];
+		auto *childFuncInfo = context.functionInfo[childFuncId];
+		if (!baseFuncInfo->hasVirtualPosition) {
+			baseFuncInfo->virtualPosition = clazz->vtable.size();
+			baseFuncInfo->hasVirtualPosition = true;
+		}
+		Offset slot = baseFuncInfo->virtualPosition;
+		childFuncInfo->virtualPosition = slot;
+		childFuncInfo->hasVirtualPosition = true;
+		if (clazz->vtable.size() <= slot) {
+			clazz->vtable.resize(slot + 1);
+		}
+		clazz->vtable[slot] = childFuncId;
+	}
+
+	classInfo->vtableBuilt = true;
 }
 
 } // namespace Autolang

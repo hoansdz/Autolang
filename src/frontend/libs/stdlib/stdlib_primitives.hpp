@@ -238,19 +238,19 @@ class Float {
 	@native("float_with_sign")
 	fun withSign(sign: Int): Float
 
-	@native("float_round_to_int")
+	@native("float_to_int_trunc")
 	fun toInt(): Int
-	@native("float_round_to_long")
+	@native("float_to_int_trunc")
 	fun toLong(): Int
 	@native("identity")
 	fun toFloat(): Float
 	@native("identity")
 	fun toDouble(): Float
-	@native("float_round_to_int")
+	@native("float_to_int_trunc")
 	fun toChar(): Int
-	@native("float_round_to_int")
+	@native("float_to_int_trunc")
 	fun toByte(): Int
-	@native("float_round_to_int")
+	@native("float_to_int_trunc")
 	fun toShort(): Int
 }
 @no_extends

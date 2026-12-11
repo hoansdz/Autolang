@@ -1,0 +1,1 @@
+val o: String = if (true) true else false

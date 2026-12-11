@@ -7,6 +7,19 @@
 
 namespace Autolang {
 
+static void syncLazyFunctionReturnId(in_func, Function *func, FunctionInfo *funcInfo) {
+	if (!func || !funcInfo || !funcInfo->returnClass ||
+	    func->returnId != DefaultClass::nullClassId) {
+		return;
+	}
+	if (!funcInfo->returnClass->classId) {
+		funcInfo->returnClass->template load<true>(in_data);
+	}
+	if (funcInfo->returnClass->classId) {
+		func->returnId = *funcInfo->returnClass->classId;
+	}
+}
+
 ExprNode *FunctionAccessNode::resolve(in_func) {
 	if (caller) {
 		caller = static_cast<HasClassIdNode *>(caller->resolve(in_data));
@@ -90,6 +103,7 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 			funcId = (*funcs[0])[0];
 			auto func = compile.functions[*funcId];
 			auto funcInfo = context.functionInfo[*funcId];
+			syncLazyFunctionReturnId(in_data, func, funcInfo);
 			classDeclaration = context.classDeclarationAllocator.push();
 			classDeclaration->baseClassLexerStringId = nameId;
 			classDeclaration->isGeneric = true;
@@ -179,6 +193,7 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 			auto vecs = funcs[idx];
 			for (auto candidateId : *vecs) {
 				auto func = compile.functions[candidateId];
+				syncLazyFunctionReturnId(in_data, func, context.functionInfo[candidateId]);
 				if (classDeclaration->inputClassId.empty()) {
 					if (matchFuncId) {
 						throwError("Ambiguous function call: overload conflict for '" + func->getName(compile) +

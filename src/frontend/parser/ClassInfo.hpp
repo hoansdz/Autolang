@@ -29,6 +29,9 @@ struct ClassInfo {
 	SmallVector<CreateConstructorNode *, 2> secondaryConstructor;
 	SmallVector<CreateFuncNode *, 8> createFunctionNodes;
 	HashMap<LexerStringId, std::vector<CreateFuncNode *>> genericFunctionMap;
+	SmallVector<ClassId, 4> childClasses;
+	SmallVector<std::pair<FunctionId, FunctionId>, 4> overriddenFunctions;
+	bool vtableBuilt = false;
 	DeclarationNode *declarationThis = nullptr;
 	std::string description;
 

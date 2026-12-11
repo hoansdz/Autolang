@@ -23,6 +23,10 @@ void AVM::run() {
 	mainCallFrame->startStackCount = 0;
 	mainCallFrame->i = 0;
 	mainCallFrame->handlerIndex = 0;
+	mainCallFrame->savedPointerVariable = nullptr;
+	mainCallFrame->savedPointerClassId = 0;
+	pointerVariable = nullptr;
+	pointerClassId = 0;
 #ifdef AUTOLANG_LIMIT_OPCODE
 	currentLimitOpcodeCount = limitOpcodeCount;
 #endif
@@ -133,6 +137,10 @@ bool AVM::callFunction(CallFrame *&currentCallFrame, Function *currentFunction,
 	currentCallFrame->exception = nullptr;
 	currentCallFrame->startStackCount = stack.getSize();
 	currentCallFrame->handlerIndex = data.allHandlers.size();
+	currentCallFrame->savedPointerVariable = pointerVariable;
+	currentCallFrame->savedPointerClassId = pointerClassId;
+	pointerVariable = nullptr;
+	pointerClassId = 0;
 	stackAllocator.setTop(currentCallFrame->fromStackAllocator);
 	uint32_t argumentCount;
 	if constexpr (loadVirtual) {
@@ -196,6 +204,8 @@ bool AVM::callFunction(CallFrame *&currentCallFrame, Function *currentFunction,
 		//           << stackAllocator.getTop() +
 		//                  currentCallFrame->func->maxDeclaration - 1
 		//           << "\n";
+		pointerVariable = currentCallFrame->savedPointerVariable;
+		pointerClassId = currentCallFrame->savedPointerClassId;
 		callFrames.pop();
 		currentCallFrame = callFrames.top();
 		notifier->callFrame = currentCallFrame;
@@ -276,6 +286,10 @@ bool AVM::callFunctionObject(AObject *obj) {
 	currentCallFrame->func = funcObj->function;
 	currentCallFrame->startStackCount = stack.getSize();
 	currentCallFrame->handlerIndex = data.allHandlers.size();
+	currentCallFrame->savedPointerVariable = pointerVariable;
+	currentCallFrame->savedPointerClassId = pointerClassId;
+	pointerVariable = nullptr;
+	pointerClassId = 0;
 	stackAllocator.setTop(fromStackAllocator);
 
 	if (funcObj->function->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
@@ -292,6 +306,8 @@ bool AVM::callFunctionObject(AObject *obj) {
 			object->retain();
 			stack.push(object);
 		}
+		pointerVariable = currentCallFrame->savedPointerVariable;
+		pointerClassId = currentCallFrame->savedPointerClassId;
 		callFrames.pop();
 		currentCallFrame = callFrames.top();
 		notifier->callFrame = currentCallFrame;
@@ -325,6 +341,10 @@ bool AVM::callFunction(Function *currentFunction) {
 	currentCallFrame->func = currentFunction;
 	currentCallFrame->startStackCount = stack.getSize();
 	currentCallFrame->handlerIndex = data.allHandlers.size();
+	currentCallFrame->savedPointerVariable = pointerVariable;
+	currentCallFrame->savedPointerClassId = pointerClassId;
+	pointerVariable = nullptr;
+	pointerClassId = 0;
 	stackAllocator.setTop(currentCallFrame->fromStackAllocator);
 	uint32_t argumentCount = currentFunction->argSize;
 
@@ -366,6 +386,8 @@ bool AVM::callFunction(CallFrame *currentCallFrame, uint32_t argumentCount) {
 		stackAllocator.clear(data.manager, currentCallFrame->fromStackAllocator,
 		                     stackAllocator.getTop() +
 		                         currentCallFrame->func->maxDeclaration - 1);
+		pointerVariable = currentCallFrame->savedPointerVariable;
+		pointerClassId = currentCallFrame->savedPointerClassId;
 		callFrames.pop();
 		currentCallFrame = callFrames.top();
 		notifier->callFrame = currentCallFrame;

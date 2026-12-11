@@ -290,6 +290,12 @@ inline AObject *float_round_to_long(NativeFuncInData) {
 	return notifier.createInt(static_cast<int64_t>(std::round(val)));
 }
 
+inline AObject *float_to_int_trunc(NativeFuncInData) {
+	double val = args[0]->f;
+	if (std::isnan(val)) return notifier.createInt(0);
+	return notifier.createInt(static_cast<int64_t>(std::trunc(val)));
+}
+
 inline AObject *float_round(NativeFuncInData) {
 	return notifier.createFloat(std::round(args[0]->f));
 }

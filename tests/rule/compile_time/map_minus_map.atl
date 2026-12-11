@@ -1,0 +1,4 @@
+val a = mapOf(1 to "a")
+val b = mapOf(2 to "b")
+val c = a - b
+println(c.size())

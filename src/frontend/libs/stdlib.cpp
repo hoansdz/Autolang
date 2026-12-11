@@ -97,6 +97,7 @@ void init(ACompiler &compiler) {
 	         {"float_coerce_at_most", &DefaultFunction::float_coerce_at_most},
 	         {"float_round_to_int", &DefaultFunction::float_round_to_int},
 	         {"float_round_to_long", &DefaultFunction::float_round_to_long},
+	         {"float_to_int_trunc", &DefaultFunction::float_to_int_trunc},
 	         {"float_round", &DefaultFunction::float_round},
 	         {"float_truncate", &DefaultFunction::float_truncate},
 	         {"float_floor", &DefaultFunction::float_floor},

@@ -1,0 +1,19 @@
+class Animal {
+    fun speak(): String = "a"
+}
+class Dog extends Animal {
+    constructor() {
+        super()
+    }
+    @override
+    fun speak(): String = "d"
+}
+class Cat extends Animal {
+    constructor() {
+        super()
+    }
+    @override
+    fun speak(): String = "c"
+}
+val a: Any = Cat()
+val o: Dog = a

@@ -107,7 +107,7 @@ ClassDeclaration *ClassDeclaration::copy(in_func, bool eagerLoad, int depth) {
 		    "Cannot copy class declaration because class not exists", ""
 		    "Ensure target class is declared before copying its declaration");
 	}
-	if (!isGeneric && !isUnresolvedGeneric) {
+	if (!isGeneric && !isUnresolvedGeneric && inputClassId.empty()) {
 		return this;
 	}
 	auto newClassDeclaration = context.classDeclarationAllocator.push();
@@ -115,10 +115,13 @@ ClassDeclaration *ClassDeclaration::copy(in_func, bool eagerLoad, int depth) {
 	newClassDeclaration->isGeneric = isGeneric;
 	newClassDeclaration->mode = mode;
 	newClassDeclaration->line = line;
+	newClassDeclaration->col = col;
+	newClassDeclaration->endLine = endLine;
+	newClassDeclaration->endCol = endCol;
 	newClassDeclaration->nullable = nullable;
 	newClassDeclaration->isGenericDeclaration = isGenericDeclaration;
 	newClassDeclaration->mustInference = mustInference;
-	if (isGeneric || classId == DefaultClass::functionClassId) {
+	if (!inputClassId.empty()) {
 		newClassDeclaration->inputClassId.reserve(inputClassId.size());
 		for (auto *inputClass : inputClassId) {
 			newClassDeclaration->inputClassId.push_back(

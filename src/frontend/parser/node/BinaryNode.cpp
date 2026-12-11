@@ -651,10 +651,13 @@ ExprNode *BinaryNode::optimize(in_func) {
 			    std::vector<HasClassIdNode *>{right}, false,
 			    left->isNullable(), false);
 			callNode->copySpanFrom(this);
-			left = nullptr;
-			right = nullptr;
+			// Chỉ giải phóng left/right sau khi resolve thành công: nếu resolve ném lỗi
+			// (ví dụ không khớp overload) mà đã gán nullptr thì lần resolve lại sau đó
+			// (ví dụ inferGlobalType) sẽ dereference con trỏ null và gây crash.
 			callNode->resolve(in_data);
 			auto optimizedCall = static_cast<HasClassIdNode *>(callNode->optimize(in_data));
+			left = nullptr;
+			right = nullptr;
 			if (optimizedCall) optimizedCall->copySpanFrom(this);
 			if (!isComparisonOp) {
 				return optimizedCall;

@@ -39,6 +39,8 @@ struct CallFrame {
 	uint32_t startStackCount = 0;
 	uint32_t handlerIndex = 0;
 	AObject *exception = nullptr;
+	void *savedPointerVariable = nullptr;
+	ClassId savedPointerClassId = 0;
 };
 
 class ANotifier;

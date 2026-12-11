@@ -461,6 +461,7 @@ void ParserContext::refresh(CompiledProgram &compile) {
 	canBreakContinue = false;
 	justFindStatic = false;
 	isInGeneric = false;
+	vtablesBuilt = false;
 
 	typealiasDepth = 0;
 	typealiasTraceIndex = 0;

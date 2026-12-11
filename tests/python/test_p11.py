@@ -3,22 +3,9 @@ import sys
 import subprocess
 import pytest
 
-if os.path.exists(r"D:\mingw64\bin"):
-    os.add_dll_directory(r"D:\mingw64\bin")
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "../.."))
-PYD_P11_DIR = os.path.abspath(os.path.join(PROJECT_ROOT, "build_p11"))
-
-# Ensure build_p11 is first in sys.path
-sys.path.insert(0, PYD_P11_DIR)
-
 import autolang
 
-print(f"Loaded autolang from: {autolang.__file__}")
-assert os.path.abspath(autolang.__file__).lower().startswith(PYD_P11_DIR.lower()), (
-    f"Must load autolang from {PYD_P11_DIR}, but got {autolang.__file__}"
-)
+AUTOLANG_DIR: str = os.path.dirname(os.path.abspath(autolang.__file__))
 
 
 def _verify_script_subprocess(code: str, timeout: int = 30):
@@ -26,7 +13,7 @@ def _verify_script_subprocess(code: str, timeout: int = 30):
     script = f"""import os, sys
 if os.path.exists(r"D:\\mingw64\\bin"):
     os.add_dll_directory(r"D:\\mingw64\\bin")
-sys.path.insert(0, r"{PYD_P11_DIR}")
+sys.path.insert(0, r"{AUTOLANG_DIR}")
 import autolang
 
 source = '''{code}'''
@@ -54,7 +41,7 @@ def _run_script_subprocess(code: str, timeout: int = 30):
     script = f"""import os, sys
 if os.path.exists(r"D:\\mingw64\\bin"):
     os.add_dll_directory(r"D:\\mingw64\\bin")
-sys.path.insert(0, r"{PYD_P11_DIR}")
+sys.path.insert(0, r"{AUTOLANG_DIR}")
 import autolang
 
 source = '''{code}'''

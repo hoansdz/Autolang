@@ -216,6 +216,7 @@ enum Opcode : uint8_t {
 	UNSAFE_CAST_NULLABLE,
 	FOR_STRING,
 	TO_CHAR,
+	MOD_EQUAL,
 };
 
 }

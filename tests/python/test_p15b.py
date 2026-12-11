@@ -1,25 +1,6 @@
-import os
-import sys
 import pytest
 
-if os.path.exists(r"D:\mingw64\bin"):
-    try:
-        os.add_dll_directory(r"D:\mingw64\bin")
-    except Exception:
-        pass
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-PROJECT_ROOT = os.path.abspath(os.path.join(BASE_DIR, "../.."))
-PYD_P15B_DIR = os.environ.get("AUTOLANG_PYD_DIR") or os.path.abspath(os.path.join(PROJECT_ROOT, "build_p15b"))
-
-sys.path.insert(0, PYD_P15B_DIR)
-
 import autolang
-
-print(f"Loaded autolang from: {autolang.__file__}")
-assert os.path.abspath(autolang.__file__).lower().startswith(PYD_P15B_DIR.lower()), (
-    f"Must load autolang from {PYD_P15B_DIR}, but got {autolang.__file__}"
-)
 
 
 def test_regression_return_listof_void_implicit():

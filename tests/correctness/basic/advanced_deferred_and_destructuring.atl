@@ -225,12 +225,13 @@ fun testAdvancedDestructuringAndPipelines() {
     assert(baseTotal == 1600)
 
     // Calculate item discounts via mapValues with nested tuple destructuring
+    // 180 + 1 + 7 + 24 = 212 (Float.toInt() truncates 7.5 toward zero to 7)
     val discounts = inventory.mapValues { (_, (price, rate)) -> (price * rate).toInt() }
     val totalDiscount = discounts.values.sum()
-    assert(totalDiscount == 213)
+    assert(totalDiscount == 212)
 
     val netPayable = baseTotal - totalDiscount
-    assert(netPayable == 1387)
+    assert(netPayable == 1388)
 
     // 6. Range-based stepping combined with deferred initialization
     val steps = range(0, 10, 2) // [0, 2, 4, 6, 8]

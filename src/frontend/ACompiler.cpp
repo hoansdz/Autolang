@@ -647,13 +647,21 @@ void ACompiler::generateBytecodes() {
 		}
 
 		printDebug("Start load virtual");
-		for (size_t i = 0; i < sizeNewClasses; ++i) {
+		for (size_t i = 0; i < context.newClasses.getSize(); ++i) {
 			auto *newClass = context.newClasses[i];
 			auto classInfo = context.classInfo[newClass->classId];
 			if (classInfo->genericData)
 				continue;
 			newClass->loadSuper(in_data);
 		}
+		for (size_t i = 0; i < context.newClasses.getSize(); ++i) {
+			auto *newClass = context.newClasses[i];
+			auto classInfo = context.classInfo[newClass->classId];
+			if (classInfo->genericData)
+				continue;
+			buildClassVtable(in_data, newClass->classId);
+		}
+		context.vtablesBuilt = true;
 
 		printDebug("Validate generic declaration condition");
 		for (auto &[declaration, vec] : context.checkValidateExtends) {
@@ -1756,7 +1764,8 @@ const char *ACompiler::getMemberReturnType(uint32_t member_id) const {
 		if (foundFid) {
 			if (fid < vm.data.functions.size() && vm.data.functions[fid]) {
 				Function *fn = vm.data.functions[fid];
-				if (fn->returnId < vm.data.classes.size() && vm.data.classes[fn->returnId]) {
+				if (fn->returnId != DefaultClass::nullClassId &&
+				    fn->returnId < vm.data.classes.size() && vm.data.classes[fn->returnId]) {
 					return vm.data.stringArena.get(vm.data.classes[fn->returnId]->nameStringOffset);
 				}
 			}
