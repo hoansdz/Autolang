@@ -116,6 +116,11 @@ else()
   target_compile_definitions(autolang_cli PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(autolang_cli PRIVATE autolang_lib)
 
+  if(MSVC)
+    target_link_options(autolang PRIVATE "/STACK:16777216")
+    target_link_options(autolang_cli PRIVATE "/STACK:16777216")
+  endif()
+
   add_library(autolang_cabi STATIC "release/golang/cabi/autolang_cabi.cpp")
   target_compile_definitions(autolang_cabi PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
   target_include_directories(autolang_cabi PUBLIC src release/golang/cabi)

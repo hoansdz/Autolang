@@ -6492,11 +6492,11 @@ while (j < 5000) {
 
 		// 1. Contextual keyword: go_object and host_object allowed as identifiers
 		{
-			Autolang::ACompiler c;
-			bool res = c.compileAndRun(
+			auto c = std::make_unique<Autolang::ACompiler>();
+			bool res = c->compileAndRun(
 			    "ctx_kw.atl",
 			    "val go_object = 10\nval host_object = 20\nassert(go_object + host_object == 30)\n");
-			if (!res || c.hasError() || c.hasException()) {
+			if (!res || c->hasError() || c->hasException()) {
 				ok = false;
 				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: contextual keyword failed\n";
 			}
@@ -6504,15 +6504,15 @@ while (j < 5000) {
 
 		// 2. Reject member variables in @go_object and @host_object classes
 		{
-			Autolang::ACompiler c;
-			bool res = c.compile("go_member_err.atl", "@go_object\nclass BadGo { var x: Int = 1 }\n");
-			if (res || !c.hasError()) {
+			auto c = std::make_unique<Autolang::ACompiler>();
+			bool res = c->compile("go_member_err.atl", "@go_object\nclass BadGo { var x: Int = 1 }\n");
+			if (res || !c->hasError()) {
 				ok = false;
 				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected error for @go_object member\n";
 			}
-			Autolang::ACompiler c2;
-			bool res2 = c2.compile("host_member_err.atl", "@host_object\nclass BadHost { val y: String = \"\" }\n");
-			if (res2 || !c2.hasError()) {
+			auto c2 = std::make_unique<Autolang::ACompiler>();
+			bool res2 = c2->compile("host_member_err.atl", "@host_object\nclass BadHost { val y: String = \"\" }\n");
+			if (res2 || !c2->hasError()) {
 				ok = false;
 				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected error for @host_object member\n";
 			}
@@ -6520,9 +6520,9 @@ while (j < 5000) {
 
 		// 3. Reject direct construction (CLASS_NO_CONSTRUCTOR)
 		{
-			Autolang::ACompiler c;
-			bool res = c.compile("go_ctor_err.atl", "@go_object\nclass NoCtor {}\nval x = NoCtor()\n");
-			if (res || !c.hasError()) {
+			auto c = std::make_unique<Autolang::ACompiler>();
+			bool res = c->compile("go_ctor_err.atl", "@go_object\nclass NoCtor {}\nval x = NoCtor()\n");
+			if (res || !c->hasError()) {
 				ok = false;
 				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected error for direct @go_object constructor\n";
 			}
@@ -6530,8 +6530,8 @@ while (j < 5000) {
 
 		// 4. Lifecycle: hostObjectRelease called exactly once on release/refresh
 		{
-			Autolang::ACompiler c;
-			c.vm.data.manager.hostObjectRelease = [](uintptr_t h) {
+			auto c = std::make_unique<Autolang::ACompiler>();
+			c->vm.data.manager.hostObjectRelease = [](uintptr_t h) {
 				if (h == 1001 || h == 1002) {
 					s_hostReleased++;
 				}
@@ -6546,22 +6546,22 @@ while (j < 5000) {
 			    static_cast<ANativeFunction>([](NativeFuncInData) -> Autolang::AObject * {
 				    return notifier.createInt(static_cast<int64_t>(args[0]->hostHandle));
 			    }));
-			c.registerBuiltInLibrary(
+			c->registerBuiltInLibrary(
 			    "host_test",
 			    "@go_object\nclass Handle {\n@native(\"make_h\")\nstatic fun make(id: Int): Handle\n@native(\"get_h\")\nfun getId(): Int\n}\n",
 			    Autolang::LibraryConfig(true, false, false),
 			    nativeMap);
-			bool res = c.compileAndRun(
+			bool res = c->compileAndRun(
 			    "host_life.atl",
 			    "val a = Handle.make(1001)\n"
 			    "val b = Handle.make(1002)\n"
 			    "assert(a.getId() == 1001)\n"
 			    "assert(b.getId() == 1002)\n");
-			if (!res || c.hasError() || c.hasException()) {
+			if (!res || c->hasError() || c->hasException()) {
 				ok = false;
 				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: runtime handle test failed\n";
 			}
-			c.refresh();
+			c->refresh();
 			if (s_hostReleased != 2) {
 				ok = false;
 				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected 2 releases, got " << s_hostReleased << "\n";
