@@ -27,7 +27,7 @@ jobs:
             target: linux_amd64
             goos: linux
             goarch: amd64
-          - os: macos-13
+          - os: macos-15-intel
             target: darwin_amd64
             goos: darwin
             goarch: amd64
