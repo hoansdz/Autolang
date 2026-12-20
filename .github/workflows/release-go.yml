@@ -81,7 +81,13 @@ jobs:
         run: |
           cmake -S . -B build \
             -DCMAKE_BUILD_TYPE=Release \
-            -DFETCHCONTENT_UPDATES_DISCONNECTED=OFF
+            -DFETCHCONTENT_UPDATES_DISCONNECTED=OFF \
+            -DCURL_ZLIB=OFF \
+            -DUSE_LIBIDN2=OFF \
+            -DCURL_USE_LIBPSL=OFF \
+            -DCURL_USE_LIBSSH2=OFF \
+            -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF
           cmake --build build --config Release --target autolang_cabi --parallel 2
 
       - name: Stage prebuilt static libraries
