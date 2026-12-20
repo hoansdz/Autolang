@@ -6,7 +6,6 @@ fun testRepeatClosure() {
         sum = sum + i
     }
     assert(sum == 10, "Test 1: repeat closure mutate failed, expected 10, got: " + sum.toString())
-    println("Test 1 passed")
 }
 
 fun testNestedClosure() {
@@ -25,7 +24,6 @@ fun testNestedClosure() {
     }
     nested()
     assert(counter == 115, "Test 2: nested lambda mutate failed")
-    println("Test 2 passed")
 }
 
 fun testMultipleClosuresSharing() {
@@ -37,7 +35,6 @@ fun testMultipleClosuresSharing() {
     assert(balance == 150, "Test 3: deposit failed")
     withdraw(30)
     assert(balance == 120, "Test 3: withdraw failed")
-    println("Test 3 passed")
 }
 
 fun testLocalStringAndFloat() {
@@ -50,7 +47,6 @@ fun testLocalStringAndFloat() {
     val addFloat = { f: Float -> valFloat = valFloat + f }
     addFloat(2.5)
     assert(valFloat == 4.0, "Test 4: float mutate failed")
-    println("Test 4 passed")
 }
 
 fun makeCounter(): () -> Int {
@@ -70,7 +66,6 @@ fun testClosureEscaping() {
     val c2 = makeCounter()
     assert(c2() == 1)
     assert(c1() == 4)
-    println("Test 5 (closure escaping) passed")
 }
 
 fun makeSharedCounter(): CounterPair {
@@ -89,7 +84,6 @@ fun testSharedEscapedClosures() {
     assert(pair.inc() == 1)
     assert(pair.inc() == 2)
     assert(pair.get() == 2)
-    println("Test 6 (shared escaping) passed")
 }
 
 fun testCompoundOperators() {
@@ -105,7 +99,6 @@ fun testCompoundOperators() {
     }
     ops()
     assert(x == 4)
-    println("Test 7 (compound operators) passed")
 }
 
 fun testClosureMutate() {

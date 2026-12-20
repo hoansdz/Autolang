@@ -57,7 +57,9 @@ ExprNode *UnknowNode::resolve(in_func) {
 	{
 		auto it = context.defaultClassMap.find(nameId);
 		if (it != context.defaultClassMap.end()) {
-			auto result = context.classAccessPool.push(line, it->second, this->explicitNullable);
+			auto result = context.classAccessPool.push(
+			    line, it->second, this->explicitNullable,
+			    nameId == lexerIdUnit && !this->explicitNullable);
 			result->copySpanFrom(this);
 			return result;
 		}
@@ -331,6 +333,21 @@ void UnknowNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	throwError("Cannot generate bytecode for unresolved 'UnknownNode'", "Ensure all symbols and variables are properly declared and resolved during static analysis before bytecode compilation.");
 }
 
+void ClassAccessNode::throwCannotUseAsValue(in_func) {
+	std::string className = (classId < compile.classes.size() && compile.classes[classId])
+	                            ? compile.classes[classId]->getName(compile)
+	                            : "Unknown";
+	throwError("Class '" + className + "' cannot be used as a value",
+	           "Instantiate the class (e.g. '" + className + "(...)') or access a static member (e.g. '" + className + ".member').");
+}
+
+ExprNode *ClassAccessNode::optimize(in_func) {
+	if (isUnit) {
+		return this;
+	}
+	throwCannotUseAsValue(in_data);
+}
+
 ExprNode *WhileNode::resolve(in_func) {
 	condition = static_cast<HasClassIdNode *>(condition->resolve(in_data));
 	for (auto &cast : trueCasts) cast.apply();
@@ -601,6 +618,16 @@ ExprNode *ReturnNode::optimize(in_func) {
 				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 				break;
 			}
+			case NodeType::NULL_COALESCING: {
+				if (value->classId == DefaultClass::nullClassId &&
+				    func->returnId != DefaultClass::nullClassId &&
+				    func->returnId != DefaultClass::anyClassId &&
+				    func->returnId != DefaultClass::voidClassId) {
+					value->classId = func->returnId;
+				}
+				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+				break;
+			}
 			// case NodeType::VAR:
 			// case NodeType::GET_PROP: {
 			// 	auto node = static_cast<AccessNode *>(value);
@@ -614,6 +641,11 @@ ExprNode *ReturnNode::optimize(in_func) {
 		// Marks auto
 		switch (func->returnId) {
 			case DefaultClass::anyClassId: {
+				if (value->classId == DefaultClass::voidClassId &&
+				    !value->isNeverReturns()) {
+					throwError("Cannot cast Void to Any",
+					           "Ensure returned expression type matches or can be cast to the declared function return type.");
+				}
 				return this;
 			}
 			case DefaultClass::nullClassId: {

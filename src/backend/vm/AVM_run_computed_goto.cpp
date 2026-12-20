@@ -862,11 +862,25 @@ resumeCallFrame:;
 		                              std::to_string(limitOpcodeCount) + ")"); \
 		goto resumeCallFrame;                                                  \
 	}                                                                          \
+	if (data.manager.areaAllocator.changedMemory) {                            \
+		if (!data.manager.checkAndCollectIfNeeded(0)) {                        \
+			notifier->throwMemoryLimitExceeded();                              \
+			goto resumeCallFrame;                                              \
+		}                                                                      \
+		data.manager.areaAllocator.changedMemory = false;                      \
+	}                                                                          \
 	goto *dispatchTable[bytecodes[ip++]]
 #else
 #define DISPATCH()                                                             \
 	if (ip >= size)                                                            \
 		goto endFunction;                                                      \
+	if (data.manager.areaAllocator.changedMemory) {                            \
+		if (!data.manager.checkAndCollectIfNeeded(0)) {                        \
+			notifier->throwMemoryLimitExceeded();                              \
+			goto resumeCallFrame;                                              \
+		}                                                                      \
+		data.manager.areaAllocator.changedMemory = false;                      \
+	}                                                                          \
 	goto *dispatchTable[bytecodes[ip++]]
 #endif
 
@@ -1003,13 +1017,20 @@ resumeCallFrame:;
 			}
 		};
 		if (*iterator == DefaultClass::nullObject) {
+			if (*container != nullptr) {
+				data.manager.release(*container);
+				*container = nullptr;
+			}
 			if (list->array->size == 0) {
+				data.manager.release(list);
 				ip = get_u32(bytecodes, ip);
 				DISPATCH();
 			}
 			*iterator = data.manager.createIntObject(0);
+			(*iterator)->retain();
 			*container = getElement(0);
 			(*container)->retain();
+			data.manager.release(list);
 			ip += 4;
 			DISPATCH();
 		}
@@ -1019,11 +1040,13 @@ resumeCallFrame:;
 		if (list->array->size == newIndex) {
 			data.manager.release(*iterator);
 			*iterator = nullptr;
+			data.manager.release(list);
 			ip = get_u32(bytecodes, ip);
 			DISPATCH();
 		}
 		*container = getElement(newIndex);
 		(*container)->retain();
+		data.manager.release(list);
 		ip += 4;
 		DISPATCH();
 	}
@@ -1043,13 +1066,20 @@ resumeCallFrame:;
 		AString *str = (strObj && strObj->type == DefaultClass::stringClassId) ? strObj->str : nullptr;
 		uint32_t strLen = str ? str->size : 0;
 		if (*iterator == DefaultClass::nullObject) {
+			if (*container != nullptr) {
+				data.manager.release(*container);
+				*container = nullptr;
+			}
 			if (strLen == 0) {
+				data.manager.release(strObj);
 				ip = get_u32(bytecodes, ip);
 				DISPATCH();
 			}
 			*iterator = data.manager.createIntObject(0);
+			(*iterator)->retain();
 			*container = notifier->createString(AString::from(str->data[0]));
 			(*container)->retain();
+			data.manager.release(strObj);
 			ip += 4;
 			DISPATCH();
 		}
@@ -1059,11 +1089,13 @@ resumeCallFrame:;
 		if (newIndex >= strLen) {
 			data.manager.release(*iterator);
 			*iterator = nullptr;
+			data.manager.release(strObj);
 			ip = get_u32(bytecodes, ip);
 			DISPATCH();
 		}
 		*container = notifier->createString(AString::from(str->data[newIndex]));
 		(*container)->retain();
+		data.manager.release(strObj);
 		ip += 4;
 		DISPATCH();
 	}
@@ -1089,6 +1121,10 @@ resumeCallFrame:;
 				auto set = static_cast<Autolang::Libs::set::IntHashSet *>(
 				    unorderedSetData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (set->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1103,6 +1139,7 @@ resumeCallFrame:;
 						        Autolang::Libs::set::IntHashSet::iterator *>(
 						        unorderedSetData);
 					    });
+					(*iterator)->retain();
 					*container = notifier->createInt(**it);
 					(*container)->retain();
 					ip += 4;
@@ -1130,6 +1167,10 @@ resumeCallFrame:;
 				auto set = static_cast<Autolang::Libs::set::FloatHashSet *>(
 				    unorderedSetData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (set->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1144,6 +1185,7 @@ resumeCallFrame:;
 						        Autolang::Libs::set::FloatHashSet::iterator *>(
 						        unorderedSetData);
 					    });
+					(*iterator)->retain();
 					*container = notifier->createFloat(**it);
 					(*container)->retain();
 					ip += 4;
@@ -1171,6 +1213,10 @@ resumeCallFrame:;
 				auto set = static_cast<Autolang::Libs::set::StringHashSet *>(
 				    unorderedSetData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (set->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1185,6 +1231,7 @@ resumeCallFrame:;
 						        Autolang::Libs::set::StringHashSet::iterator *>(
 						        unorderedSetData);
 					    });
+					(*iterator)->retain();
 					*container = **it;
 					(*container)->retain();
 					ip += 4;
@@ -1212,6 +1259,10 @@ resumeCallFrame:;
 				auto set = static_cast<Autolang::Libs::set::ObjectHashSet *>(
 				    unorderedSetData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (set->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1226,6 +1277,7 @@ resumeCallFrame:;
 						        Autolang::Libs::set::ObjectHashSet::iterator *>(
 						        unorderedSetData);
 					    });
+					(*iterator)->retain();
 					*container = **it;
 					(*container)->retain();
 					ip += 4;
@@ -1250,6 +1302,7 @@ resumeCallFrame:;
 			}
 		}
 
+		data.manager.release(setObject);
 		DISPATCH();
 	}
 
@@ -1273,6 +1326,10 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::IntHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1286,6 +1343,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::IntHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*container = notifier->createInt((*itPtr)->first);
 					(*container)->retain();
 					ip += 4;
@@ -1313,6 +1371,10 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::FloatHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1326,6 +1388,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::FloatHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*container = notifier->createFloat((*itPtr)->first);
 					(*container)->retain();
 					ip += 4;
@@ -1353,6 +1416,10 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::StringHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1367,6 +1434,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::StringHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*container = (*itPtr)->first;
 					(*container)->retain();
 					ip += 4;
@@ -1394,6 +1462,10 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::ObjectHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*container != nullptr) {
+						data.manager.release(*container);
+						*container = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1408,6 +1480,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::ObjectHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*container = (*itPtr)->first;
 					(*container)->retain();
 					ip += 4;
@@ -1432,6 +1505,7 @@ resumeCallFrame:;
 			}
 		}
 
+		data.manager.release(mapObject);
 		DISPATCH();
 	}
 
@@ -1471,6 +1545,14 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::IntHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*keyContainer != nullptr) {
+						data.manager.release(*keyContainer);
+						*keyContainer = nullptr;
+					}
+					if (*valContainer != nullptr) {
+						data.manager.release(*valContainer);
+						*valContainer = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1484,6 +1566,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::IntHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*keyContainer = notifier->createInt((*itPtr)->first);
 					(*keyContainer)->retain();
 					*valContainer = getValObj((*itPtr)->second);
@@ -1517,6 +1600,14 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::FloatHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*keyContainer != nullptr) {
+						data.manager.release(*keyContainer);
+						*keyContainer = nullptr;
+					}
+					if (*valContainer != nullptr) {
+						data.manager.release(*valContainer);
+						*valContainer = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1530,6 +1621,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::FloatHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*keyContainer = notifier->createFloat((*itPtr)->first);
 					(*keyContainer)->retain();
 					*valContainer = getValObj((*itPtr)->second);
@@ -1563,6 +1655,14 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::StringHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*keyContainer != nullptr) {
+						data.manager.release(*keyContainer);
+						*keyContainer = nullptr;
+					}
+					if (*valContainer != nullptr) {
+						data.manager.release(*valContainer);
+						*valContainer = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1577,6 +1677,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::StringHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*keyContainer = (*itPtr)->first;
 					(*keyContainer)->retain();
 					*valContainer = getValObj((*itPtr)->second);
@@ -1610,6 +1711,14 @@ resumeCallFrame:;
 				auto map = static_cast<Autolang::Libs::map::ObjectHashMap *>(
 				    hashMapData->data);
 				if (*iterator == DefaultClass::nullObject) {
+					if (*keyContainer != nullptr) {
+						data.manager.release(*keyContainer);
+						*keyContainer = nullptr;
+					}
+					if (*valContainer != nullptr) {
+						data.manager.release(*valContainer);
+						*valContainer = nullptr;
+					}
 					if (map->empty()) {
 						ip = get_u32(bytecodes, ip);
 						break;
@@ -1624,6 +1733,7 @@ resumeCallFrame:;
 						        Autolang::Libs::map::ObjectHashMap::iterator *>(
 						        data);
 					    });
+					(*iterator)->retain();
 					*keyContainer = (*itPtr)->first;
 					(*keyContainer)->retain();
 					*valContainer = getValObj((*itPtr)->second);
@@ -1654,6 +1764,7 @@ resumeCallFrame:;
 			}
 		}
 
+		data.manager.release(mapObject);
 		DISPATCH();
 	}
 

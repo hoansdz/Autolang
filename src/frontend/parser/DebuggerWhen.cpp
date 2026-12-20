@@ -6,6 +6,32 @@
 
 namespace Autolang {
 
+static bool isBooleanBinaryCondition(HasClassIdNode *node) {
+	if (!node || node->kind != NodeType::BINARY) {
+		return false;
+	}
+	auto *bin = static_cast<BinaryNode *>(node);
+	switch (bin->op) {
+		case Lexer::TokenType::IS:
+		case Lexer::TokenType::NOT_IS:
+		case Lexer::TokenType::IN_:
+		case Lexer::TokenType::NOT_IN:
+		case Lexer::TokenType::EQEQ:
+		case Lexer::TokenType::NOTEQ:
+		case Lexer::TokenType::EQEQEQ:
+		case Lexer::TokenType::NOTEQEQ:
+		case Lexer::TokenType::LTE:
+		case Lexer::TokenType::GTE:
+		case Lexer::TokenType::LT:
+		case Lexer::TokenType::GT:
+		case Lexer::TokenType::OR_OR:
+		case Lexer::TokenType::AND_AND:
+			return true;
+		default:
+			return false;
+	}
+}
+
 HasClassIdNode *loadWhenExpression(in_func, size_t &i, HasClassIdNode *value) {
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
@@ -39,7 +65,7 @@ HasClassIdNode *loadWhenExpression(in_func, size_t &i, HasClassIdNode *value) {
 		}
 		default: {
 			auto condition = loadExpression(in_data, 0, i);
-			if (!value || condition->kind == NodeType::BINARY) {
+			if (!value || isBooleanBinaryCondition(condition)) {
 				return condition;
 			}
 			auto bin = context.binaryNodePool.push(

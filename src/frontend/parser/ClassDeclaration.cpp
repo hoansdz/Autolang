@@ -179,6 +179,16 @@ void ClassDeclaration::onLoadTypealias(in_func, TypealiasData *typealias) {
 						newClassDeclaration->classId = inputClassId;
 						newClassDeclaration->nullable = inputClass->nullable;
 						newClassDeclaration->line = genericDeclaration->line;
+						newClassDeclaration->isGeneric = true;
+						if (inputClass->baseClassLexerStringId != 0) {
+							newClassDeclaration->baseClassLexerStringId = inputClass->baseClassLexerStringId;
+						} else {
+							ClassId nameClassId = (compile.classes[inputClassId]->genericBaseClassId != 0)
+							    ? compile.classes[inputClassId]->genericBaseClassId
+							    : inputClassId;
+							newClassDeclaration->baseClassLexerStringId = context.createLexerStringIfNotExists(
+							    compile.classes[nameClassId]->getName(compile));
+						}
 						if (!inputClass->inputClassId.empty()) {
 							newClassDeclaration->inputClassId.reserve(
 							    inputClass->inputClassId.size());

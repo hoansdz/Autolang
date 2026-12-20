@@ -7,6 +7,7 @@
 #include "backend/vm/ANotifier.hpp"
 #include "shared/AString.hpp"
 #include "shared/DefaultClass.hpp"
+#include "shared/UnicodeCase.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -511,14 +512,12 @@ inline AObject *char_code(NativeFuncInData) {
 
 inline AObject *char_uppercase_char(NativeFuncInData) {
 	AChar c = args[0]->chr;
-	if (c >= 'a' && c <= 'z') c -= 32;
-	return notifier.createChar(c);
+	return notifier.createChar(UnicodeCase::toUpper(c));
 }
 
 inline AObject *char_lowercase_char(NativeFuncInData) {
 	AChar c = args[0]->chr;
-	if (c >= 'A' && c <= 'Z') c += 32;
-	return notifier.createChar(c);
+	return notifier.createChar(UnicodeCase::toLower(c));
 }
 
 inline AObject *identity(NativeFuncInData) {
@@ -547,12 +546,12 @@ inline AObject *int_is_whitespace(NativeFuncInData) {
 
 inline AObject *int_is_uppercase(NativeFuncInData) {
 	int64_t v = args[0]->i;
-	return notifier.createBool(v >= 65 && v <= 90);
+	return notifier.createBool(v >= 0 && UnicodeCase::isUpper(static_cast<uint32_t>(v)));
 }
 
 inline AObject *int_is_lowercase(NativeFuncInData) {
 	int64_t v = args[0]->i;
-	return notifier.createBool(v >= 97 && v <= 122);
+	return notifier.createBool(v >= 0 && UnicodeCase::isLower(static_cast<uint32_t>(v)));
 }
 
 inline AObject *int_digit_to_int(NativeFuncInData) {
@@ -574,24 +573,24 @@ inline AObject *int_digit_to_int_or_null(NativeFuncInData) {
 
 inline AObject *int_uppercase_char(NativeFuncInData) {
 	int64_t v = args[0]->i;
-	return notifier.createInt((v >= 97 && v <= 122) ? (v - 32) : v);
+	return notifier.createInt(v >= 0 ? static_cast<int64_t>(UnicodeCase::toUpper(static_cast<uint32_t>(v))) : v);
 }
 
 inline AObject *int_lowercase_char(NativeFuncInData) {
 	int64_t v = args[0]->i;
-	return notifier.createInt((v >= 65 && v <= 90) ? (v + 32) : v);
+	return notifier.createInt(v >= 0 ? static_cast<int64_t>(UnicodeCase::toLower(static_cast<uint32_t>(v))) : v);
 }
 
 inline AObject *int_uppercase_string(NativeFuncInData) {
 	int64_t v = args[0]->i;
-	int64_t up = (v >= 97 && v <= 122) ? (v - 32) : v;
+	int64_t up = v >= 0 ? static_cast<int64_t>(UnicodeCase::toUpper(static_cast<uint32_t>(v))) : v;
 	std::string s = AString::codePointToUtf8(static_cast<AChar>(up));
 	return notifier.createString(AString::from(s));
 }
 
 inline AObject *int_lowercase_string(NativeFuncInData) {
 	int64_t v = args[0]->i;
-	int64_t low = (v >= 65 && v <= 90) ? (v + 32) : v;
+	int64_t low = v >= 0 ? static_cast<int64_t>(UnicodeCase::toLower(static_cast<uint32_t>(v))) : v;
 	std::string s = AString::codePointToUtf8(static_cast<AChar>(low));
 	return notifier.createString(AString::from(s));
 }
@@ -629,12 +628,12 @@ inline AObject *char_is_whitespace(NativeFuncInData) {
 
 inline AObject *char_is_uppercase(NativeFuncInData) {
 	AChar c = args[0]->chr;
-	return notifier.createBool(c >= 65 && c <= 90);
+	return notifier.createBool(UnicodeCase::isUpper(c));
 }
 
 inline AObject *char_is_lowercase(NativeFuncInData) {
 	AChar c = args[0]->chr;
-	return notifier.createBool(c >= 97 && c <= 122);
+	return notifier.createBool(UnicodeCase::isLower(c));
 }
 
 inline AObject *char_digit_to_int(NativeFuncInData) {
@@ -655,15 +654,13 @@ inline AObject *char_digit_to_int_or_null(NativeFuncInData) {
 }
 
 inline AObject *char_uppercase_string(NativeFuncInData) {
-	AChar c = args[0]->chr;
-	if (c >= 'a' && c <= 'z') c -= 32;
+	AChar c = UnicodeCase::toUpper(args[0]->chr);
 	std::string s = AString::codePointToUtf8(c);
 	return notifier.createString(AString::from(s));
 }
 
 inline AObject *char_lowercase_string(NativeFuncInData) {
-	AChar c = args[0]->chr;
-	if (c >= 'A' && c <= 'Z') c += 32;
+	AChar c = UnicodeCase::toLower(args[0]->chr);
 	std::string s = AString::codePointToUtf8(c);
 	return notifier.createString(AString::from(s));
 }

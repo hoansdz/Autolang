@@ -89,6 +89,8 @@ template <size_t size> class AreaAllocator {
 		changedMemory = true;
 	}
 
+	inline AreaChunk *getHead() const { return head; }
+
 	void destroy(ANotifier &notifier);
 };
 

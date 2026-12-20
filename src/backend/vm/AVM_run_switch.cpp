@@ -520,8 +520,7 @@ resumeCallFrame:;
 				}
 			}
 			if (data.manager.areaAllocator.changedMemory) {
-				if (data.manager.getCurrentManagedMemory() >
-				    data.manager.getMaxManagedMemory()) {
+				if (!data.manager.checkAndCollectIfNeeded(0)) {
 					notifier->throwMemoryLimitExceeded();
 					goto resumeCallFrame;
 				}
@@ -650,13 +649,20 @@ resumeCallFrame:;
 						}
 					};
 					if (*iterator == DefaultClass::nullObject) {
+						if (*container != nullptr) {
+							data.manager.release(*container);
+							*container = nullptr;
+						}
 						if (list->array->size == 0) {
+							data.manager.release(list);
 							i = get_u32(bytecodes, i);
 							break;
 						}
 						*iterator = data.manager.createIntObject(0);
+						(*iterator)->retain();
 						*container = getElement(0);
 						(*container)->retain();
+						data.manager.release(list);
 						i += 4;
 						break;
 					}
@@ -666,11 +672,13 @@ resumeCallFrame:;
 					if (list->array->size == newIndex) {
 						data.manager.release(*iterator);
 						*iterator = nullptr;
+						data.manager.release(list);
 						i = get_u32(bytecodes, i);
 						break;
 					}
 					*container = getElement(newIndex);
 					(*container)->retain();
+					data.manager.release(list);
 					i += 4;
 					break;
 				}
@@ -689,13 +697,20 @@ resumeCallFrame:;
 					AString *str = (strObj && strObj->type == DefaultClass::stringClassId) ? strObj->str : nullptr;
 					uint32_t strLen = str ? str->size : 0;
 					if (*iterator == DefaultClass::nullObject) {
+						if (*container != nullptr) {
+							data.manager.release(*container);
+							*container = nullptr;
+						}
 						if (strLen == 0) {
+							data.manager.release(strObj);
 							i = get_u32(bytecodes, i);
 							break;
 						}
 						*iterator = data.manager.createIntObject(0);
+						(*iterator)->retain();
 						*container = notifier->createString(AString::from(str->data[0]));
 						(*container)->retain();
+						data.manager.release(strObj);
 						i += 4;
 						break;
 					}
@@ -705,11 +720,13 @@ resumeCallFrame:;
 					if (newIndex >= strLen) {
 						data.manager.release(*iterator);
 						*iterator = nullptr;
+						data.manager.release(strObj);
 						i = get_u32(bytecodes, i);
 						break;
 					}
 					*container = notifier->createString(AString::from(str->data[newIndex]));
 					(*container)->retain();
+					data.manager.release(strObj);
 					i += 4;
 					break;
 				}
@@ -735,6 +752,10 @@ resumeCallFrame:;
 							    static_cast<Autolang::Libs::set::IntHashSet *>(
 							        unorderedSetData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (set->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -749,6 +770,7 @@ resumeCallFrame:;
 									        Autolang::Libs::set::IntHashSet::
 									            iterator *>(unorderedSetData);
 								    });
+								(*iterator)->retain();
 								*container = notifier->createInt(**it);
 								(*container)->retain();
 								i += 4;
@@ -777,6 +799,10 @@ resumeCallFrame:;
 							    Autolang::Libs::set::FloatHashSet *>(
 							    unorderedSetData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (set->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -791,6 +817,7 @@ resumeCallFrame:;
 									        Autolang::Libs::set::FloatHashSet::
 									            iterator *>(unorderedSetData);
 								    });
+								(*iterator)->retain();
 								*container = notifier->createFloat(**it);
 								(*container)->retain();
 								i += 4;
@@ -819,6 +846,10 @@ resumeCallFrame:;
 							    Autolang::Libs::set::StringHashSet *>(
 							    unorderedSetData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (set->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -833,6 +864,7 @@ resumeCallFrame:;
 									        Autolang::Libs::set::StringHashSet::
 									            iterator *>(unorderedSetData);
 								    });
+								(*iterator)->retain();
 								*container = **it;
 								(*container)->retain();
 								i += 4;
@@ -861,6 +893,10 @@ resumeCallFrame:;
 							    Autolang::Libs::set::ObjectHashSet *>(
 							    unorderedSetData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (set->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -875,6 +911,7 @@ resumeCallFrame:;
 									        Autolang::Libs::set::ObjectHashSet::
 									            iterator *>(unorderedSetData);
 								    });
+								(*iterator)->retain();
 								*container = **it;
 								(*container)->retain();
 								i += 4;
@@ -898,7 +935,7 @@ resumeCallFrame:;
 							break;
 						}
 					}
-
+					data.manager.release(setObject);
 					break;
 				}
 				case Autolang::Opcode::FOR_MAP_KEY: {
@@ -923,6 +960,10 @@ resumeCallFrame:;
 							    static_cast<Autolang::Libs::map::IntHashMap *>(
 							        hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -938,6 +979,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::IntHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*container = notifier->createInt((*itPtr)->first);
 								(*container)->retain();
 								i += 4;
@@ -966,6 +1008,10 @@ resumeCallFrame:;
 							    Autolang::Libs::map::FloatHashMap *>(
 							    hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -980,6 +1026,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::FloatHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*container = notifier->createFloat((*itPtr)->first);
 								(*container)->retain();
 								i += 4;
@@ -1008,6 +1055,10 @@ resumeCallFrame:;
 							    Autolang::Libs::map::StringHashMap *>(
 							    hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -1022,6 +1073,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::StringHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*container = (*itPtr)->first;
 								(*container)->retain();
 								i += 4;
@@ -1050,6 +1102,10 @@ resumeCallFrame:;
 							    Autolang::Libs::map::ObjectHashMap *>(
 							    hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*container != nullptr) {
+									data.manager.release(*container);
+									*container = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -1064,6 +1120,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::ObjectHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*container = (*itPtr)->first;
 								(*container)->retain();
 								i += 4;
@@ -1087,6 +1144,7 @@ resumeCallFrame:;
 							break;
 						}
 					}
+					data.manager.release(mapObject);
 					break;
 				}
 				case Autolang::Opcode::FOR_MAP_KEY_VALUE: {
@@ -1127,6 +1185,14 @@ resumeCallFrame:;
 							    static_cast<Autolang::Libs::map::IntHashMap *>(
 							        hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*keyContainer != nullptr) {
+									data.manager.release(*keyContainer);
+									*keyContainer = nullptr;
+								}
+								if (*valContainer != nullptr) {
+									data.manager.release(*valContainer);
+									*valContainer = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -1142,6 +1208,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::IntHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*keyContainer =
 								    notifier->createInt((*itPtr)->first);
 								(*keyContainer)->retain();
@@ -1177,6 +1244,14 @@ resumeCallFrame:;
 							    Autolang::Libs::map::FloatHashMap *>(
 							    hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*keyContainer != nullptr) {
+									data.manager.release(*keyContainer);
+									*keyContainer = nullptr;
+								}
+								if (*valContainer != nullptr) {
+									data.manager.release(*valContainer);
+									*valContainer = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -1191,6 +1266,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::FloatHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*keyContainer =
 								    notifier->createFloat((*itPtr)->first);
 								(*keyContainer)->retain();
@@ -1226,6 +1302,14 @@ resumeCallFrame:;
 							    Autolang::Libs::map::StringHashMap *>(
 							    hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*keyContainer != nullptr) {
+									data.manager.release(*keyContainer);
+									*keyContainer = nullptr;
+								}
+								if (*valContainer != nullptr) {
+									data.manager.release(*valContainer);
+									*valContainer = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -1240,6 +1324,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::StringHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*keyContainer = (*itPtr)->first;
 								(*keyContainer)->retain();
 								*valContainer = getValObj((*itPtr)->second);
@@ -1274,6 +1359,14 @@ resumeCallFrame:;
 							    Autolang::Libs::map::ObjectHashMap *>(
 							    hashMapData->data);
 							if (*iterator == DefaultClass::nullObject) {
+								if (*keyContainer != nullptr) {
+									data.manager.release(*keyContainer);
+									*keyContainer = nullptr;
+								}
+								if (*valContainer != nullptr) {
+									data.manager.release(*valContainer);
+									*valContainer = nullptr;
+								}
 								if (map->empty()) {
 									i = get_u32(bytecodes, i);
 									break;
@@ -1288,6 +1381,7 @@ resumeCallFrame:;
 									        Autolang::Libs::map::ObjectHashMap::
 									            iterator *>(data);
 								    });
+								(*iterator)->retain();
 								*keyContainer = (*itPtr)->first;
 								(*keyContainer)->retain();
 								*valContainer = getValObj((*itPtr)->second);
@@ -1317,6 +1411,7 @@ resumeCallFrame:;
 							break;
 						}
 					}
+					data.manager.release(mapObject);
 					break;
 				}
 				case Autolang::Opcode::IN_RANGE: {

@@ -457,6 +457,10 @@ ExprNode *CallNode::resolve(in_func) {
 					case lexerIdlistOfNotNull:
 					case lexerIdarrayOfNotNull:
 					case lexerIdmutableListOfNotNull: {
+						if (static_cast<CreateArrayNode *>(resolvedArray)->values.empty() &&
+						    !inputGenericArguments) {
+							return resolvedArray;
+						}
 						auto filterCall = context.callNodePool.push(
 						    line, tokenIndex, context.currentClassId,
 						    static_cast<HasClassIdNode *>(resolvedArray),
@@ -469,6 +473,15 @@ ExprNode *CallNode::resolve(in_func) {
 					}
 					case lexerIdsetOfNotNull:
 					case lexerIdmutableSetOfNotNull: {
+						if (static_cast<CreateArrayNode *>(resolvedArray)->values.empty() &&
+						    !inputGenericArguments) {
+							auto setNode = context.createSetPool.push(
+							    line, nullptr, std::vector<HasClassIdNode *>());
+							setNode->copySpanFrom(this);
+							auto res = setNode->resolve(in_data);
+							if (res) res->copySpanFrom(this);
+							return res;
+						}
 						auto filterCall = context.callNodePool.push(
 						    line, tokenIndex, context.currentClassId,
 						    static_cast<HasClassIdNode *>(resolvedArray),
@@ -716,12 +729,37 @@ ExprNode *CallNode::optimize(in_func) {
 				    line, inputGenericArguments, std::move(vals));
 				arrayNode->copySpanFrom(this);
 				arguments.clear();
+				if (!inputGenericArguments && arrayNode->values.empty() &&
+				    this->classId != DefaultClass::nullClassId &&
+				    this->classId < compile.classes.size() && compile.classes[this->classId]) {
+					ClassId expectedBase = compile.classes[this->classId]->genericBaseClassId;
+					if (checkNameId == lexerIdsetOfNotNull ||
+					    checkNameId == lexerIdmutableSetOfNotNull) {
+						if (expectedBase == DefaultClass::setClassId) {
+							auto setNode = context.createSetPool.push(
+							    line, nullptr, std::vector<HasClassIdNode *>());
+							setNode->copySpanFrom(this);
+							setNode->classId = this->classId;
+							auto res = setNode->optimize(in_data);
+							if (res) res->copySpanFrom(this);
+							return res;
+						}
+					} else if (expectedBase == DefaultClass::arrayClassId) {
+						arrayNode->classId = this->classId;
+					}
+				}
 				auto resolvedArray = arrayNode->resolve(in_data);
 				if (resolvedArray) resolvedArray->copySpanFrom(this);
 				switch (checkNameId) {
 					case lexerIdlistOfNotNull:
 					case lexerIdarrayOfNotNull:
 					case lexerIdmutableListOfNotNull: {
+						if (static_cast<CreateArrayNode *>(resolvedArray)->values.empty() &&
+						    !inputGenericArguments) {
+							auto res = resolvedArray->optimize(in_data);
+							if (res) res->copySpanFrom(this);
+							return res;
+						}
 						auto filterCall = context.callNodePool.push(
 						    line, tokenIndex, context.currentClassId,
 						    static_cast<HasClassIdNode *>(resolvedArray),
@@ -734,6 +772,15 @@ ExprNode *CallNode::optimize(in_func) {
 					}
 					case lexerIdsetOfNotNull:
 					case lexerIdmutableSetOfNotNull: {
+						if (static_cast<CreateArrayNode *>(resolvedArray)->values.empty() &&
+						    !inputGenericArguments) {
+							auto setNode = context.createSetPool.push(
+							    line, nullptr, std::vector<HasClassIdNode *>());
+							setNode->copySpanFrom(this);
+							auto res = setNode->optimize(in_data);
+							if (res) res->copySpanFrom(this);
+							return res;
+						}
 						auto filterCall = context.callNodePool.push(
 						    line, tokenIndex, context.currentClassId,
 						    static_cast<HasClassIdNode *>(resolvedArray),
@@ -769,6 +816,12 @@ ExprNode *CallNode::optimize(in_func) {
 				auto arrayNode = context.createArrayPool.push(
 				    line, inputGenericArguments, std::vector<HasClassIdNode *>());
 				arrayNode->copySpanFrom(this);
+				if (!inputGenericArguments &&
+				    this->classId != DefaultClass::nullClassId &&
+				    this->classId < compile.classes.size() && compile.classes[this->classId] &&
+				    compile.classes[this->classId]->genericBaseClassId == DefaultClass::arrayClassId) {
+					arrayNode->classId = this->classId;
+				}
 				auto res = arrayNode->optimize(in_data);
 				if (res) res->copySpanFrom(this);
 				return res;
@@ -793,6 +846,12 @@ ExprNode *CallNode::optimize(in_func) {
 				    context.createSetPool.push(line, inputGenericArguments, std::move(vals));
 				setNode->copySpanFrom(this);
 				arguments.clear();
+				if (!inputGenericArguments && setNode->values.empty() &&
+				    this->classId != DefaultClass::nullClassId &&
+				    this->classId < compile.classes.size() && compile.classes[this->classId] &&
+				    compile.classes[this->classId]->genericBaseClassId == DefaultClass::setClassId) {
+					setNode->classId = this->classId;
+				}
 				auto res = setNode->optimize(in_data);
 				if (res) res->copySpanFrom(this);
 				return res;
@@ -807,6 +866,12 @@ ExprNode *CallNode::optimize(in_func) {
 				auto setNode = context.createSetPool.push(
 				    line, inputGenericArguments, std::vector<HasClassIdNode *>());
 				setNode->copySpanFrom(this);
+				if (!inputGenericArguments &&
+				    this->classId != DefaultClass::nullClassId &&
+				    this->classId < compile.classes.size() && compile.classes[this->classId] &&
+				    compile.classes[this->classId]->genericBaseClassId == DefaultClass::setClassId) {
+					setNode->classId = this->classId;
+				}
 				auto res = setNode->optimize(in_data);
 				if (res) res->copySpanFrom(this);
 				return res;
@@ -823,6 +888,12 @@ ExprNode *CallNode::optimize(in_func) {
 				    std::vector<
 				        std::pair<HasClassIdNode *, HasClassIdNode *>>());
 				mapNode->copySpanFrom(this);
+				if (!inputGenericArguments &&
+				    this->classId != DefaultClass::nullClassId &&
+				    this->classId < compile.classes.size() && compile.classes[this->classId] &&
+				    compile.classes[this->classId]->genericBaseClassId == DefaultClass::mapClassId) {
+					mapNode->classId = this->classId;
+				}
 				auto res = mapNode->optimize(in_data);
 				if (res) res->copySpanFrom(this);
 				return res;
@@ -844,6 +915,12 @@ ExprNode *CallNode::optimize(in_func) {
 					    std::vector<
 					        std::pair<HasClassIdNode *, HasClassIdNode *>>());
 					mapNode->copySpanFrom(this);
+					if (!inputGenericArguments &&
+					    this->classId != DefaultClass::nullClassId &&
+					    this->classId < compile.classes.size() && compile.classes[this->classId] &&
+					    compile.classes[this->classId]->genericBaseClassId == DefaultClass::mapClassId) {
+						mapNode->classId = this->classId;
+					}
 					auto res = mapNode->optimize(in_data);
 					if (res) res->copySpanFrom(this);
 					return res;
@@ -916,10 +993,14 @@ ExprNode *CallNode::optimize(in_func) {
 		auto argument = arguments[i];
 		switch (argument->kind) {
 			case NodeType::CLASS_ACCESS: {
-				throwError("Cannot input class at parameter " +
-				           std::to_string(i + 1) +
-				           "", "Parameter expects an instance value, not a "
-				           "class type.");
+				argument->optimize(in_data);
+				if (argument->classId == Autolang::DefaultClass::voidClassId) {
+					throwError("Cannot input Void value at parameter " +
+					           std::to_string(i + 1) +
+					           "", "Parameter expects a value-returning "
+					           "expression, not a function that returns Void.");
+				}
+				break;
 			}
 			case NodeType::CALL: {
 				auto callNode = static_cast<CallNode *>(argument);
@@ -933,7 +1014,8 @@ ExprNode *CallNode::optimize(in_func) {
 				}
 				argument = static_cast<HasClassIdNode *>(argument->optimize(in_data));
 				arguments[i] = argument;
-				if (argument->classId == Autolang::DefaultClass::voidClassId) {
+				if (argument->classId == Autolang::DefaultClass::voidClassId &&
+				    !argument->isNeverReturns()) {
 					throwError("Cannot input Void value at parameter " +
 					           std::to_string(i + 1) +
 					           "", "Parameter expects a value-returning "
@@ -959,6 +1041,13 @@ ExprNode *CallNode::optimize(in_func) {
 			default: {
 				argument = static_cast<HasClassIdNode *>(argument->optimize(in_data));
 				arguments[i] = argument;
+				if (argument->classId == Autolang::DefaultClass::voidClassId &&
+				    !argument->isNeverReturns()) {
+					throwError("Cannot input Void value at parameter " +
+					           std::to_string(i + 1) +
+					           "", "Parameter expects a value-returning "
+					           "expression, not a function that returns Void.");
+				}
 				break;
 			}
 		}
@@ -969,7 +1058,9 @@ ExprNode *CallNode::optimize(in_func) {
 	bool mustCheckNullableDot = false;
 	if (caller) {
 		// Caller.funcName() => Class.funcName()
-		caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
+		if (caller->kind != NodeType::CLASS_ACCESS) {
+			caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
+		}
 		if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
 			if (!accessNullable) {
 				mustCheckNullableDot = true;
@@ -1037,6 +1128,9 @@ ExprNode *CallNode::optimize(in_func) {
 		if (nameId == lexerIdlet || nameId == lexerIdalso || nameId == lexerIdapply ||
 		    nameId == lexerIdtakeIf || nameId == lexerIdtakeUnless ||
 		    (nameId == lexerIdrun && !arguments.empty())) {
+			if (caller->kind == NodeType::CLASS_ACCESS) {
+				static_cast<ClassAccessNode *>(caller)->throwCannotUseAsValue(in_data);
+			}
 			if (arguments.size() != 1) {
 				throwError("Invalid call: " + std::string(context.lexerString[nameId]) +
 				           " expects 1 argument (closure), but " +
@@ -2704,7 +2798,7 @@ bool CallNode::match(in_func, MatchOverload &match,
 void CallNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
 	if (funcObject) {
-		if (caller) {
+		if (caller && caller->kind != NodeType::CLASS_ACCESS) {
 			caller->putBytecodes(in_data, bytecodes);
 			if (accessNullable) {
 				assert(context.jumpIfNullNode != nullptr);
@@ -2751,7 +2845,7 @@ void CallNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	if (func->functionFlags & FunctionFlags::FUNC_WAIT_INPUT) {
 		bytecodes.emplace_back(Opcode::WAIT_INPUT);
 	}
-	if (caller) {
+	if (caller && caller->kind != NodeType::CLASS_ACCESS) {
 		caller->putBytecodes(in_data, bytecodes);
 		if (accessNullable) {
 			assert(context.jumpIfNullNode != nullptr);

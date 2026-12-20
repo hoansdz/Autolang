@@ -456,6 +456,22 @@ void ACompiler::generateBytecodes() {
 
 	auto &context = parserContext;
 	auto &compile = vm.data;
+	auto flushDeferredMissingReturnErrors = [&]() {
+		if (context.deferredMissingReturnErrors.empty()) {
+			return;
+		}
+		if (!context.hasError) {
+			context.onlyMissingReturnErrors = true;
+		}
+		auto prevMode = ParserContext::mode;
+		for (const auto &item : context.deferredMissingReturnErrors) {
+			ParserContext::mode = item.mode;
+			context.hasError = true;
+			context.logError(item.error);
+		}
+		ParserContext::mode = prevMode;
+		context.deferredMissingReturnErrors.clear();
+	};
 
 	estimate(in_data, mainSource->lexerContext);
 	// long long line = context.tokens.empty() ? 0 : context.tokens[0].line;
@@ -550,6 +566,7 @@ void ACompiler::generateBytecodes() {
 	//           << " ms" << '\n';
 
 	if (context.hasError) {
+		flushDeferredMissingReturnErrors();
 		state = CompilerState::CT_ERROR;
 		return;
 	}
@@ -712,6 +729,7 @@ void ACompiler::generateBytecodes() {
 			node = node->optimize(in_data);
 		}
 		if (context.hasError) {
+			flushDeferredMissingReturnErrors();
 			state = CompilerState::CT_ERROR;
 			return;
 		}
@@ -854,6 +872,7 @@ void ACompiler::generateBytecodes() {
 		context.currentAllOpcodeLine = &compile.allOpcodeLines;
 		mainFuncInfo->body.optimize(in_data);
 		if (context.hasError) {
+			flushDeferredMissingReturnErrors();
 			state = CompilerState::CT_ERROR;
 			return;
 		}
@@ -898,6 +917,7 @@ void ACompiler::generateBytecodes() {
 			}
 			context.currentClassId = std::nullopt;
 		}
+		flushDeferredMissingReturnErrors();
 		if (context.hasError) {
 			state = CompilerState::CT_ERROR;
 			return;
@@ -1024,6 +1044,7 @@ void ACompiler::generateBytecodes() {
 	//                  .count()
 	//           << " ms" << '\n';
 
+	flushDeferredMissingReturnErrors();
 	if (context.hasError) {
 		state = CompilerState::CT_ERROR;
 		return;
@@ -1221,6 +1242,7 @@ ACompiler::ACompiler(ACompilerConfig config) {
 	parserContext.autoCloseBracketsOnEof = config.autoCloseBracketsOnEof;
 	parserContext.allowImplicitVarDeclaration = config.allowImplicitVarDeclaration;
 	parserContext.outputJsonDiagnostics = config.outputJsonDiagnostics;
+	vm.setEnableGC(config.enableGC);
 
 	Autolang::Libs::stdlib::init(*this);
 	Autolang::DefaultClass::init(*this);
@@ -1308,6 +1330,12 @@ size_t ACompiler::getMaxManagedMemory() { return vm.getMaxManagedMemory(); }
 size_t ACompiler::getCurrentManagedMemory() {
 	return vm.getCurrentManagedMemory();
 }
+
+void ACompiler::setEnableGC(bool enable) { vm.setEnableGC(enable); }
+
+bool ACompiler::getEnableGC() const { return vm.getEnableGC(); }
+
+size_t ACompiler::collectGarbage() { return vm.collectGarbage(); }
 
 void ACompiler::setExecutionTimeoutMs(uint32_t executionTimeoutMs) {
 	vm.setExecutionTimeoutMs(executionTimeoutMs);

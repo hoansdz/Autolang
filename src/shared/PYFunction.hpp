@@ -49,7 +49,7 @@ inline py::object aobjectSetToPy(ANotifier &notifier, AObject *obj) {
 		case DefaultClass::stringClassId: {
 			auto set = static_cast<StringHashSet *>(unorderedSetData->data);
 			for (AObject *v : *set)
-				pySet.add(py::str(v->str->data));
+				pySet.add(py::str(v->str->data, v->str->size));
 			break;
 		}
 		default: {
@@ -84,7 +84,7 @@ inline py::object aobjectMapToPy(ANotifier &notifier, AObject *obj) {
 		case DefaultClass::stringClassId: {
 			auto map = static_cast<StringHashMap *>(hashMapData->data);
 			for (auto &[k, v] : *map)
-				pyDict[py::str(k->str->data)] = aobjectToPy(notifier, v);
+				pyDict[py::str(k->str->data, k->str->size)] = aobjectToPy(notifier, v);
 			break;
 		}
 		default: {
@@ -110,7 +110,7 @@ inline py::object aobjectToPy(ANotifier &notifier, AObject *obj) {
 			return py::float_(obj->f);
 		}
 		case DefaultClass::stringClassId: {
-			return py::str(obj->str->data);
+			return py::str(obj->str->data, obj->str->size);
 		}
 		case DefaultClass::boolClassId: {
 			return py::bool_((bool)obj->b);
@@ -206,7 +206,8 @@ inline AObject *pyArrayToAObject(ANotifier &notifier, const py::object &pyArray,
 	}
 
 	size_t len = py::len(pyArray);
-	AObject *newArr = notifier.createArray(arrayClassId);
+	ClassId storageKey = elemNullable ? DefaultClass::anyClassId : elemClassId;
+	AObject *newArr = notifier.createArray(arrayClassId, storageKey);
 
 	for (size_t i = 0; i < len; ++i) {
 		py::object item = pyArray[py::int_(i)];
@@ -433,6 +434,7 @@ inline AObject *pyObjectToAObject(ANotifier &notifier, const py::object &pyObj,
 				return nullptr;
 			}
 
+			val->retain();
 			newObj->member->data[memberPos] = val;
 		}
 	}
@@ -541,7 +543,7 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 			}
 
 			if (clazz->classFlags & ClassFlags::CLASS_PY_OBJECT) {
-				return notifier.getPyObject(DefaultClass::pyObjectClassId,
+				return notifier.getPyObject(elemClassId,
 				                            new py::object(value));
 			}
 

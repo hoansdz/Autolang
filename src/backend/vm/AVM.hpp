@@ -139,6 +139,16 @@ class AVM {
 		return data.manager.getCurrentManagedMemory();
 	}
 
+	inline void setEnableGC(bool enable) {
+		data.manager.setEnableGC(enable);
+	}
+	inline bool getEnableGC() const {
+		return data.manager.getEnableGC();
+	}
+	inline size_t collectGarbage() {
+		return data.manager.collectGarbage();
+	}
+
 	inline void setExecutionTimeoutMs(uint32_t ms) {
 		executionTimeoutMs = ms;
 	}

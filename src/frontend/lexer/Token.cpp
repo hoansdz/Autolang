@@ -42,6 +42,8 @@ static const HashMap<std::string, TokenType> CAST = {
 #elif __PYBIND11__
     {"py_object", TokenType::PY_OBJECT},
 #endif
+    {"go_object", TokenType::GO_OBJECT},
+    {"host_object", TokenType::HOST_OBJECT},
     {"override", TokenType::OVERRIDE},
     {"no_override", TokenType::NO_OVERRIDE},
     {"no_constructor", TokenType::NO_CONSTRUCTOR},

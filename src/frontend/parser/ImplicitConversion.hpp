@@ -10,7 +10,8 @@
 namespace Autolang {
 
 inline bool canImplicitConvert(in_func, ClassId targetClassId, HasClassIdNode *value) {
-	if (!value || targetClassId == DefaultClass::nullClassId ||
+	if (!value || (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) ||
+	    targetClassId == DefaultClass::nullClassId ||
 	    targetClassId == DefaultClass::voidClassId ||
 	    targetClassId >= compile.classes.size() || !compile.classes[targetClassId]) {
 		return false;
@@ -131,7 +132,8 @@ inline bool canImplicitConvert(in_func, ClassId targetClassId, HasClassIdNode *v
 inline HasClassIdNode *tryImplicitConversion(in_func, ClassId targetClassId,
                                              HasClassIdNode *value, uint32_t line,
                                              std::optional<ClassId> contextCallClassId = std::nullopt) {
-	if (!value || targetClassId == DefaultClass::nullClassId ||
+	if (!value || (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) ||
+	    targetClassId == DefaultClass::nullClassId ||
 	    targetClassId == DefaultClass::voidClassId ||
 	    targetClassId >= compile.classes.size() || !compile.classes[targetClassId]) {
 		return nullptr;

@@ -43,7 +43,7 @@ ExprNode *FunctionAccessNode::copy(in_func) {
 }
 
 ExprNode *FunctionAccessNode::optimize(in_func) {
-	if (caller) {
+	if (caller && caller->kind != NodeType::CLASS_ACCESS) {
 		caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
 	}
 	if (funcId) {

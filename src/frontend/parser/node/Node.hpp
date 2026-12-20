@@ -159,6 +159,8 @@ struct ExprNode {
 		putBytecodes(in_data, bytecodes);
 		return true;
 	}
+	// True for expressions that unconditionally diverge (e.g., throw) and never produce a normal value.
+	virtual bool isNeverReturns() const { return false; }
 	virtual void rewrite(in_func, uint8_t *bytecodes) {}
 	virtual ExprNode *copy(in_func) { return nullptr; }
 	virtual ~ExprNode() {}
@@ -215,6 +217,9 @@ struct BlockNode : HasClassIdNode {
 
 	inline bool hasValue() const {
 		return classId != DefaultClass::voidClassId;
+	}
+	bool isNeverReturns() const override {
+		return !nodes.empty() && nodes.back() && nodes.back()->isNeverReturns();
 	}
 
 	BlockNode(uint32_t line)
@@ -303,6 +308,7 @@ struct NullCoalescingNode : JumpIfNullNode {
 	                   HasClassIdNode *right)
 	    : JumpIfNullNode(NodeType::NULL_COALESCING, line), left(left),
 	      right(right) {
+		classId = DefaultClass::nullClassId;
 		returnNullIfNull = false;
 	}
 	ExprNode *resolve(in_func) override;
@@ -320,6 +326,10 @@ struct NullCoalescingNode : JumpIfNullNode {
 	ExprNode *copy(in_func) override;
 	bool isStaticValue() override {
 		return left->isStaticValue() && right->isStaticValue();
+	}
+	bool isNeverReturns() const override {
+		return (!left && right && right->isNeverReturns()) ||
+		       (left && left->isNeverReturns());
 	}
 	~NullCoalescingNode();
 };
@@ -463,21 +473,37 @@ struct ReturnNode : HasClassIdNode {
 	~ReturnNode();
 };
 
+struct IndexedIncDecLowering {
+	SmallVector<ExprNode *, 2> setupStatements;
+	ExprNode *storeOldStmt = nullptr;
+	HasClassIdNode *ptrVar = nullptr;
+	HasClassIdNode *setCall = nullptr;
+	HasClassIdNode *resultVar = nullptr;
+};
+
 struct UnaryNode : HasClassIdNode {
 	HasClassIdNode *value;
 	Lexer::TokenType op;
 	bool isLeft;
+	IndexedIncDecLowering *indexedLowering = nullptr;
 	UnaryNode(uint32_t line, Lexer::TokenType op, HasClassIdNode *value,
 	          bool isLeft = true)
 	    : HasClassIdNode(NodeType::UNARY, 0, line), value(value), op(op),
 	      isLeft(isLeft) {}
 	ExprNode *resolve(in_func) override;
 	ExprNode *optimize(in_func) override;
+	ExprNode *optimizeIndexedIncDec(in_func);
+	void emitIndexedIncDec(in_func, std::vector<uint8_t> &bytecodes,
+	                       bool needValue);
 	template <Opcode normal, Opcode local, Opcode global, Opcode local_member,
 	          Opcode global_member>
 	void putOptimizedBytecodes(in_func, std::vector<uint8_t> &bytecodes);
 	bool putBytecodesIfMustBeCalled(in_func,
 	                                std::vector<uint8_t> &bytecodes) override {
+		if (indexedLowering) {
+			emitIndexedIncDec(in_data, bytecodes, false);
+			return true;
+		}
 		if (op == Lexer::TokenType::PLUS_PLUS || op == Lexer::TokenType::MINUS_MINUS) {
 			putBytecodes(in_data, bytecodes);
 			bytecodes.emplace_back(Opcode::POP);
@@ -487,10 +513,27 @@ struct UnaryNode : HasClassIdNode {
 	}
 	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
 	inline void rewrite(in_func, uint8_t *bytecodes) override {
+		if (indexedLowering) {
+			for (auto *stmt : indexedLowering->setupStatements) {
+				if (stmt)
+					stmt->rewrite(in_data, bytecodes);
+			}
+			if (indexedLowering->storeOldStmt)
+				indexedLowering->storeOldStmt->rewrite(in_data, bytecodes);
+			if (indexedLowering->ptrVar)
+				indexedLowering->ptrVar->rewrite(in_data, bytecodes);
+			if (indexedLowering->setCall)
+				indexedLowering->setCall->rewrite(in_data, bytecodes);
+			if (indexedLowering->resultVar)
+				indexedLowering->resultVar->rewrite(in_data, bytecodes);
+			return;
+		}
 		value->rewrite(in_data, bytecodes);
 	}
 	bool isNullable() override { return false; }
-	bool isStaticValue() override { return value->isStaticValue(); }
+	bool isStaticValue() override {
+		return indexedLowering ? false : value->isStaticValue();
+	}
 	ExprNode *copy(in_func) override;
 	~UnaryNode();
 };
@@ -601,6 +644,10 @@ struct GetPropNode : AccessNode {
 	bool isInitial;
 	bool isStatic;
 	bool accessNullable;
+	uint32_t memberLine = 0;
+	uint32_t memberCol = 0;
+	uint32_t memberEndLine = 0;
+	uint32_t memberEndCol = 0;
 	GetPropNode(uint32_t line, DeclarationNode *declaration,
 	            std::optional<ClassId> contextCallClassId,
 	            HasClassIdNode *caller, LexerStringId nameId, bool isInitial,
@@ -610,6 +657,7 @@ struct GetPropNode : AccessNode {
 	      contextCallClassId(contextCallClassId), caller(caller),
 	      nameId(nameId), isInitial(isInitial), isStatic(false),
 	      accessNullable(accessNullable) {}
+	[[noreturn]] void throwMemberError(std::string message, std::string hint = "", std::string code = "");
 	ExprNode *resolve(in_func) override;
 	bool optimizeSkipIfNotFoundMember(in_func);
 	ExprNode *optimize(in_func) override;
@@ -674,6 +722,9 @@ struct IfNode : NullableNode {
 	ExprNode *copy(in_func) override;
 	bool isStaticValue() override { return isStatic; }
 	void setIsStatic(bool isStatic) override { this->isStatic = isStatic; }
+	bool isNeverReturns() const override {
+		return ifFalse && ifTrue.isNeverReturns() && ifFalse->isNeverReturns();
+	}
 	~IfNode();
 };
 
@@ -778,8 +829,14 @@ struct ForNode : CanBreakContinueNode {
 
 struct ClassAccessNode : HasClassIdNode {
 	bool nullable = false;
-	ClassAccessNode(uint32_t line, ClassId type, bool nullable = false)
-	    : HasClassIdNode(NodeType::CLASS_ACCESS, type, line), nullable(nullable) {}
+	bool isUnit = false;
+	ClassAccessNode(uint32_t line, ClassId type, bool nullable = false,
+	                bool isUnit = false)
+	    : HasClassIdNode(NodeType::CLASS_ACCESS, type, line),
+	      nullable(nullable), isUnit(isUnit) {}
+	[[noreturn]] void throwCannotUseAsValue(in_func);
+	ExprNode *optimize(in_func) override;
+	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
 	ExprNode *copy(in_func) override { return this; }
 	bool isStaticValue() override { return true; }
 	bool isNullable() override { return nullable; }
@@ -977,6 +1034,17 @@ struct TryCatchNode : HasClassIdNode {
 	ExprNode *optimize(in_func) override;
 	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
 	void emitCatchClauses(in_func, std::vector<uint8_t> &bytecodes);
+	bool isNeverReturns() const override {
+		if (!body.isNeverReturns() || !hasCatch || catchClauses.empty()) {
+			return false;
+		}
+		for (const auto &clause : catchClauses) {
+			if (!clause.body.isNeverReturns()) {
+				return false;
+			}
+		}
+		return true;
+	}
 	void rewrite(in_func, uint8_t *bytecodes) override;
 	ExprNode *copy(in_func) override;
 };
@@ -985,6 +1053,7 @@ struct ThrowNode : HasClassIdNode {
 	HasClassIdNode *value;
 	ThrowNode(uint32_t line, HasClassIdNode *value)
 	    : HasClassIdNode(NodeType::THROW, DefaultClass::voidClassId, line), value(value) {}
+	bool isNeverReturns() const override { return true; }
 	ExprNode *resolve(in_func) override;
 	ExprNode *optimize(in_func) override;
 	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
@@ -1117,6 +1186,9 @@ struct WhenNode : NullableNode {
 	bool isNullable() override { return nullable; }
 	bool isStaticValue() override {
 		return !ifNode ? true : ifNode->isStaticValue();
+	}
+	bool isNeverReturns() const override {
+		return ifNode && ifNode->isNeverReturns();
 	}
 	~WhenNode();
 };

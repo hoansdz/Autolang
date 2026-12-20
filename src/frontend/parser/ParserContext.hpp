@@ -127,6 +127,7 @@ enum AnnotationFlags : uint32_t {
 	AN_OPERATOR = 1u << 8,
 	AN_IMPLICIT = 1u << 9,
 	AN_DESCRIPTION = 1u << 10,
+	AN_HOST_OBJECT = 1u << 11,
 };
 
 struct LibraryData;
@@ -416,6 +417,12 @@ struct ParserContext {
 	// Constant value, example "null", "true", "false"
 	HashMap<LexerStringId, ConstValueNode *> constValue;
 	std::vector<Diagnostic> diagnostics;
+	struct DeferredMissingReturnError {
+		LibraryData *mode = nullptr;
+		Lexer::LexerError error;
+	};
+	std::vector<DeferredMissingReturnError> deferredMissingReturnErrors;
+	bool onlyMissingReturnErrors = false;
 	void init(CompiledProgram &compiler);
 	void logError(uint32_t line, const std::string &message, const std::string &hint = "",
 	              uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1, const std::string &code = "");

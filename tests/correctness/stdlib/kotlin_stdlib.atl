@@ -310,7 +310,7 @@ fun testKotlinStdlib() {
     check(trip.second == 42, "Triple.second failed")
     check(trip.third == true, "Triple.third failed")
 
-    print("ALL KOTLIN STDLIB TESTS PASSED")
+    println("ALL KOTLIN STDLIB TESTS PASSED")
 }
 
 testKotlinStdlib()

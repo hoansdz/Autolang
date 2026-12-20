@@ -50,6 +50,14 @@ class ObjectManager {
 		areaAllocator.addManagedMemory(sizeof(ABytes) + size);
 		return obj;
 	}
+	HostObjectDestructor hostObjectRelease = nullptr;
+	inline AObject *getHostObject(ClassId classId, uintptr_t handle) {
+		auto obj = areaAllocator.getObject();
+		obj->type = classId;
+		obj->hostHandle = handle;
+		obj->flags = AObject::Flags::OBJ_IS_HOST_OBJECT;
+		return obj;
+	}
 #ifdef __EMSCRIPTEN__
 	inline AObject *getJsObject(ClassId classId, emscripten::val *jsObject) {
 		auto obj = areaAllocator.getObject();
@@ -200,6 +208,17 @@ class ObjectManager {
 			return;
 		}
 #endif
+		if (obj->flags & AObject::Flags::OBJ_IS_HOST_OBJECT) {
+			if (obj->hostHandle != 0) {
+				uintptr_t h = obj->hostHandle;
+				obj->hostHandle = 0;
+				if (hostObjectRelease) {
+					hostObjectRelease(h);
+				}
+			}
+			obj->flags = AObject::Flags::OBJ_IS_FREE;
+			return;
+		}
 		if (obj->flags & AObject::Flags::OBJ_IS_BOX) {
 			if (obj->boxedValue) {
 				release(obj->boxedValue);
@@ -212,11 +231,14 @@ class ObjectManager {
 			return;
 		}
 		if (obj->flags & AObject::Flags::OBJ_IS_NATIVE_DATA) {
-			if (obj->data->destructor) {
-				obj->data->destructor(*notifier, obj->data->data);
-			}
-			delete obj->data;
+			auto *nativeData = obj->data;
 			obj->flags = AObject::Flags::OBJ_IS_FREE;
+			if (nativeData) {
+				if (nativeData->destructor) {
+					nativeData->destructor(*notifier, nativeData->data);
+				}
+				delete nativeData;
+			}
 			return;
 		}
 		if (obj->flags & AObject::Flags::OBJ_IS_ARRAY) {
@@ -229,6 +251,10 @@ class ObjectManager {
 							continue;
 						release(mem);
 					}
+				}
+				if (obj->array->maxSize > 0) {
+					areaAllocator.addManagedMemory(
+					    -static_cast<int64_t>(obj->array->maxSize) * 8);
 				}
 				delete obj->array;
 			}
@@ -276,6 +302,8 @@ class ObjectManager {
 		areaAllocator.destroy(*notifier);
 		intObjects.refresh();
 		floatObjects.refresh();
+		consecutiveLowYieldGC = 0;
+		isCollectingGC = false;
 	}
 	static inline AObject *create(bool b) {
 		return b ? Autolang::DefaultClass::trueObject
@@ -323,6 +351,13 @@ class ObjectManager {
 	inline void addManagedMemory(int64_t delta) {
 		areaAllocator.addManagedMemory(delta);
 	}
+	bool enableGC = false;
+	uint32_t consecutiveLowYieldGC = 0;
+	bool isCollectingGC = false;
+	inline void setEnableGC(bool enable) { enableGC = enable; }
+	inline bool getEnableGC() const { return enableGC; }
+	size_t collectGarbage();
+	bool checkAndCollectIfNeeded(size_t extraBytes = 0);
 	void destroy();
 };
 

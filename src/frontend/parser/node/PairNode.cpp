@@ -17,6 +17,11 @@ ExprNode *PairNode::resolve(in_func) {
 ExprNode *PairNode::optimize(in_func) {
 	first = static_cast<HasClassIdNode *>(first->optimize(in_data));
 	second = static_cast<HasClassIdNode *>(second->optimize(in_data));
+	if ((first->classId == DefaultClass::voidClassId && !first->isNeverReturns()) ||
+	    (second->classId == DefaultClass::voidClassId && !second->isNeverReturns())) {
+		throwError("Cannot use expression of type 'Void' in Pair",
+		           "Both elements of a Pair must evaluate to values, not Void/Unit.");
+	}
 
 	ClassDeclaration *firstDecl = first->classDeclaration;
 	if (!firstDecl || firstDecl->isGenericDeclaration ||

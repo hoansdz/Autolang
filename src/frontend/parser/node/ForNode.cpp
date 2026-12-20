@@ -383,6 +383,40 @@ handleCollectionArray:
 						    context.createLexerStringIfNotExists("entries"),
 						    std::vector<HasClassIdNode *>(), false, false, false);
 						data = static_cast<HasClassIdNode *>(entriesCall->optimize(in_data));
+						if (collectionNode == nullptr) {
+							auto collectionDecl = context.makeDeclarationNode(
+							    in_data, line,
+							    context.createLexerStringIfNotExists(".collection"), ".collection",
+							    nullptr, true,
+							    iteratorNode->declaration->isGlobal,
+							    data->isNullable(), false, false, 0, line, 0);
+							if (context.currentClosureNode) {
+								collectionDecl->id = context.currentClosureNode->maxDeclaration++;
+								if (collectionDecl->id >= context.currentClosureNode->declarationCount) {
+									context.currentClosureNode->declarationCount = collectionDecl->id + 1;
+								}
+							} else {
+								auto *targetFunc = iteratorNode->declaration->isGlobal
+								    ? context.getMainFunction(in_data)
+								    : context.getCurrentFunction(in_data);
+								auto *targetFuncInfo = iteratorNode->declaration->isGlobal
+								    ? context.getMainFunctionInfo(in_data)
+								    : context.getCurrentFunctionInfo(in_data);
+								collectionDecl->id = targetFunc->maxDeclaration++;
+								if (targetFuncInfo && targetFunc->maxDeclaration > targetFuncInfo->declaration) {
+									targetFuncInfo->declaration = targetFunc->maxDeclaration;
+								}
+							}
+							collectionDecl->classId = data->classId;
+							collectionNode =
+							    context.varPool.push(line, collectionDecl, false, false);
+							collectionNode->col = 0;
+							collectionNode->endCol = 0;
+						} else {
+							collectionNode->declaration->classId = data->classId;
+							collectionNode->declaration->nullable = data->isNullable();
+						}
+						collectionNode = static_cast<VarNode *>(collectionNode->optimize(in_data));
 						clazz = compile.classes[data->classId];
 						classInfo = context.classInfo[data->classId];
 						baseClassId = clazz->genericBaseClassId;

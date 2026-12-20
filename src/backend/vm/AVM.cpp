@@ -6,6 +6,7 @@
 #include "backend/libs/map.hpp"
 #include "backend/libs/set.hpp"
 #include "shared/DefaultOperator.hpp"
+#include <algorithm>
 #include <chrono>
 #include <functional>
 #include <iostream>
@@ -177,26 +178,41 @@ bool AVM::callFunction(CallFrame *&currentCallFrame, Function *currentFunction,
 	notifier->callFrame = currentCallFrame;
 
 	if (currentCallFrame->func->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
-		auto obj = (*currentCallFrame->func->native)(
-		    *notifier, stackAllocator.currentPtr, argumentCount);
+		SmallVector<AObject *, 16> contigArgs;
+		AObject **argsPtr =
+		    stackAllocator.getContiguousArgs(argumentCount, contigArgs);
+		auto obj =
+		    (*currentCallFrame->func->native)(*notifier, argsPtr, argumentCount);
+		uint32_t clearCount =
+		    std::max(argumentCount, currentCallFrame->func->maxDeclaration);
 		if (currentCallFrame->exception) {
-			stackAllocator.clear(data.manager, currentCallFrame->fromStackAllocator,
-			                     stackAllocator.getTop() +
-			                         currentCallFrame->func->maxDeclaration - 1);
+			if (clearCount > 0) {
+				stackAllocator.clear(data.manager,
+				                     currentCallFrame->fromStackAllocator,
+				                     currentCallFrame->fromStackAllocator +
+				                         clearCount - 1);
+			}
 			return false;
 		}
 		if constexpr (hasValue) {
 			if (obj) {
 				obj->retain();
 			}
+		} else {
+			if (obj) {
+				data.manager.tryRelease(obj);
+			}
 		}
 		// std::cerr << currentCallFrame->fromStackAllocator << " & "
 		//           << stackAllocator.getTop() +
 		//                  currentCallFrame->func->maxDeclaration - 1
 		//           << "\n";
-		stackAllocator.clear(data.manager, currentCallFrame->fromStackAllocator,
-		                     stackAllocator.getTop() +
-		                         currentCallFrame->func->maxDeclaration - 1);
+		if (clearCount > 0) {
+			stackAllocator.clear(data.manager,
+			                     currentCallFrame->fromStackAllocator,
+			                     currentCallFrame->fromStackAllocator +
+			                         clearCount - 1);
+		}
 		if constexpr (hasValue) {
 			stack.push(obj);
 		}
@@ -213,8 +229,11 @@ bool AVM::callFunction(CallFrame *&currentCallFrame, Function *currentFunction,
 		return true;
 	}
 	if constexpr (isConstructor) {
-		Autolang::DefaultFunction::data_constructor(
-		    *notifier, stackAllocator.currentPtr, argumentCount);
+		SmallVector<AObject *, 16> contigArgs;
+		AObject **argsPtr =
+		    stackAllocator.getContiguousArgs(argumentCount, contigArgs);
+		Autolang::DefaultFunction::data_constructor(*notifier, argsPtr,
+		                                            argumentCount);
 	}
 	currentCallFrame->i = 0;
 	return false;
@@ -292,29 +311,8 @@ bool AVM::callFunctionObject(AObject *obj) {
 	pointerClassId = 0;
 	stackAllocator.setTop(fromStackAllocator);
 
-	if (funcObj->function->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
-		for (uint32_t i = argumentCount; i-- > funcObj->size;) {
-			funcObj->args[i] = stack.pop();
-		}
-		auto object = (*currentCallFrame->func->native)(
-		    *notifier, stackAllocator.currentPtr, argumentCount);
-		if (currentCallFrame->exception) {
-			// Clear here
-			return false;
-		}
-		if (currentCallFrame->func->returnId != DefaultClass::voidClassId) {
-			object->retain();
-			stack.push(object);
-		}
-		pointerVariable = currentCallFrame->savedPointerVariable;
-		pointerClassId = currentCallFrame->savedPointerClassId;
-		callFrames.pop();
-		currentCallFrame = callFrames.top();
-		notifier->callFrame = currentCallFrame;
-		stackAllocator.freeTo(currentCallFrame->fromStackAllocator);
-		return true;
-	}
-	stackAllocator.ensure(argumentCount);
+	stackAllocator.ensure(
+	    std::max(argumentCount, currentCallFrame->func->maxDeclaration));
 	for (uint32_t i = argumentCount; i-- > funcObj->size;) {
 		stackAllocator[i] = stack.pop();
 	}
@@ -348,7 +346,8 @@ bool AVM::callFunction(Function *currentFunction) {
 	stackAllocator.setTop(currentCallFrame->fromStackAllocator);
 	uint32_t argumentCount = currentFunction->argSize;
 
-	stackAllocator.ensure(argumentCount);
+	stackAllocator.ensure(
+	    std::max(argumentCount, currentFunction->maxDeclaration));
 
 	for (uint32_t i = argumentCount; i-- > 0;) {
 		stackAllocator[i] = stack.pop();
@@ -361,43 +360,72 @@ bool AVM::callFunction(CallFrame *currentCallFrame, uint32_t argumentCount) {
 	notifier->callFrame = currentCallFrame;
 
 	if (currentCallFrame->func->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
-		auto obj = (*currentCallFrame->func->native)(
-		    *notifier, stackAllocator.currentPtr, argumentCount);
+		SmallVector<AObject *, 16> contigArgs;
+		AObject **argsPtr =
+		    stackAllocator.getContiguousArgs(argumentCount, contigArgs);
+		auto obj =
+		    (*currentCallFrame->func->native)(*notifier, argsPtr, argumentCount);
+		uint32_t clearCount =
+		    std::max(argumentCount, currentCallFrame->func->maxDeclaration);
 		if (currentCallFrame->exception) {
-			// stackAllocator.clear(
-			//     data.manager, currentCallFrame->fromStackAllocator,
-			//     stackAllocator.getTop() +
-			//     currentCallFrame->func->maxDeclaration -
-			//         1);
-			// stackAllocator.freeTo(callFrames.objects[callFrames.getSize() -
-			// 2]
-			//                           .fromStackAllocator);
+			AObject *ex = currentCallFrame->exception;
+			if (clearCount > 0) {
+				stackAllocator.clear(data.manager,
+				                     currentCallFrame->fromStackAllocator,
+				                     currentCallFrame->fromStackAllocator +
+				                         clearCount - 1);
+			}
+			pointerVariable = currentCallFrame->savedPointerVariable;
+			pointerClassId = currentCallFrame->savedPointerClassId;
+			callFrames.pop();
+			if (callFrames.getSize() != 0) {
+				auto oldCallFrame = callFrames.top();
+				oldCallFrame->exception = ex;
+				notifier->callFrame = oldCallFrame;
+				stackAllocator.freeTo(oldCallFrame->fromStackAllocator);
+			} else {
+				stackAllocator.freeTo(0);
+			}
 			return false;
 		}
 		if (currentCallFrame->func->returnId != DefaultClass::voidClassId) {
-			obj->retain();
+			if (obj) {
+				obj->retain();
+			}
 			stack.push(obj);
+		} else if (obj) {
+			data.manager.tryRelease(obj);
 		}
 		// std::cerr << currentCallFrame->fromStackAllocator << " "
 		//           << stackAllocator.getTop() +
 		//                  currentCallFrame->func->maxDeclaration - 1
 		//           << "\n";
 
-		stackAllocator.clear(data.manager, currentCallFrame->fromStackAllocator,
-		                     stackAllocator.getTop() +
-		                         currentCallFrame->func->maxDeclaration - 1);
+		if (clearCount > 0) {
+			stackAllocator.clear(data.manager,
+			                     currentCallFrame->fromStackAllocator,
+			                     currentCallFrame->fromStackAllocator +
+			                         clearCount - 1);
+		}
 		pointerVariable = currentCallFrame->savedPointerVariable;
 		pointerClassId = currentCallFrame->savedPointerClassId;
 		callFrames.pop();
-		currentCallFrame = callFrames.top();
-		notifier->callFrame = currentCallFrame;
-		stackAllocator.freeTo(currentCallFrame->fromStackAllocator);
+		if (callFrames.getSize() != 0) {
+			currentCallFrame = callFrames.top();
+			notifier->callFrame = currentCallFrame;
+			stackAllocator.freeTo(currentCallFrame->fromStackAllocator);
+		} else {
+			stackAllocator.freeTo(0);
+		}
 		return true;
 	}
 	if (currentCallFrame->func->functionFlags &
 	    FunctionFlags::FUNC_IS_DATA_CONSTRUCTOR) {
-		Autolang::DefaultFunction::data_constructor(
-		    *notifier, stackAllocator.currentPtr, argumentCount);
+		SmallVector<AObject *, 16> contigArgs;
+		AObject **argsPtr =
+		    stackAllocator.getContiguousArgs(argumentCount, contigArgs);
+		Autolang::DefaultFunction::data_constructor(*notifier, argsPtr,
+		                                            argumentCount);
 		// if (currentCallFrame->func->)
 		// stack.push(stackAllocator[0]);
 		// stackAllocator[0] = nullptr;

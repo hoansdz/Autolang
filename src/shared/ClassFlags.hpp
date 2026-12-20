@@ -16,6 +16,7 @@ enum ClassFlags : uint32_t {
 #elif __PYBIND11__
 	CLASS_PY_OBJECT = 1u << 5,
 #endif
+	CLASS_HOST_OBJECT = 1u << 6,
 };
 
 }

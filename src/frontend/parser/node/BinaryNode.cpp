@@ -266,7 +266,10 @@ ExprNode *BinaryNode::optimize(in_func) {
 			break;
 		}
 		default:
-			right = static_cast<HasClassIdNode *>(right->optimize(in_data));
+			if (!((op == Lexer::TokenType::IS || op == Lexer::TokenType::NOT_IS) &&
+			      right->kind == NodeType::CLASS_ACCESS)) {
+				right = static_cast<HasClassIdNode *>(right->optimize(in_data));
+			}
 			break;
 	}
 	switch (left->kind) {

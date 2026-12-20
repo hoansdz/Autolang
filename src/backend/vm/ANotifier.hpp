@@ -82,6 +82,10 @@ class ANotifier {
 		return vm->data.manager.getPyObject(classId, pyObject);
 	}
 #endif
+	[[nodiscard]] inline AObject *getHostObject(ClassId classId,
+	                                            uintptr_t handle) {
+		return vm->data.manager.getHostObject(classId, handle);
+	}
 	[[nodiscard]] inline AObject *createMemberObject(uint32_t type,
 	                                                 size_t memberCount) {
 		auto obj = vm->data.manager.get(type, memberCount);
@@ -102,19 +106,30 @@ class ANotifier {
 		obj->type = classId;
 		obj->array = new AArray(key, initialCapacity);
 		obj->flags |= AObject::Flags::OBJ_IS_ARRAY;
+		if (initialCapacity > 0) {
+			addManagedMemory(static_cast<int64_t>(initialCapacity) * 8);
+		}
 		return obj;
 	}
 	inline void arrayAdd(AObject *arr, AObject *obj) {
 		auto array = arr->array;
 		if (array->size == array->maxSize) {
+			uint32_t oldMax = array->maxSize;
 			size_t newMax =
 			    (array->maxSize == 0) ? 1 : array->maxSize * 2;
 			array->reallocate(newMax);
+			addManagedMemory(
+			    (static_cast<int64_t>(newMax) - static_cast<int64_t>(oldMax)) *
+			    8);
 		}
 
 		switch (array->key) {
 			case DefaultClass::intClassId: {
-				array->intData[array->size++] = obj->i;
+				array->intData[array->size++] =
+				    (obj->type == DefaultClass::floatClassId)
+				        ? static_cast<int64_t>(obj->f)
+				        : obj->i;
+				vm->data.manager.tryRelease(obj);
 				break;
 			}
 			case DefaultClass::floatClassId: {
@@ -122,6 +137,7 @@ class ANotifier {
 				    (obj->type == DefaultClass::intClassId)
 				        ? static_cast<double>(obj->i)
 			        : obj->f;
+				vm->data.manager.tryRelease(obj);
 				break;
 			}
 			default: {
@@ -202,6 +218,9 @@ class ANotifier {
 	}
 	inline void addManagedMemory(int64_t delta) {
 		vm->data.manager.addManagedMemory(delta);
+	}
+	inline bool ensureManagedMemory(size_t extraBytes = 0) {
+		return vm->data.manager.checkAndCollectIfNeeded(extraBytes);
 	}
 	static inline std::string formatMemorySize(double bytes) {
 		constexpr double KB = 1024.0;

@@ -25,8 +25,7 @@ AObject *add(NativeFuncInData) {
 
 	if (array->size == 0 && array->maxSize == 0) {
 		int64_t delta = static_cast<int64_t>(1 * 8);
-		if (notifier.getCurrentManagedMemory() + delta >
-		    notifier.getMaxManagedMemory()) {
+		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
 			notifier.throwMemoryLimitExceeded(
 			    notifier.getCurrentManagedMemory() + delta);
 			return nullptr;
@@ -70,8 +69,7 @@ AObject *add(NativeFuncInData) {
 			return nullptr;
 		}
 		int64_t delta = static_cast<int64_t>((newMax - oldMax) * 8);
-		if (notifier.getCurrentManagedMemory() + delta >
-		    notifier.getMaxManagedMemory()) {
+		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
 			notifier.throwMemoryLimitExceeded(
 			    notifier.getCurrentManagedMemory() + delta);
 			return nullptr;
@@ -151,7 +149,8 @@ AObject *remove(NativeFuncInData) {
 		if (newMax < 1)
 			newMax = 1;
 		array->reallocate(newMax);
-		notifier.addManagedMemory(static_cast<int64_t>((newMax - oldMax) * 8));
+		notifier.addManagedMemory(
+		    (static_cast<int64_t>(newMax) - static_cast<int64_t>(oldMax)) * 8);
 	}
 
 	return nullptr;
@@ -179,8 +178,7 @@ AObject *reserve(NativeFuncInData) {
 	if (capacity > array->maxSize) {
 		uint32_t oldMax = array->maxSize;
 		int64_t delta = static_cast<int64_t>((capacity - oldMax) * 8);
-		if (notifier.getCurrentManagedMemory() + delta >
-		    notifier.getMaxManagedMemory()) {
+		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
 			notifier.throwMemoryLimitExceeded(
 			    notifier.getCurrentManagedMemory() + delta);
 			return nullptr;
@@ -214,8 +212,7 @@ AObject *insert(NativeFuncInData) {
 			return nullptr;
 		}
 		int64_t delta = static_cast<int64_t>((newMax - oldMax) * 8);
-		if (notifier.getCurrentManagedMemory() + delta >
-		    notifier.getMaxManagedMemory()) {
+		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
 			notifier.throwMemoryLimitExceeded(
 			    notifier.getCurrentManagedMemory() + delta);
 			return nullptr;
@@ -274,6 +271,10 @@ AObject *pop(NativeFuncInData) {
 		default: {
 			AObject *lastObj = array->objData[array->size];
 			array->objData[array->size] = nullptr;
+			if (lastObj && !(lastObj->flags & AObject::Flags::OBJ_IS_CONST) &&
+			    lastObj->refCount > 0) {
+				--lastObj->refCount;
+			}
 			return lastObj;
 		}
 	}
@@ -1016,7 +1017,10 @@ AObject *clear(NativeFuncInData) {
 	array->size = 0;
 
 	if (array->maxSize > 8) {
+		uint32_t oldMax = array->maxSize;
 		array->reallocate(8);
+		notifier.addManagedMemory(
+		    (static_cast<int64_t>(8) - static_cast<int64_t>(oldMax)) * 8);
 	}
 
 	return nullptr;
@@ -1086,6 +1090,14 @@ static inline AObject *getItem(ANotifier &notifier, AArray *array, size_t index)
 			}
 		}
 	}
+}
+
+static inline AObject *getItemRetained(ANotifier &notifier, AArray *array, size_t index) {
+	AObject *item = getItem(notifier, array, index);
+	if (item) {
+		item->retain();
+	}
+	return item;
 }
 
 // args[0] = Array
@@ -1546,7 +1558,11 @@ AObject *map(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size > 0) {
+		uint32_t oldMax = newArr->array->maxSize;
 		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
 	}
 
 	switch (array->key) {
@@ -1595,7 +1611,11 @@ AObject *map_indexed(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size > 0) {
+		uint32_t oldMax = newArr->array->maxSize;
 		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
 	}
 
 	auto indexObj = notifier.createInt(0);
@@ -1945,12 +1965,44 @@ AObject *plus(NativeFuncInData) {
 		switch (a1->key) {
 			case DefaultClass::intClassId:
 				std::copy(a1->intData, a1->intData + len1, newArr->array->intData);
-				std::copy(a2->intData, a2->intData + len2, newArr->array->intData + len1);
+				if (a2->key == DefaultClass::intClassId) {
+					std::copy(a2->intData, a2->intData + len2,
+					          newArr->array->intData + len1);
+				} else if (a2->key == DefaultClass::floatClassId) {
+					for (size_t i = 0; i < len2; ++i) {
+						newArr->array->intData[len1 + i] =
+						    static_cast<int64_t>(a2->floatData[i]);
+					}
+				} else {
+					for (size_t i = 0; i < len2; ++i) {
+						auto *el = a2->objData[i];
+						newArr->array->intData[len1 + i] =
+						    (el->type == DefaultClass::floatClassId)
+						        ? static_cast<int64_t>(el->f)
+						        : el->i;
+					}
+				}
 				newArr->array->size = totalLen;
 				break;
 			case DefaultClass::floatClassId:
 				std::copy(a1->floatData, a1->floatData + len1, newArr->array->floatData);
-				std::copy(a2->floatData, a2->floatData + len2, newArr->array->floatData + len1);
+				if (a2->key == DefaultClass::floatClassId) {
+					std::copy(a2->floatData, a2->floatData + len2,
+					          newArr->array->floatData + len1);
+				} else if (a2->key == DefaultClass::intClassId) {
+					for (size_t i = 0; i < len2; ++i) {
+						newArr->array->floatData[len1 + i] =
+						    static_cast<double>(a2->intData[i]);
+					}
+				} else {
+					for (size_t i = 0; i < len2; ++i) {
+						auto *el = a2->objData[i];
+						newArr->array->floatData[len1 + i] =
+						    (el->type == DefaultClass::intClassId)
+						        ? static_cast<double>(el->i)
+						        : el->f;
+					}
+				}
 				newArr->array->size = totalLen;
 				break;
 			default:
@@ -1958,8 +2010,20 @@ AObject *plus(NativeFuncInData) {
 				for (size_t i = 0; i < len1; ++i) {
 					notifier.arrayAdd(newArr, a1->objData[i]);
 				}
-				for (size_t i = 0; i < len2; ++i) {
-					notifier.arrayAdd(newArr, a2->objData[i]);
+				if (a2->key == DefaultClass::intClassId) {
+					for (size_t i = 0; i < len2; ++i) {
+						notifier.arrayAdd(newArr,
+						                  notifier.createInt(a2->intData[i]));
+					}
+				} else if (a2->key == DefaultClass::floatClassId) {
+					for (size_t i = 0; i < len2; ++i) {
+						notifier.arrayAdd(newArr,
+						                  notifier.createFloat(a2->floatData[i]));
+					}
+				} else {
+					for (size_t i = 0; i < len2; ++i) {
+						notifier.arrayAdd(newArr, a2->objData[i]);
+					}
 				}
 				break;
 		}
@@ -2000,7 +2064,24 @@ AObject *minus(NativeFuncInData) {
 		auto a2 = arg2->array;
 		switch (a1->key) {
 			case DefaultClass::intClassId: {
-				HashSet<int64_t> s2(a2->intData, a2->intData + a2->size);
+				HashSet<int64_t> s2;
+				s2.reserve(a2->size);
+				if (a2->key == DefaultClass::intClassId) {
+					s2.insert(a2->intData, a2->intData + a2->size);
+				} else if (a2->key == DefaultClass::floatClassId) {
+					for (size_t j = 0; j < a2->size; ++j) {
+						s2.insert(static_cast<int64_t>(a2->floatData[j]));
+					}
+				} else {
+					for (size_t j = 0; j < a2->size; ++j) {
+						auto *el = a2->objData[j];
+						if (el && el->type == DefaultClass::intClassId) {
+							s2.insert(el->i);
+						} else if (el && el->type == DefaultClass::floatClassId) {
+							s2.insert(static_cast<int64_t>(el->f));
+						}
+					}
+				}
 				for (size_t i = 0; i < a1->size; ++i) {
 					if (s2.find(a1->intData[i]) == s2.end()) {
 						notifier.arrayAdd(newArr, notifier.createInt(a1->intData[i]));
@@ -2009,7 +2090,24 @@ AObject *minus(NativeFuncInData) {
 				break;
 			}
 			case DefaultClass::floatClassId: {
-				HashSet<double> s2(a2->floatData, a2->floatData + a2->size);
+				HashSet<double> s2;
+				s2.reserve(a2->size);
+				if (a2->key == DefaultClass::floatClassId) {
+					s2.insert(a2->floatData, a2->floatData + a2->size);
+				} else if (a2->key == DefaultClass::intClassId) {
+					for (size_t j = 0; j < a2->size; ++j) {
+						s2.insert(static_cast<double>(a2->intData[j]));
+					}
+				} else {
+					for (size_t j = 0; j < a2->size; ++j) {
+						auto *el = a2->objData[j];
+						if (el && el->type == DefaultClass::floatClassId) {
+							s2.insert(el->f);
+						} else if (el && el->type == DefaultClass::intClassId) {
+							s2.insert(static_cast<double>(el->i));
+						}
+					}
+				}
 				for (size_t i = 0; i < a1->size; ++i) {
 					if (s2.find(a1->floatData[i]) == s2.end()) {
 						notifier.arrayAdd(newArr, notifier.createFloat(a1->floatData[i]));
@@ -2020,14 +2118,39 @@ AObject *minus(NativeFuncInData) {
 			default: {
 				for (size_t i = 0; i < a1->size; ++i) {
 					bool found = false;
-					for (size_t j = 0; j < a2->size; ++j) {
-						if (DefaultFunction::op_eqeq(a1->objData[i], a2->objData[j])) {
-							found = true;
-							break;
+					auto *item1 = a1->objData[i];
+					if (a2->key == DefaultClass::intClassId) {
+						for (size_t j = 0; j < a2->size; ++j) {
+							if (item1 &&
+							    ((item1->type == DefaultClass::intClassId &&
+							      item1->i == a2->intData[j]) ||
+							     (item1->type == DefaultClass::floatClassId &&
+							      item1->f == a2->intData[j]))) {
+								found = true;
+								break;
+							}
+						}
+					} else if (a2->key == DefaultClass::floatClassId) {
+						for (size_t j = 0; j < a2->size; ++j) {
+							if (item1 &&
+							    ((item1->type == DefaultClass::floatClassId &&
+							      item1->f == a2->floatData[j]) ||
+							     (item1->type == DefaultClass::intClassId &&
+							      item1->i == a2->floatData[j]))) {
+								found = true;
+								break;
+							}
+						}
+					} else {
+						for (size_t j = 0; j < a2->size; ++j) {
+							if (DefaultFunction::op_eqeq(item1, a2->objData[j])) {
+								found = true;
+								break;
+							}
 						}
 					}
 					if (!found) {
-						notifier.arrayAdd(newArr, a1->objData[i]);
+						notifier.arrayAdd(newArr, item1);
 					}
 				}
 				break;
@@ -2586,7 +2709,13 @@ AObject *sorted_by(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size == 0) return newArr;
-	newArr->array->reallocate(array->size);
+	{
+		uint32_t oldMax = newArr->array->maxSize;
+		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
+	}
 
 	std::vector<std::pair<AObject *, size_t>> scored(array->size);
 	for (size_t i = 0; i < array->size; ++i) {
@@ -2594,7 +2723,12 @@ AObject *sorted_by(NativeFuncInData) {
 		item->retain();
 		auto res = notifier.callFunctionObject(funcObject, item);
 		notifier.release(item);
-		if (notifier.hasException()) return nullptr;
+		if (notifier.hasException()) {
+			for (size_t j = 0; j < i; ++j) {
+				notifier.release(scored[j].first);
+			}
+			return nullptr;
+		}
 		if (!res) res = DefaultClass::nullObject;
 		res->retain();
 		scored[i] = {res, i};
@@ -2611,7 +2745,7 @@ AObject *sorted_by(NativeFuncInData) {
 			finalScores[i] = static_cast<double>(i);
 		}
 		notifier.release(scored[i].first);
-		auto item = getItem(notifier, array, scored[i].second);
+		auto item = getItemRetained(notifier, array, scored[i].second);
 		notifier.arrayAdd(newArr, item);
 		notifier.release(item);
 	}
@@ -2627,7 +2761,13 @@ AObject *sorted_by_descending(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size == 0) return newArr;
-	newArr->array->reallocate(array->size);
+	{
+		uint32_t oldMax = newArr->array->maxSize;
+		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
+	}
 
 	std::vector<std::pair<AObject *, size_t>> scored(array->size);
 	for (size_t i = 0; i < array->size; ++i) {
@@ -2635,7 +2775,12 @@ AObject *sorted_by_descending(NativeFuncInData) {
 		item->retain();
 		auto res = notifier.callFunctionObject(funcObject, item);
 		notifier.release(item);
-		if (notifier.hasException()) return nullptr;
+		if (notifier.hasException()) {
+			for (size_t j = 0; j < i; ++j) {
+				notifier.release(scored[j].first);
+			}
+			return nullptr;
+		}
 		if (!res) res = DefaultClass::nullObject;
 		res->retain();
 		scored[i] = {res, i};
@@ -2652,7 +2797,7 @@ AObject *sorted_by_descending(NativeFuncInData) {
 			finalScores[i] = static_cast<double>(i);
 		}
 		notifier.release(scored[i].first);
-		auto item = getItem(notifier, array, scored[i].second);
+		auto item = getItemRetained(notifier, array, scored[i].second);
 		notifier.arrayAdd(newArr, item);
 		notifier.release(item);
 	}
@@ -2668,7 +2813,13 @@ AObject *then_by(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size == 0) return newArr;
-	newArr->array->reallocate(array->size);
+	{
+		uint32_t oldMax = newArr->array->maxSize;
+		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
+	}
 
 	auto it = lastSortScores.find(array);
 	std::vector<double> prevScores;
@@ -2709,7 +2860,7 @@ AObject *then_by(NativeFuncInData) {
 	std::vector<double> newScores(array->size);
 	for (size_t i = 0; i < items.size(); ++i) {
 		newScores[i] = items[i].newScore;
-		auto item = getItem(notifier, array, items[i].originalIndex);
+		auto item = getItemRetained(notifier, array, items[i].originalIndex);
 		notifier.arrayAdd(newArr, item);
 		notifier.release(item);
 	}
@@ -2725,7 +2876,13 @@ AObject *then_by_descending(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size == 0) return newArr;
-	newArr->array->reallocate(array->size);
+	{
+		uint32_t oldMax = newArr->array->maxSize;
+		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
+	}
 
 	auto it = lastSortScores.find(array);
 	std::vector<double> prevScores;
@@ -2766,7 +2923,7 @@ AObject *then_by_descending(NativeFuncInData) {
 	std::vector<double> newScores(array->size);
 	for (size_t i = 0; i < items.size(); ++i) {
 		newScores[i] = items[i].newScore;
-		auto item = getItem(notifier, array, items[i].originalIndex);
+		auto item = getItemRetained(notifier, array, items[i].originalIndex);
 		notifier.arrayAdd(newArr, item);
 		notifier.release(item);
 	}
@@ -2782,7 +2939,13 @@ AObject *sorted_with(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	if (array->size == 0) return newArr;
-	newArr->array->reallocate(array->size);
+	{
+		uint32_t oldMax = newArr->array->maxSize;
+		newArr->array->reallocate(array->size);
+		notifier.addManagedMemory((static_cast<int64_t>(array->size) -
+		                           static_cast<int64_t>(oldMax)) *
+		                          8);
+	}
 
 	AObject *selectorsArr = nullptr;
 	AObject *directionsArr = nullptr;
@@ -2804,8 +2967,8 @@ AObject *sorted_with(NativeFuncInData) {
 
 		std::stable_sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
 			if (hasErr) return false;
-			auto itemA = getItem(notifier, array, ia);
-			auto itemB = getItem(notifier, array, ib);
+			auto itemA = getItemRetained(notifier, array, ia);
+			auto itemB = getItemRetained(notifier, array, ib);
 			for (size_t s = 0; s < numStages; ++s) {
 				auto selector = selArray->objData[s];
 				int64_t dir = 1;
@@ -2813,10 +2976,10 @@ AObject *sorted_with(NativeFuncInData) {
 					dir = dirArray->intData[s];
 				}
 
-				itemA->retain();
 				auto resA = notifier.callFunctionObject(selector, itemA);
 				if (notifier.hasException()) {
 					notifier.release(itemA);
+					notifier.release(itemB);
 					hasErr = true;
 					return false;
 				}
@@ -2826,7 +2989,6 @@ AObject *sorted_with(NativeFuncInData) {
 					notifier.release(resA);
 				}
 
-				itemB->retain();
 				auto resB = notifier.callFunctionObject(selector, itemB);
 				if (notifier.hasException()) {
 					notifier.release(itemA);
@@ -2878,7 +3040,7 @@ AObject *sorted_with(NativeFuncInData) {
 	if (hasErr) return nullptr;
 
 	for (size_t i = 0; i < indices.size(); ++i) {
-		auto item = getItem(notifier, array, indices[i]);
+		auto item = getItemRetained(notifier, array, indices[i]);
 		notifier.arrayAdd(newArr, item);
 		notifier.release(item);
 	}
@@ -2911,8 +3073,8 @@ AObject *sort_with(NativeFuncInData) {
 
 		std::stable_sort(indices.begin(), indices.end(), [&](size_t ia, size_t ib) {
 			if (hasErr) return false;
-			auto itemA = getItem(notifier, array, ia);
-			auto itemB = getItem(notifier, array, ib);
+			auto itemA = getItemRetained(notifier, array, ia);
+			auto itemB = getItemRetained(notifier, array, ib);
 			for (size_t s = 0; s < numStages; ++s) {
 				auto selector = selArray->objData[s];
 				int64_t dir = 1;
@@ -2920,10 +3082,10 @@ AObject *sort_with(NativeFuncInData) {
 					dir = dirArray->intData[s];
 				}
 
-				itemA->retain();
 				auto resA = notifier.callFunctionObject(selector, itemA);
 				if (notifier.hasException()) {
 					notifier.release(itemA);
+					notifier.release(itemB);
 					hasErr = true;
 					return false;
 				}
@@ -2933,7 +3095,6 @@ AObject *sort_with(NativeFuncInData) {
 					notifier.release(resA);
 				}
 
-				itemB->retain();
 				auto resB = notifier.callFunctionObject(selector, itemB);
 				if (notifier.hasException()) {
 					notifier.release(itemA);
@@ -3165,12 +3326,17 @@ static inline void appendArrayElements(ANotifier &notifier, AObject *destArr, AA
 			for (size_t j = 0; j < srcArray->size; ++j) {
 				if (destArray->key == DefaultClass::intClassId) {
 					if (destArray->size == destArray->maxSize) {
+						uint32_t oldMax = destArray->maxSize;
 						size_t newMax = (destArray->maxSize == 0) ? 1 : destArray->maxSize * 2;
 						destArray->reallocate(newMax);
+						notifier.addManagedMemory((static_cast<int64_t>(newMax) -
+						                           static_cast<int64_t>(oldMax)) *
+						                          8);
 					}
 					destArray->intData[destArray->size++] = srcArray->intData[j];
 				} else {
 					auto intObj = notifier.createInt(srcArray->intData[j]);
+					intObj->retain();
 					notifier.arrayAdd(destArr, intObj);
 					notifier.release(intObj);
 				}
@@ -3180,12 +3346,17 @@ static inline void appendArrayElements(ANotifier &notifier, AObject *destArr, AA
 			for (size_t j = 0; j < srcArray->size; ++j) {
 				if (destArray->key == DefaultClass::floatClassId) {
 					if (destArray->size == destArray->maxSize) {
+						uint32_t oldMax = destArray->maxSize;
 						size_t newMax = (destArray->maxSize == 0) ? 1 : destArray->maxSize * 2;
 						destArray->reallocate(newMax);
+						notifier.addManagedMemory((static_cast<int64_t>(newMax) -
+						                           static_cast<int64_t>(oldMax)) *
+						                          8);
 					}
 					destArray->floatData[destArray->size++] = srcArray->floatData[j];
 				} else {
 					auto floatObj = notifier.createFloat(srcArray->floatData[j]);
+					floatObj->retain();
 					notifier.arrayAdd(destArr, floatObj);
 					notifier.release(floatObj);
 				}
@@ -3208,15 +3379,13 @@ AObject *flatten(NativeFuncInData) {
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
 	for (size_t i = 0; i < array->size; ++i) {
-		auto item = getItem(notifier, array, i);
+		auto item = getItemRetained(notifier, array, i);
 		if (item && (item->flags & AObject::Flags::OBJ_IS_ARRAY)) {
 			appendArrayElements(notifier, newArr, item->array);
 		} else {
 			notifier.arrayAdd(newArr, item);
 		}
-		if (array->key == DefaultClass::intClassId || array->key == DefaultClass::floatClassId) {
-			notifier.release(item);
-		}
+		notifier.release(item);
 	}
 	return newArr;
 }
@@ -3380,6 +3549,11 @@ AObject *remove_at(NativeFuncInData) {
 				array->objData[i] = array->objData[i + 1];
 			}
 			array->objData[array->size - 1] = nullptr;
+			if (removedItem &&
+			    !(removedItem->flags & AObject::Flags::OBJ_IS_CONST) &&
+			    removedItem->refCount > 0) {
+				--removedItem->refCount;
+			}
 			break;
 		}
 	}
@@ -3399,7 +3573,7 @@ AObject *add_all(NativeFuncInData) {
 		auto otherArray = otherArr->array;
 		if (otherArray->size == 0) return notifier.createBool(false);
 		for (size_t i = 0; i < otherArray->size; ++i) {
-			auto item = getItem(notifier, otherArray, i);
+			auto item = getItemRetained(notifier, otherArray, i);
 			notifier.arrayAdd(arr, item);
 			notifier.release(item);
 		}
@@ -3418,9 +3592,12 @@ AObject *add_all(NativeFuncInData) {
 		auto otherArray = otherArr->array;
 		if (otherArray->size == 0) return notifier.createBool(false);
 		for (size_t i = 0; i < otherArray->size; ++i) {
-			auto item = getItem(notifier, otherArray, i);
-			AObject *insArgs[3] = {arr, notifier.createInt(index + static_cast<int64_t>(i)), item};
+			auto item = getItemRetained(notifier, otherArray, i);
+			auto idxObj = notifier.createInt(index + static_cast<int64_t>(i));
+			idxObj->retain();
+			AObject *insArgs[3] = {arr, idxObj, item};
 			insert(notifier, insArgs, 3);
+			notifier.release(idxObj);
 			notifier.release(item);
 		}
 		return notifier.createBool(true);
@@ -3436,13 +3613,16 @@ AObject *remove_all(NativeFuncInData) {
 	if (args[1]->flags & AObject::Flags::OBJ_IS_ARRAY) {
 		bool modified = false;
 		for (int64_t i = static_cast<int64_t>(array->size) - 1; i >= 0; --i) {
-			auto item = getItem(notifier, array, static_cast<size_t>(i));
+			auto item = getItemRetained(notifier, array, static_cast<size_t>(i));
 			AObject *cArgs[2] = {args[1], item};
 			auto containsRes = contains(notifier, cArgs, 2);
 			notifier.release(item);
 			if (containsRes == notifier.getTrueObject()) {
-				AObject *rmArgs[2] = {arr, notifier.createInt(i)};
+				auto idxObj = notifier.createInt(i);
+				idxObj->retain();
+				AObject *rmArgs[2] = {arr, idxObj};
 				remove(notifier, rmArgs, 2);
+				notifier.release(idxObj);
 				modified = true;
 			}
 		}
@@ -3457,8 +3637,11 @@ AObject *remove_all(NativeFuncInData) {
 			notifier.release(item);
 			if (notifier.hasException()) return nullptr;
 			if (res == notifier.getTrueObject()) {
-				AObject *rmArgs[2] = {arr, notifier.createInt(i)};
+				auto idxObj = notifier.createInt(i);
+				idxObj->retain();
+				AObject *rmArgs[2] = {arr, idxObj};
 				remove(notifier, rmArgs, 2);
+				notifier.release(idxObj);
 				modified = true;
 			}
 			notifier.release(res);
@@ -3474,13 +3657,16 @@ AObject *retain_all(NativeFuncInData) {
 	auto otherArr = args[1];
 	bool modified = false;
 	for (int64_t i = static_cast<int64_t>(array->size) - 1; i >= 0; --i) {
-		auto item = getItem(notifier, array, static_cast<size_t>(i));
+		auto item = getItemRetained(notifier, array, static_cast<size_t>(i));
 		AObject *cArgs[2] = {otherArr, item};
 		auto containsRes = contains(notifier, cArgs, 2);
 		notifier.release(item);
 		if (containsRes != notifier.getTrueObject()) {
-			AObject *rmArgs[2] = {arr, notifier.createInt(i)};
+			auto idxObj = notifier.createInt(i);
+			idxObj->retain();
+			AObject *rmArgs[2] = {arr, idxObj};
 			remove(notifier, rmArgs, 2);
+			notifier.release(idxObj);
 			modified = true;
 		}
 	}
@@ -3493,7 +3679,7 @@ AObject *contains_all(NativeFuncInData) {
 	if (!otherArr || !(otherArr->flags & AObject::Flags::OBJ_IS_ARRAY)) return notifier.createBool(false);
 	auto otherArray = otherArr->array;
 	for (size_t i = 0; i < otherArray->size; ++i) {
-		auto item = getItem(notifier, otherArray, i);
+		auto item = getItemRetained(notifier, otherArray, i);
 		AObject *cArgs[2] = {arr, item};
 		auto containsRes = contains(notifier, cArgs, 2);
 		notifier.release(item);
@@ -3603,8 +3789,8 @@ AObject *zip_with_next_transform(NativeFuncInData) {
 	if (array->size < 2) return newArr;
 
 	for (size_t i = 0; i < array->size - 1; ++i) {
-		auto item1 = getItem(notifier, array, i);
-		auto item2 = getItem(notifier, array, i + 1);
+		auto item1 = getItemRetained(notifier, array, i);
+		auto item2 = getItemRetained(notifier, array, i + 1);
 		auto res = notifier.callFunctionObject(func, item1, item2);
 		notifier.release(item1);
 		notifier.release(item2);
@@ -3637,7 +3823,6 @@ AObject *running_fold(NativeFuncInData) {
 		}
 		notifier.arrayAdd(newArr, nextAcc);
 		acc = nextAcc;
-		acc->retain();
 	}
 	notifier.release(acc);
 	return newArr;
@@ -3652,9 +3837,9 @@ AObject *running_reduce(NativeFuncInData) {
 	auto newArr = notifier.createArray(returnId, elemClassId);
 	if (array->size == 0) return newArr;
 	auto first = getItem(notifier, array, 0);
+	first->retain();
 	notifier.arrayAdd(newArr, first);
 	AObject *acc = first;
-	acc->retain();
 	for (size_t i = 1; i < array->size; ++i) {
 		auto item = getItem(notifier, array, i);
 		item->retain();
@@ -3666,7 +3851,6 @@ AObject *running_reduce(NativeFuncInData) {
 		}
 		notifier.arrayAdd(newArr, nextAcc);
 		acc = nextAcc;
-		acc->retain();
 	}
 	notifier.release(acc);
 	return newArr;
@@ -3688,7 +3872,7 @@ AObject *unzip(NativeFuncInData) {
 	auto secondArr = notifier.createArray(secondArrId, secondElemKey);
 
 	for (size_t i = 0; i < array->size; ++i) {
-		auto pairObj = getItem(notifier, array, i);
+		auto pairObj = getItemRetained(notifier, array, i);
 		if (pairObj && pairObj->member && pairObj->member->data) {
 			notifier.arrayAdd(firstArr, pairObj->member->data[0]);
 			notifier.arrayAdd(secondArr, pairObj->member->data[1]);
@@ -4157,8 +4341,8 @@ AObject *zip_transform(NativeFuncInData) {
 	auto newArr = notifier.createArray(returnId, elemClassId);
 	size_t minLen = std::min(array1->size, array2->size);
 	for (size_t i = 0; i < minLen; ++i) {
-		auto item1 = getItem(notifier, array1, i);
-		auto item2 = getItem(notifier, array2, i);
+		auto item1 = getItemRetained(notifier, array1, i);
+		auto item2 = getItemRetained(notifier, array2, i);
 		auto res = notifier.callFunctionObject(transform, item1, item2);
 		notifier.release(item1);
 		notifier.release(item2);
@@ -4249,9 +4433,11 @@ AObject *flat_map_indexed(NativeFuncInData) {
 	auto newArr = notifier.createArray(returnId, elemClassId);
 
 	for (size_t i = 0; i < array->size; ++i) {
-		auto item = getItem(notifier, array, i);
+		auto item = getItemRetained(notifier, array, i);
 		auto idxObj = notifier.createInt(static_cast<int64_t>(i));
+		idxObj->retain();
 		auto innerList = notifier.callFunctionObject(func, idxObj, item);
+		notifier.release(idxObj);
 		notifier.release(item);
 		if (notifier.hasException()) return nullptr;
 		if (innerList && (innerList->flags & AObject::Flags::OBJ_IS_ARRAY)) {
@@ -4332,7 +4518,6 @@ AObject *running_fold_indexed(NativeFuncInData) {
 		if (notifier.hasException()) return nullptr;
 		notifier.arrayAdd(newArr, nextAcc);
 		acc = nextAcc;
-		acc->retain();
 	}
 	notifier.release(acc);
 	return newArr;
@@ -4347,9 +4532,9 @@ AObject *running_reduce_indexed(NativeFuncInData) {
 	auto newArr = notifier.createArray(returnId, elemClassId);
 	if (array->size == 0) return newArr;
 	auto first = getItem(notifier, array, 0);
+	first->retain();
 	notifier.arrayAdd(newArr, first);
 	AObject *acc = first;
-	acc->retain();
 	for (size_t i = 1; i < array->size; ++i) {
 		auto item = getItem(notifier, array, i);
 		item->retain();
@@ -4360,7 +4545,6 @@ AObject *running_reduce_indexed(NativeFuncInData) {
 		if (notifier.hasException()) return nullptr;
 		notifier.arrayAdd(newArr, nextAcc);
 		acc = nextAcc;
-		acc->retain();
 	}
 	notifier.release(acc);
 	return newArr;
@@ -4485,7 +4669,7 @@ AObject *binary_search(NativeFuncInData) {
 
 	while (low <= high) {
 		int64_t mid = (low + high) / 2;
-		auto midVal = getItem(notifier, array, mid);
+		auto midVal = getItemRetained(notifier, array, mid);
 		int cmp = compareAnyObjects(notifier, midVal, target);
 		notifier.release(midVal);
 

@@ -31,28 +31,35 @@ static void destroyMap(ANotifier &notifier, void *hashMapData) {
 
 AObject *constructor(ANotifier &notifier, ClassId classId,
                             ClassId keyId) {
+	AObject *obj = nullptr;
 	switch (keyId) {
 		case DefaultClass::intClassId: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new IntHashMap()},
 			    destroyMap<IntHashMap, false>);
+			break;
 		}
 		case DefaultClass::floatClassId: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new FloatHashMap()},
 			    destroyMap<FloatHashMap, false>);
+			break;
 		}
 		case DefaultClass::stringClassId: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new StringHashMap()},
 			    destroyMap<StringHashMap, true>);
+			break;
 		}
 		default: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new ObjectHashMap()},
 			    destroyMap<ObjectHashMap, true>);
+			break;
 		}
 	}
+	obj->flags |= AObject::Flags::OBJ_IS_MAP;
+	return obj;
 }
 
 AObject *constructor(NativeFuncInData) {
@@ -437,6 +444,7 @@ AObject *get_or_default(NativeFuncInData) {
 				auto defaultObject = args[2];
 				defaultObject->retain();
 				(*map)[args[1]->i] = defaultObject;
+				notifier.addManagedMemory(32);
 				return defaultObject;
 			}
 
@@ -455,6 +463,7 @@ AObject *get_or_default(NativeFuncInData) {
 				auto defaultObject = args[2];
 				defaultObject->retain();
 				(*map)[args[1]->f] = defaultObject;
+				notifier.addManagedMemory(32);
 				return defaultObject;
 			}
 
@@ -471,8 +480,10 @@ AObject *get_or_default(NativeFuncInData) {
 			auto it = map->find(args[1]);
 			if (it == map->end()) {
 				auto defaultObject = args[2];
+				args[1]->retain();
 				defaultObject->retain();
 				(*map)[args[1]] = defaultObject;
+				notifier.addManagedMemory(32);
 				return defaultObject;
 			}
 
@@ -484,8 +495,10 @@ AObject *get_or_default(NativeFuncInData) {
 			auto it = map->find(args[1]);
 			if (it == map->end()) {
 				auto defaultObject = args[2];
+				args[1]->retain();
 				defaultObject->retain();
 				(*map)[args[1]] = defaultObject;
+				notifier.addManagedMemory(32);
 				return defaultObject;
 			}
 

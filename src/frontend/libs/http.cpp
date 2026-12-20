@@ -1,5 +1,6 @@
 #ifndef LIB_HTTP_CPP
 #define LIB_HTTP_CPP
+#ifndef NO_INCLUDE_LIBS_HTTP
 
 #include "backend/libs/map.hpp"
 #include "frontend/ACompiler.hpp"
@@ -842,4 +843,5 @@ class Http {
 } // namespace http
 } // namespace Libs
 } // namespace Autolang
+#endif // !NO_INCLUDE_LIBS_HTTP
 #endif

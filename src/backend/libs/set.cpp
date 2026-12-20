@@ -34,28 +34,35 @@ static void destroySet(ANotifier &notifier, void *unorderedSetData) {
 
 AObject *constructor(ANotifier &notifier, ClassId classId,
                             ClassId keyId) {
+	AObject *obj = nullptr;
 	switch (keyId) {
 		case DefaultClass::intClassId: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AUnorderedSet{keyId, new IntHashSet()},
 			    destroySet<IntHashSet, false>);
+			break;
 		}
 		case DefaultClass::floatClassId: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AUnorderedSet{keyId, new FloatHashSet()},
 			    destroySet<FloatHashSet, false>);
+			break;
 		}
 		case DefaultClass::stringClassId: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AUnorderedSet{keyId, new StringHashSet()},
 			    destroySet<StringHashSet, true>);
+			break;
 		}
 		default: {
-			return notifier.createNativeData(
+			obj = notifier.createNativeData(
 			    classId, new AUnorderedSet{keyId, new ObjectHashSet()},
 			    destroySet<ObjectHashSet, true>);
+			break;
 		}
 	}
+	obj->flags |= AObject::Flags::OBJ_IS_SET;
+	return obj;
 }
 
 AObject *constructor(NativeFuncInData) {

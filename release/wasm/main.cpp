@@ -56,6 +56,15 @@ static Autolang::ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 	if (j.contains("allowImplicitVarDeclaration") && j["allowImplicitVarDeclaration"].is_boolean()) {
 		cfg.allowImplicitVarDeclaration = j["allowImplicitVarDeclaration"].get<bool>();
 	}
+	if (j.contains("enableGC") && j["enableGC"].is_boolean()) {
+		cfg.enableGC = j["enableGC"].get<bool>();
+	}
+	if (j.contains("limits") && j["limits"].is_object()) {
+		const auto &limits = j["limits"];
+		if (limits.contains("enableGC") && limits["enableGC"].is_boolean()) {
+			cfg.enableGC = limits["enableGC"].get<bool>();
+		}
+	}
 	if (j.contains("libraries") && j["libraries"].is_object()) {
 		const auto &libs = j["libraries"];
 #ifndef NO_INCLUDE_LIBS_FILE
@@ -375,6 +384,12 @@ class CompilerWrapper {
 		return compiler.getCurrentManagedMemory();
 	}
 
+	void setEnableGC(bool enable) { compiler.setEnableGC(enable); }
+
+	bool getEnableGC() { return compiler.getEnableGC(); }
+
+	size_t collectGarbage() { return compiler.collectGarbage(); }
+
 	void setExecutionTimeoutMs(uint32_t ms) {
 		compiler.setExecutionTimeoutMs(ms);
 	}
@@ -472,7 +487,7 @@ class CompilerWrapper {
 
 	void loadBuiltInFunctions() {
 		if (!compiler.loadedBuiltIn) {
-			loadBuiltInFunctions();
+			compiler.loadBuiltInFunctions();
 		}
 	}
 
@@ -600,6 +615,9 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("getMaxManagedMemory", &CompilerWrapper::getMaxManagedMemory)
 	    .function("getCurrentManagedMemory",
 	              &CompilerWrapper::getCurrentManagedMemory)
+	    .function("setEnableGC", &CompilerWrapper::setEnableGC)
+	    .function("getEnableGC", &CompilerWrapper::getEnableGC)
+	    .function("collectGarbage", &CompilerWrapper::collectGarbage)
 	    .function("setExecutionTimeoutMs",
 	              &CompilerWrapper::setExecutionTimeoutMs)
 	    .function("getExecutionTimeoutMs",

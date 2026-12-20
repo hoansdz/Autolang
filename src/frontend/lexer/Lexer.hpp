@@ -120,6 +120,8 @@ enum TokenType : uint8_t {
 #elif __PYBIND11__
 	PY_OBJECT,
 #endif
+	GO_OBJECT,
+	HOST_OBJECT,
 	OVERRIDE,
 	NO_OVERRIDE,
 	NO_CONSTRUCTOR,

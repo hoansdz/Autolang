@@ -193,6 +193,13 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 			    "variables from @py_object class");
 		}
 #endif
+		if (clazz->classFlags & ClassFlags::CLASS_HOST_OBJECT) {
+			throw ParserError(
+			    token->line,
+			    "@go_object/@host_object class is already under automatic memory"
+			    " management, it can't have any member", "Remove member "
+			    "variables from @go_object/@host_object class");
+		}
 		if (isMapExist(context.getCurrentClass(in_data)->memberMap, name) ||
 		    classInfo->staticMember.find(baseName) !=
 		        classInfo->staticMember.end())

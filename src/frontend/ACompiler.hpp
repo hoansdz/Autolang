@@ -105,6 +105,7 @@ struct ACompilerConfig {
 	bool autoCloseBracketsOnEof = true;
 	bool allowImplicitVarDeclaration = true;
 	bool outputJsonDiagnostics = false;
+	bool enableGC = false;
 };
 
 class ACompiler {
@@ -219,6 +220,10 @@ class ACompiler {
 	void setMaxManagedMemory(size_t limit);
 	size_t getMaxManagedMemory();
 	size_t getCurrentManagedMemory();
+
+	void setEnableGC(bool enable);
+	bool getEnableGC() const;
+	size_t collectGarbage();
 
 	void setExecutionTimeoutMs(uint32_t executionTimeoutMs);
 	uint32_t getExecutionTimeoutMs() const;

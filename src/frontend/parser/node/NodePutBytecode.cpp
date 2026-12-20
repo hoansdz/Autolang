@@ -76,6 +76,11 @@ void WhileNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 void ReturnNode::putOptimizedBytecodes(in_func, HasClassIdNode *value, 
                                        std::vector<uint8_t> &bytecodes) {
 	if (value) {
+		if (value->classId == DefaultClass::voidClassId) {
+			value->putBytecodes(in_data, bytecodes);
+			bytecodes.emplace_back(Opcode::RETURN);
+			return;
+		}
 		switch (value->kind) {
 			case NodeType::VAR: {
 				auto node = static_cast<VarNode *>(value);
@@ -126,6 +131,13 @@ void ReturnNode::putOptimizedBytecodes(in_func, HasClassIdNode *value,
 void ReturnNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
 	putOptimizedBytecodes(in_data, value, bytecodes);
+}
+
+void ClassAccessNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
+	if (isUnit) {
+		return;
+	}
+	throwCannotUseAsValue(in_data);
 }
 
 } // namespace Autolang

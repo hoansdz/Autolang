@@ -56,7 +56,7 @@ inline emscripten::val aobjectSetToJS(ANotifier &notifier, AObject *obj) {
 		case DefaultClass::stringClassId: {
 			auto set = static_cast<StringHashSet *>(unorderedSetData->data);
 			for (AObject *v : *set) {
-				arr.set(idx++, std::string(v->str->data));
+				arr.set(idx++, std::string(v->str->data, v->str->size));
 			}
 			break;
 		}
@@ -109,7 +109,7 @@ inline emscripten::val aobjectMapToJS(ANotifier &notifier, AObject *obj) {
 			auto map = static_cast<StringHashMap *>(hashMapData->data);
 			for (auto &[k, v] : *map) {
 				val pair = val::array();
-				pair.set(0, std::string(k->str->data));
+				pair.set(0, std::string(k->str->data, k->str->size));
 				pair.set(1, aobjectToJs(notifier, v));
 				entries.set(idx++, pair);
 			}
@@ -143,7 +143,7 @@ inline val aobjectToJs(ANotifier &notifier, AObject *obj) {
 			return val(obj->f);
 		}
 		case DefaultClass::stringClassId: {
-			return val(std::string(obj->str->data));
+			return val(std::string(obj->str->data, obj->str->size));
 		}
 		case DefaultClass::boolClassId: {
 			return val((bool)obj->b);
@@ -182,7 +182,7 @@ inline val aobjectToJs(ANotifier &notifier, AObject *obj) {
 				switch (array->key) {
 					case DefaultClass::intClassId:
 						for (size_t i = 0; i < array->size; ++i) {
-							arr.call<void>("push", array->intData[i]);
+							arr.call<void>("push", static_cast<double>(array->intData[i]));
 						}
 						break;
 					case DefaultClass::floatClassId:
@@ -247,7 +247,8 @@ inline AObject *jsArrayToAObject(ANotifier &notifier, const val &jsArray,
 
 	unsigned len = jsArray["length"].as<unsigned>();
 
-	AObject *newArr = notifier.createArray(arrayClassId);
+	ClassId storageKey = elemNullable ? DefaultClass::anyClassId : elemClassId;
+	AObject *newArr = notifier.createArray(arrayClassId, storageKey);
 
 	for (unsigned i = 0; i < len; ++i) {
 		val item = jsArray[i];
@@ -474,6 +475,7 @@ inline AObject *jsObjectToAObject(ANotifier &notifier, const val &jsObj,
 				return nullptr;
 			}
 
+			val->retain();
 			newObj->member->data[memberPos] = val;
 		}
 	}
@@ -593,7 +595,7 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 
 #ifdef __EMSCRIPTEN__
 			if (clazz->classFlags & ClassFlags::CLASS_JS_OBJECT) {
-				return notifier.getJsObject(DefaultClass::jsObjectClassId,
+				return notifier.getJsObject(elemClassId,
 				                            new val(value));
 			}
 #endif

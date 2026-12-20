@@ -1,0 +1,509 @@
+package autolang
+
+/*
+#include <stdlib.h>
+#include "autolang_cabi.h"
+
+extern AutolangObject *goInvokeNative(
+    uintptr_t func_handle,
+    AutolangNotifier *notifier,
+    AutolangObject **args,
+    uint32_t arg_size,
+    int is_static,
+    uint32_t return_class_id,
+    int return_nullable);
+
+extern void goReleaseHandle(uintptr_t handle);
+extern void goReleaseHostObject(uintptr_t handle);
+extern void goLogCallback(uintptr_t handle, char *message, size_t len);
+*/
+import "C"
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"runtime"
+	"runtime/cgo"
+	"unsafe"
+)
+
+// AllowRuleType specifies matching mode for HTTP domain and file path allowlists.
+type AllowRuleType int
+
+const (
+	AllowRulePlainPrefix AllowRuleType = 0
+	AllowRuleRegex       AllowRuleType = 1
+)
+
+// Compiler wraps an isolated AutoLang compiler and VM instance.
+type Compiler struct {
+	ptr *C.AutolangCompiler
+}
+
+// LibraryMeta describes a registered AutoLang library.
+type LibraryMeta struct {
+	Name       string `json:"name"`
+	AutoImport bool   `json:"autoImport"`
+	Loaded     bool   `json:"loaded"`
+}
+
+// TypeMeta describes a resolved AutoLang type.
+type TypeMeta struct {
+	ClassID   *uint32    `json:"classId"`
+	Name      string     `json:"name"`
+	Nullable  bool       `json:"nullable"`
+	IsGeneric bool       `json:"isGeneric"`
+	Inputs    []TypeMeta `json:"inputs"`
+}
+
+// VarMeta describes a variable or parameter.
+type VarMeta struct {
+	Name       string   `json:"name"`
+	Type       TypeMeta `json:"type"`
+	IsStatic   bool     `json:"isStatic"`
+	IsVal      bool     `json:"isVal"`
+	IsLateinit bool     `json:"isLateinit"`
+	HasDefault bool     `json:"hasDefault"`
+}
+
+// GenericMeta describes a generic type parameter.
+type GenericMeta struct {
+	Name          string  `json:"name"`
+	MustBeExtends bool    `json:"mustBeExtends"`
+	ExtendClassID *uint32 `json:"extendClassId"`
+}
+
+// FunctionMeta describes a function signature and metadata.
+type FunctionMeta struct {
+	ID                 uint32        `json:"id"`
+	Name               string        `json:"name"`
+	Library            string        `json:"library"`
+	OwnerClassID       *uint32       `json:"ownerClassId"`
+	IsStatic           bool          `json:"isStatic"`
+	HasTrailingClosure bool          `json:"hasTrailingClosure"`
+	IsInfix            bool          `json:"isInfix"`
+	InfixPrecedence    int           `json:"infixPrecedence"`
+	Params             []VarMeta     `json:"params"`
+	ReturnType         TypeMeta      `json:"returnType"`
+	Description        string        `json:"description"`
+	Generics           []GenericMeta `json:"generics"`
+}
+
+// ClassMeta describes a class definition.
+type ClassMeta struct {
+	ClassID     uint32                    `json:"classId"`
+	Name        string                    `json:"name"`
+	Library     string                    `json:"library"`
+	Generics    []GenericMeta             `json:"generics"`
+	Properties  []VarMeta                 `json:"properties"`
+	Functions   map[string][]FunctionMeta `json:"functions"`
+	EnumEntries []string                  `json:"enumEntries"`
+	Description string                    `json:"description"`
+}
+
+// Diagnostic represents a compiler diagnostic item.
+type Diagnostic struct {
+	File     string `json:"file"`
+	Line     uint32 `json:"line"`
+	Col      uint32 `json:"col"`
+	EndLine  uint32 `json:"endLine"`
+	EndCol   uint32 `json:"endCol"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Severity string `json:"severity"`
+}
+
+// CheckResult holds the output of CheckScript.
+type CheckResult struct {
+	OK          bool         `json:"ok"`
+	Diagnostics []Diagnostic `json:"diagnostics"`
+}
+
+// ScriptSymbols holds declarations discovered in a script.
+type ScriptSymbols struct {
+	Classes   []ClassMeta    `json:"classes"`
+	Functions []FunctionMeta `json:"functions"`
+	Globals   []VarMeta      `json:"globals"`
+}
+
+// NewCompiler creates a new AutoLang compiler/VM instance configured by an optional JSON string.
+func NewCompiler(configJSON ...string) (*Compiler, error) {
+	cfg := "{}"
+	if len(configJSON) > 0 && configJSON[0] != "" {
+		cfg = configJSON[0]
+	}
+	cCfg := C.CString(cfg)
+	defer C.free(unsafe.Pointer(cCfg))
+	ptr := C.al_compiler_create(cCfg)
+	if ptr == nil {
+		return nil, errors.New("failed to create AutoLang compiler (invalid config JSON?)")
+	}
+	C.al_compiler_set_host_object_destructor(ptr, C.AlHandleReleaseCallback(C.goReleaseHostObject))
+	c := &Compiler{ptr: ptr}
+	runtime.SetFinalizer(c, (*Compiler).Close)
+	return c, nil
+}
+
+// NewCompilerWithConfig creates a new AutoLang compiler/VM instance from a Go configuration map.
+func NewCompilerWithConfig(cfg map[string]any) (*Compiler, error) {
+	if cfg == nil {
+		return NewCompiler()
+	}
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return NewCompiler(string(b))
+}
+
+// Close releases all native resources associated with this compiler and VM instance.
+func (c *Compiler) Close() {
+	if c == nil || c.ptr == nil {
+		return
+	}
+	runtime.SetFinalizer(c, nil)
+	C.al_compiler_destroy(c.ptr)
+	c.ptr = nil
+}
+
+func boolToInt(b bool) C.int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func takeCString(p *C.char) string {
+	if p == nil {
+		return ""
+	}
+	defer C.al_string_free(p)
+	return C.GoString(p)
+}
+
+func (c *Compiler) Compile(path, code string) bool {
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+	return C.al_compiler_compile(c.ptr, cPath, cCode) != 0
+}
+
+func (c *Compiler) Run() bool {
+	return C.al_compiler_run(c.ptr) != 0
+}
+
+func (c *Compiler) CompileAndRun(path, code string) bool {
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+	return C.al_compiler_compile_and_run(c.ptr, cPath, cCode) != 0
+}
+
+func (c *Compiler) Refresh() {
+	C.al_compiler_refresh(c.ptr)
+}
+
+func (c *Compiler) LoadBuiltInLibraries() {
+	C.al_compiler_load_builtin_libraries(c.ptr)
+}
+
+func (c *Compiler) GetOutput() string {
+	return takeCString(C.al_compiler_get_output(c.ptr))
+}
+
+func (c *Compiler) SetOutput(output string) {
+	cOut := C.CString(output)
+	defer C.free(unsafe.Pointer(cOut))
+	C.al_compiler_set_output(c.ptr, cOut)
+}
+
+func (c *Compiler) ClearOutput() {
+	C.al_compiler_clear_output(c.ptr)
+}
+
+func (c *Compiler) HasError() bool {
+	return C.al_compiler_has_error(c.ptr) != 0
+}
+
+func (c *Compiler) HasCompilerError() bool {
+	return C.al_compiler_has_error(c.ptr) != 0
+}
+
+func (c *Compiler) HasException() bool {
+	return C.al_compiler_has_exception(c.ptr) != 0
+}
+
+func (c *Compiler) GetException() (string, bool) {
+	p := C.al_compiler_get_exception_message(c.ptr)
+	if p == nil {
+		return "", false
+	}
+	return takeCString(p), true
+}
+
+func (c *Compiler) ThrowException(msg string) {
+	cMsg := C.CString(msg)
+	defer C.free(unsafe.Pointer(cMsg))
+	C.al_compiler_throw_exception(c.ptr, cMsg)
+}
+
+func (c *Compiler) SetOnError(fn func(string)) {
+	if fn == nil {
+		C.al_compiler_set_on_error(c.ptr, 0, nil, nil)
+		return
+	}
+	h := cgo.NewHandle(fn)
+	C.al_compiler_set_on_error(
+		c.ptr,
+		C.uintptr_t(h),
+		C.AlLogCallback(C.goLogCallback),
+		C.AlHandleReleaseCallback(C.goReleaseHandle),
+	)
+}
+
+func (c *Compiler) SetOnWarning(fn func(string)) {
+	if fn == nil {
+		C.al_compiler_set_on_warning(c.ptr, 0, nil, nil)
+		return
+	}
+	h := cgo.NewHandle(fn)
+	C.al_compiler_set_on_warning(
+		c.ptr,
+		C.uintptr_t(h),
+		C.AlLogCallback(C.goLogCallback),
+		C.AlHandleReleaseCallback(C.goReleaseHandle),
+	)
+}
+
+func (c *Compiler) SetStrictMode(enable bool) { C.al_compiler_set_strict_mode(c.ptr, boolToInt(enable)) }
+func (c *Compiler) GetStrictMode() bool       { return C.al_compiler_get_strict_mode(c.ptr) != 0 }
+func (c *Compiler) SetKotlinCompat(enable bool) {
+	C.al_compiler_set_kotlin_compat(c.ptr, boolToInt(enable))
+}
+func (c *Compiler) SetShowWarnings(enable bool) {
+	C.al_compiler_set_show_warnings(c.ptr, boolToInt(enable))
+}
+func (c *Compiler) GetShowWarnings() bool { return C.al_compiler_get_show_warnings(c.ptr) != 0 }
+func (c *Compiler) SetAutoCloseBracketsOnEof(enable bool) {
+	C.al_compiler_set_auto_close_brackets_on_eof(c.ptr, boolToInt(enable))
+}
+func (c *Compiler) GetAutoCloseBracketsOnEof() bool {
+	return C.al_compiler_get_auto_close_brackets_on_eof(c.ptr) != 0
+}
+func (c *Compiler) SetAllowImplicitVarDeclaration(enable bool) {
+	C.al_compiler_set_allow_implicit_var_declaration(c.ptr, boolToInt(enable))
+}
+func (c *Compiler) GetAllowImplicitVarDeclaration() bool {
+	return C.al_compiler_get_allow_implicit_var_declaration(c.ptr) != 0
+}
+func (c *Compiler) SetMainSourceConfig(allowLateinit, allowNonNullAssertion bool) {
+	C.al_compiler_set_main_source_config(c.ptr, boolToInt(allowLateinit), boolToInt(allowNonNullAssertion))
+}
+
+func (c *Compiler) SetLimitOpcodeCount(count uint32) {
+	C.al_compiler_set_limit_opcode_count(c.ptr, C.uint32_t(count))
+}
+func (c *Compiler) GetLimitOpcodeCount() uint32 {
+	return uint32(C.al_compiler_get_limit_opcode_count(c.ptr))
+}
+func (c *Compiler) SetMaxManagedMemory(limit uint64) {
+	C.al_compiler_set_max_managed_memory(c.ptr, C.size_t(limit))
+}
+func (c *Compiler) GetMaxManagedMemory() uint64 {
+	return uint64(C.al_compiler_get_max_managed_memory(c.ptr))
+}
+func (c *Compiler) GetCurrentManagedMemory() uint64 {
+	return uint64(C.al_compiler_get_current_managed_memory(c.ptr))
+}
+func (c *Compiler) SetEnableGC(enable bool) { C.al_compiler_set_enable_gc(c.ptr, boolToInt(enable)) }
+func (c *Compiler) GetEnableGC() bool       { return C.al_compiler_get_enable_gc(c.ptr) != 0 }
+func (c *Compiler) CollectGarbage() uint64  { return uint64(C.al_compiler_collect_garbage(c.ptr)) }
+func (c *Compiler) SetExecutionTimeoutMs(ms uint32) {
+	C.al_compiler_set_execution_timeout_ms(c.ptr, C.uint32_t(ms))
+}
+func (c *Compiler) GetExecutionTimeoutMs() uint32 {
+	return uint32(C.al_compiler_get_execution_timeout_ms(c.ptr))
+}
+
+func (c *Compiler) ClearDomainRules() { C.al_compiler_clear_domain_rules(c.ptr) }
+func (c *Compiler) AddDomainRule(ruleType AllowRuleType, value string) {
+	cVal := C.CString(value)
+	defer C.free(unsafe.Pointer(cVal))
+	C.al_compiler_add_domain_rule(c.ptr, C.int(ruleType), cVal)
+}
+func (c *Compiler) ApplyDomainRules()           { C.al_compiler_apply_domain_rules(c.ptr) }
+func (c *Compiler) SetAllowFileRead(allow bool) { C.al_compiler_set_allow_file_read(c.ptr, boolToInt(allow)) }
+func (c *Compiler) SetAllowFileWrite(allow bool) {
+	C.al_compiler_set_allow_file_write(c.ptr, boolToInt(allow))
+}
+func (c *Compiler) SetAllowFileDelete(allow bool) {
+	C.al_compiler_set_allow_file_delete(c.ptr, boolToInt(allow))
+}
+func (c *Compiler) ClearPathRules() { C.al_compiler_clear_path_rules(c.ptr) }
+func (c *Compiler) AddPathRule(ruleType AllowRuleType, value string) {
+	cVal := C.CString(value)
+	defer C.free(unsafe.Pointer(cVal))
+	C.al_compiler_add_path_rule(c.ptr, C.int(ruleType), cVal)
+}
+func (c *Compiler) ApplyPathRules() { C.al_compiler_apply_path_rules(c.ptr) }
+func (c *Compiler) SetFileBasePath(path string) {
+	cPath := C.CString(path)
+	defer C.free(unsafe.Pointer(cPath))
+	C.al_compiler_set_file_base_path(c.ptr, cPath)
+}
+
+// RegisterBuiltInLibrary registers a native Go library with an AutoLang header declaration
+// and a map of native function implementations.
+func (c *Compiler) RegisterBuiltInLibrary(name, headerSource string, cfg LibraryConfig, funcs map[string]any) error {
+	cName := C.CString(name)
+	cHeader := C.CString(headerSource)
+	defer C.free(unsafe.Pointer(cName))
+	defer C.free(unsafe.Pointer(cHeader))
+
+	var entries []C.AlNativeFuncEntry
+	var allocatedNames []*C.char
+	var handles []cgo.Handle
+
+	defer func() {
+		for _, p := range allocatedNames {
+			C.free(unsafe.Pointer(p))
+		}
+	}()
+
+	for k, fn := range funcs {
+		if fn == nil {
+			continue
+		}
+		if _, isRaw := fn.(RawFunc); !isRaw {
+			if _, isRawFn := fn.(func(*CallContext) (any, error)); !isRawFn {
+				if reflect.TypeOf(fn).Kind() != reflect.Func {
+					for _, h := range handles {
+						h.Delete()
+					}
+					return fmt.Errorf("native library entry %q is not a function (%T)", k, fn)
+				}
+			}
+		}
+		ck := C.CString(k)
+		allocatedNames = append(allocatedNames, ck)
+		h := cgo.NewHandle(fn)
+		handles = append(handles, h)
+		entries = append(entries, C.AlNativeFuncEntry{
+			name:        ck,
+			func_handle: C.uintptr_t(h),
+		})
+	}
+
+	var entriesPtr *C.AlNativeFuncEntry
+	if len(entries) > 0 {
+		entriesPtr = &entries[0]
+	}
+
+	ok := C.al_compiler_register_builtin_library(
+		c.ptr,
+		cName,
+		cHeader,
+		boolToInt(cfg.AutoImport),
+		boolToInt(cfg.AllowLateinitKeyword),
+		boolToInt(cfg.AllowNonNullAssertion),
+		entriesPtr,
+		C.size_t(len(entries)),
+		C.AlNativeInvokeCallback(C.goInvokeNative),
+		C.AlHandleReleaseCallback(C.goReleaseHandle),
+	)
+	if ok == 0 {
+		for _, h := range handles {
+			h.Delete()
+		}
+		return fmt.Errorf("failed to register built-in library %q", name)
+	}
+	return nil
+}
+
+func (c *Compiler) IsAvailableType(name string) bool {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	return C.al_compiler_is_available_type(c.ptr, cName) != 0
+}
+func (c *Compiler) IsAvailableFunction(name string) bool {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	return C.al_compiler_is_available_function(c.ptr, cName) != 0
+}
+func (c *Compiler) IsAvailableClass(name string) bool {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	return C.al_compiler_is_available_class(c.ptr, cName) != 0
+}
+func (c *Compiler) IsAvailableGlobalVariable(name string) bool {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	return C.al_compiler_is_available_global_variable(c.ptr, cName) != 0
+}
+
+func (c *Compiler) GetLibraries() ([]LibraryMeta, error) {
+	raw := takeCString(C.al_compiler_get_libraries_json(c.ptr))
+	var out []LibraryMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetClasses() ([]ClassMeta, error) {
+	raw := takeCString(C.al_compiler_get_classes_json(c.ptr))
+	var out []ClassMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetFunctions() ([]FunctionMeta, error) {
+	raw := takeCString(C.al_compiler_get_functions_json(c.ptr))
+	var out []FunctionMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) CheckScript(code string) (CheckResult, error) {
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_check_script_json(c.ptr, cCode))
+	var out CheckResult
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetScriptSymbols(code string) (*ScriptSymbols, error) {
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_get_script_symbols_json(c.ptr, cCode))
+	if raw == "null" {
+		return nil, nil
+	}
+	var out ScriptSymbols
+	err := json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) TypeOf(code string, line, col uint32) (*TypeMeta, error) {
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_type_of_json(c.ptr, cCode, C.uint32_t(line), C.uint32_t(col)))
+	if raw == "null" {
+		return nil, nil
+	}
+	var out TypeMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) ScopeAt(code string, line, col uint32) ([]VarMeta, error) {
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_scope_at_json(c.ptr, cCode, C.uint32_t(line), C.uint32_t(col)))
+	var out []VarMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}

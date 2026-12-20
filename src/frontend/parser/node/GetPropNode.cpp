@@ -2,12 +2,28 @@
 #define GET_PROP_NODE_CPP
 
 #include "Node.hpp"
+#include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/ClassFlags.hpp"
 #include "shared/Type.hpp"
 #include <rapidfuzz/fuzz.hpp>
 
 namespace Autolang {
+
+void GetPropNode::throwMemberError(std::string message, std::string hint, std::string code) {
+	if (memberCol > 0) {
+		ParserContext::mode = mode;
+		if (code.empty()) {
+			code = classifyErrorCode(message);
+		}
+		uint32_t errLine = memberLine ? memberLine : line;
+		uint32_t errEndLine = memberEndLine ? memberEndLine : errLine;
+		uint32_t errEndCol = (memberEndCol > memberCol) ? memberEndCol : (memberCol + 1);
+		throw ParserError(errLine, memberCol, errEndLine, errEndCol,
+		                  std::move(message), std::move(hint), std::move(code));
+	}
+	throwError(std::move(message), std::move(hint), std::move(code));
+}
 
 ExprNode *GetPropNode::resolve(in_func) {
 	caller = static_cast<HasClassIdNode *>(caller->resolve(in_data));
@@ -39,7 +55,9 @@ ExprNode *GetPropNode::resolve(in_func) {
 }
 
 bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
-	caller->optimize(in_data);
+	if (caller->kind != NodeType::CLASS_ACCESS) {
+		caller->optimize(in_data);
+	}
 	if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
 		if (!accessNullable) {
 			if (caller) {
@@ -101,7 +119,7 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 		declaration = it_->second;
 		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
 		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwError("Cannot access private member name '" + std::string(name) + "'");
+			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
 		}
 		isStatic = true;
 		isVal = declaration->isVal;
@@ -111,8 +129,8 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 			classDeclaration = declaration->classDeclaration;
 		}
 	} else if (isStatic) {
-		throwError("Cannot access non-static member '" + std::string(name) +
-		           "' from static context");
+		throwMemberError("Cannot access non-static member '" + std::string(name) +
+		                 "' from static context");
 	}
 	if (!isStatic) {
 		// a.a = ...
@@ -120,7 +138,7 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 		isVal = !isInitial && declaration->isVal;
 		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
 		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwError("Cannot access private member name '" + std::string(name) + "'");
+			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
 		}
 		id = it->second;
 		// for (int i = 0; i<clazz->memberId.size(); ++i) {
@@ -160,7 +178,9 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 }
 
 ExprNode *GetPropNode::optimize(in_func) {
-	caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
+	if (caller->kind != NodeType::CLASS_ACCESS) {
+		caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
+	}
 	if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
 		if (!accessNullable) {
 			if (caller) {
@@ -292,12 +312,12 @@ ExprNode *GetPropNode::optimize(in_func) {
 			errorMsg += "\nHint: Check member name spelling or verify whether "
 			            "it is declared in class '" +
 			            clazz->getName(compile) + "'.";
-			throwError(errorMsg);
+			throwMemberError(errorMsg);
 		}
 		declaration = it_->second;
 		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
 		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwError("Cannot access private member name '" + std::string(name) + "'");
+			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
 		}
 		isStatic = true;
 		isVal = declaration->isVal;
@@ -307,8 +327,8 @@ ExprNode *GetPropNode::optimize(in_func) {
 			classDeclaration = declaration->classDeclaration;
 		}
 	} else if (isStatic) {
-		throwError("Cannot access non-static member '" + std::string(name) +
-		           "' from static context");
+		throwMemberError("Cannot access non-static member '" + std::string(name) +
+		                 "' from static context");
 	}
 	if (!isStatic) {
 		// a.a = ...
@@ -316,7 +336,7 @@ ExprNode *GetPropNode::optimize(in_func) {
 		isVal = !isInitial && declaration->isVal;
 		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
 		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwError("Cannot access private member name '" + std::string(name) + "'");
+			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
 		}
 		id = it->second;
 		// for (int i = 0; i<clazz->memberId.size(); ++i) {
@@ -374,6 +394,10 @@ ExprNode *GetPropNode::copy(in_func) {
 	    line, newDeclaration, contextCallClassId, newCaller, nameId, isInitial,
 	    nullable, accessNullable);
 	newNode->copySpanFrom(this);
+	newNode->memberLine = memberLine;
+	newNode->memberCol = memberCol;
+	newNode->memberEndLine = memberEndLine;
+	newNode->memberEndCol = memberEndCol;
 	newNode->isStore = isStore;
 	newNode->classId = classId;
 	newNode->isForceNonNull = isForceNonNull;

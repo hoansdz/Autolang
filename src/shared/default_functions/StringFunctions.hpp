@@ -4,6 +4,7 @@
 #include "backend/vm/ANotifier.hpp"
 #include "shared/AString.hpp"
 #include "shared/DefaultClass.hpp"
+#include "shared/UnicodeCase.hpp"
 #include "shared/default_functions/ConversionFunctions.hpp"
 #include <algorithm>
 #include <cstring>
@@ -46,8 +47,7 @@ inline AObject *string_constructor(NativeFuncInData) {
 			}
 			size_t newSize = oldAStr->size * count;
 			int64_t delta = static_cast<int64_t>(sizeof(AString) + newSize + 1);
-			if (notifier.getCurrentManagedMemory() + delta >
-			    notifier.getMaxManagedMemory()) {
+			if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
 				notifier.throwMemoryLimitExceeded(
 				    notifier.getCurrentManagedMemory() + delta);
 				return nullptr;
@@ -90,53 +90,39 @@ inline AObject *str_get(NativeFuncInData) {
 }
 
 inline bool char_equals_ignore_case(char a, char b) {
-	return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b));
+	return UnicodeCase::toLower(static_cast<unsigned char>(a)) == UnicodeCase::toLower(static_cast<unsigned char>(b));
 }
 
 inline bool str_equals_ignore_case(std::string_view a, std::string_view b) {
-	if (a.size() != b.size()) return false;
-	for (size_t i = 0; i < a.size(); ++i) {
-		if (!char_equals_ignore_case(a[i], b[i])) return false;
-	}
-	return true;
+	return UnicodeCase::equalsIgnoreCaseUtf8(a, b);
 }
 
-inline size_t str_find_case(std::string_view full, std::string_view target, size_t pos = 0, bool ignoreCase = false) {
-	if (target.empty()) return pos <= full.size() ? pos : std::string_view::npos;
-	if (target.size() > full.size() || pos > full.size() - target.size()) return std::string_view::npos;
-	if (!ignoreCase) return full.find(target, pos);
-	for (size_t i = pos; i <= full.size() - target.size(); ++i) {
-		bool match = true;
-		for (size_t j = 0; j < target.size(); ++j) {
-			if (!char_equals_ignore_case(full[i + j], target[j])) {
-				match = false;
-				break;
-			}
-		}
-		if (match) return i;
-	}
-	return std::string_view::npos;
-}
-
-inline size_t str_rfind_case(std::string_view full, std::string_view target, size_t pos = std::string_view::npos, bool ignoreCase = false) {
+inline size_t str_find_case(std::string_view full, std::string_view target, size_t pos = 0, bool ignoreCase = false, size_t *matchByteLen = nullptr) {
 	if (target.empty()) {
+		if (matchByteLen) *matchByteLen = 0;
+		return pos <= full.size() ? pos : std::string_view::npos;
+	}
+	if (!ignoreCase) {
+		size_t found = (pos <= full.size()) ? full.find(target, pos) : std::string_view::npos;
+		if (found != std::string_view::npos && matchByteLen) *matchByteLen = target.size();
+		return found;
+	}
+	return UnicodeCase::findIgnoreCaseUtf8(full, target, pos, matchByteLen);
+}
+
+inline size_t str_rfind_case(std::string_view full, std::string_view target, size_t pos = std::string_view::npos, bool ignoreCase = false, size_t *matchByteLen = nullptr) {
+	if (target.empty()) {
+		if (matchByteLen) *matchByteLen = 0;
 		return pos == std::string_view::npos ? full.size() : std::min(pos, full.size());
 	}
-	if (target.size() > full.size()) return std::string_view::npos;
-	size_t start = (pos == std::string_view::npos || pos > full.size() - target.size()) ? (full.size() - target.size()) : pos;
-	if (!ignoreCase) return full.rfind(target, start);
-	for (size_t i = start + 1; i > 0; --i) {
-		size_t idx = i - 1;
-		bool match = true;
-		for (size_t j = 0; j < target.size(); ++j) {
-			if (!char_equals_ignore_case(full[idx + j], target[j])) {
-				match = false;
-				break;
-			}
-		}
-		if (match) return idx;
+	if (!ignoreCase) {
+		if (target.size() > full.size()) return std::string_view::npos;
+		size_t start = (pos == std::string_view::npos || pos > full.size() - target.size()) ? (full.size() - target.size()) : pos;
+		size_t found = full.rfind(target, start);
+		if (found != std::string_view::npos && matchByteLen) *matchByteLen = target.size();
+		return found;
 	}
-	return std::string_view::npos;
+	return UnicodeCase::rfindIgnoreCaseUtf8(full, target, pos, matchByteLen);
 }
 
 inline std::string_view str_arg_view(AObject *obj, std::string &buf) {
@@ -172,13 +158,16 @@ inline AObject *str_starts_with(NativeFuncInData) {
 				break;
 		}
 	}
+	if (ignoreCase) {
+		if (startIndex < 0 || static_cast<size_t>(startIndex) > str.size()) {
+			return DefaultClass::falseObject;
+		}
+		return notifier.createBool(UnicodeCase::startsWithIgnoreCaseUtf8(str.substr(static_cast<size_t>(startIndex)), prefix));
+	}
 	if (startIndex < 0 || static_cast<size_t>(startIndex) + prefix.size() > str.size()) {
 		return DefaultClass::falseObject;
 	}
 	std::string_view slice = str.substr(static_cast<size_t>(startIndex), prefix.size());
-	if (ignoreCase) {
-		return notifier.createBool(str_equals_ignore_case(slice, prefix));
-	}
 	return notifier.createBool(std::memcmp(slice.data(), prefix.data(), prefix.size()) == 0);
 }
 
@@ -187,12 +176,12 @@ inline AObject *str_ends_with(NativeFuncInData) {
 	std::string buf;
 	std::string_view suffix = str_arg_view(args[1], buf);
 	bool ignoreCase = (argSize >= 3 && args[2]->type == DefaultClass::boolClassId) ? args[2]->b : false;
+	if (ignoreCase) {
+		return notifier.createBool(UnicodeCase::endsWithIgnoreCaseUtf8(str, suffix));
+	}
 	if (suffix.size() > str.size())
 		return DefaultClass::falseObject;
 	std::string_view slice = str.substr(str.size() - suffix.size());
-	if (ignoreCase) {
-		return notifier.createBool(str_equals_ignore_case(slice, suffix));
-	}
 	return notifier.createBool(std::memcmp(slice.data(), suffix.data(), suffix.size()) == 0);
 }
 
@@ -227,24 +216,12 @@ inline AObject *str_last_index_of(NativeFuncInData) {
 
 inline AObject *str_to_lower(NativeFuncInData) {
 	AString *str = args[0]->str;
-	char *newStr = new char[str->size + 1];
-	for (size_t i = 0; i < str->size; ++i) {
-		char c = str->data[i];
-		newStr[i] = (c >= 'A' && c <= 'Z') ? (c + 32) : c;
-	}
-	newStr[str->size] = '\0';
-	return notifier.createString(new AString(newStr, str->size));
+	return notifier.createString(UnicodeCase::toLowerUtf8(std::string_view(str->data, str->size)));
 }
 
 inline AObject *str_to_upper(NativeFuncInData) {
 	AString *str = args[0]->str;
-	char *newStr = new char[str->size + 1];
-	for (size_t i = 0; i < str->size; ++i) {
-		char c = str->data[i];
-		newStr[i] = (c >= 'a' && c <= 'z') ? (c - 32) : c;
-	}
-	newStr[str->size] = '\0';
-	return notifier.createString(new AString(newStr, str->size));
+	return notifier.createString(UnicodeCase::toUpperUtf8(std::string_view(str->data, str->size)));
 }
 
 inline AObject *str_replace(NativeFuncInData) {
@@ -256,6 +233,28 @@ inline AObject *str_replace(NativeFuncInData) {
 
 	if (oldStr.empty())
 		return notifier.createString(AString::copy(args[0]->str));
+
+	if (ignoreCase) {
+		std::string res;
+		size_t readPos = 0;
+		size_t pos = 0;
+		size_t matchLen = 0;
+		bool matched = false;
+		while ((pos = str_find_case(full, oldStr, readPos, true, &matchLen)) != std::string_view::npos) {
+			if (!matched) {
+				res.reserve(full.size());
+				matched = true;
+			}
+			res.append(full.substr(readPos, pos - readPos));
+			res.append(newStr);
+			readPos = pos + (matchLen > 0 ? matchLen : 1);
+		}
+		if (!matched) {
+			return notifier.createString(AString::copy(args[0]->str));
+		}
+		res.append(full.substr(readPos));
+		return notifier.createString(std::move(res));
+	}
 
 	size_t count = 0;
 	size_t pos = 0;
@@ -420,14 +419,15 @@ inline AObject *str_split(NativeFuncInData) {
 	if (delims.size() == 1) {
 		std::string_view delim = delims[0];
 		size_t start = 0;
-		size_t end = str_find_case(full, delim, 0, ignoreCase);
+		size_t matchLen = 0;
+		size_t end = str_find_case(full, delim, 0, ignoreCase, &matchLen);
 		int64_t count = 1;
 		while (end != std::string_view::npos && (limit <= 0 || count < limit)) {
 			std::string_view token = full.substr(start, end - start);
 			notifier.arrayAdd(arrayObj,
 			                  notifier.createString(std::string(token)));
-			start = end + delim.length();
-			end = str_find_case(full, delim, start, ignoreCase);
+			start = end + matchLen;
+			end = str_find_case(full, delim, start, ignoreCase, &matchLen);
 			++count;
 		}
 		notifier.arrayAdd(arrayObj,
@@ -442,11 +442,12 @@ inline AObject *str_split(NativeFuncInData) {
 		size_t bestLen = 0;
 		for (const auto &d : delims) {
 			if (d.empty()) continue;
-			size_t pos = str_find_case(full, d, start, ignoreCase);
+			size_t matchLen = 0;
+			size_t pos = str_find_case(full, d, start, ignoreCase, &matchLen);
 			if (pos != std::string_view::npos) {
-				if (bestPos == std::string_view::npos || pos < bestPos || (pos == bestPos && d.size() > bestLen)) {
+				if (bestPos == std::string_view::npos || pos < bestPos || (pos == bestPos && matchLen > bestLen)) {
 					bestPos = pos;
-					bestLen = d.size();
+					bestLen = matchLen;
 				}
 			}
 		}
@@ -831,15 +832,16 @@ inline AObject *str_replace_first(NativeFuncInData) {
 	std::string_view newStr(args[2]->str->data, args[2]->str->size);
 	bool ignoreCase = (argSize >= 4 && args[3]->type == DefaultClass::boolClassId) ? args[3]->b : false;
 	if (oldStr.empty()) return notifier.createString(AString::copy(args[0]->str));
-	auto pos = str_find_case(full, oldStr, 0, ignoreCase);
+	size_t matchLen = 0;
+	auto pos = str_find_case(full, oldStr, 0, ignoreCase, &matchLen);
 	if (pos == std::string_view::npos) {
 		return notifier.createString(AString::copy(args[0]->str));
 	}
 	std::string res;
-	res.reserve(full.size() - oldStr.size() + newStr.size());
+	res.reserve(full.size() - matchLen + newStr.size());
 	res.append(full.substr(0, pos));
 	res.append(newStr);
-	res.append(full.substr(pos + oldStr.size()));
+	res.append(full.substr(pos + matchLen));
 	return notifier.createString(res);
 }
 
@@ -895,14 +897,15 @@ inline AObject *str_substring_after(NativeFuncInData) {
 				break;
 		}
 	}
-	auto pos = str_find_case(full, delim, 0, ignoreCase);
+	size_t matchLen = 0;
+	auto pos = str_find_case(full, delim, 0, ignoreCase, &matchLen);
 	if (pos == std::string_view::npos) {
 		if (missingVal) {
 			return notifier.createString(AString::copy(missingVal->str));
 		}
 		return notifier.createString(AString::copy(args[0]->str));
 	}
-	return notifier.createString(std::string(full.substr(pos + delim.size())));
+	return notifier.createString(std::string(full.substr(pos + matchLen)));
 }
 
 inline AObject *str_substring_before_last(NativeFuncInData) {
@@ -957,14 +960,15 @@ inline AObject *str_substring_after_last(NativeFuncInData) {
 				break;
 		}
 	}
-	auto pos = str_rfind_case(full, delim, std::string_view::npos, ignoreCase);
+	size_t matchLen = 0;
+	auto pos = str_rfind_case(full, delim, std::string_view::npos, ignoreCase, &matchLen);
 	if (pos == std::string_view::npos) {
 		if (missingVal) {
 			return notifier.createString(AString::copy(missingVal->str));
 		}
 		return notifier.createString(AString::copy(args[0]->str));
 	}
-	return notifier.createString(std::string(full.substr(pos + delim.size())));
+	return notifier.createString(std::string(full.substr(pos + matchLen)));
 }
 
 inline AObject *str_trim_start(NativeFuncInData) {
@@ -1335,12 +1339,10 @@ inline AObject *str_region_matches(NativeFuncInData) {
 		bool match = (std::memcmp(str->data + thisOffset, other->data + otherOffset, length) == 0);
 		return notifier.createBool(match);
 	} else {
-		for (int64_t i = 0; i < length; ++i) {
-			if (!char_equals_ignore_case(str->data[thisOffset + i], other->data[otherOffset + i])) {
-				return notifier.createBool(false);
-			}
-		}
-		return notifier.createBool(true);
+		bool match = UnicodeCase::equalsIgnoreCaseUtf8(
+		    std::string_view(str->data + thisOffset, static_cast<size_t>(length)),
+		    std::string_view(other->data + otherOffset, static_cast<size_t>(length)));
+		return notifier.createBool(match);
 	}
 }
 
@@ -1349,14 +1351,16 @@ inline AObject *str_compare_to(NativeFuncInData) {
 	AString *other = args[1]->str;
 	bool ignoreCase = (argSize >= 3 && args[2]->type == DefaultClass::boolClassId) ? args[2]->b : false;
 
+	if (ignoreCase) {
+		return notifier.createInt(UnicodeCase::compareIgnoreCaseUtf8(
+		    std::string_view(str->data, str->size),
+		    std::string_view(other->data, other->size)));
+	}
+
 	size_t minLen = std::min(str->size, other->size);
 	for (size_t i = 0; i < minLen; ++i) {
 		unsigned char c1 = static_cast<unsigned char>(str->data[i]);
 		unsigned char c2 = static_cast<unsigned char>(other->data[i]);
-		if (ignoreCase) {
-			c1 = std::tolower(c1);
-			c2 = std::tolower(c2);
-		}
 		if (c1 != c2) {
 			return notifier.createInt(c1 < c2 ? -1 : 1);
 		}
@@ -1371,13 +1375,17 @@ inline AObject *str_common_prefix_with(NativeFuncInData) {
 	AString *other = args[1]->str;
 	bool ignoreCase = (argSize >= 3 && args[2]->type == DefaultClass::boolClassId) ? args[2]->b : false;
 
+	if (ignoreCase) {
+		std::string_view prefix = UnicodeCase::commonPrefixIgnoreCaseUtf8(
+		    std::string_view(str->data, str->size),
+		    std::string_view(other->data, other->size));
+		return notifier.createString(std::string(prefix));
+	}
+
 	size_t minLen = std::min(str->size, other->size);
 	size_t matchLen = 0;
 	while (matchLen < minLen) {
-		bool match = ignoreCase 
-			? char_equals_ignore_case(str->data[matchLen], other->data[matchLen])
-			: (str->data[matchLen] == other->data[matchLen]);
-		if (!match) break;
+		if (str->data[matchLen] != other->data[matchLen]) break;
 		++matchLen;
 	}
 	return notifier.createString(std::string(str->data, matchLen));
@@ -1388,13 +1396,19 @@ inline AObject *str_common_suffix_with(NativeFuncInData) {
 	AString *other = args[1]->str;
 	bool ignoreCase = (argSize >= 3 && args[2]->type == DefaultClass::boolClassId) ? args[2]->b : false;
 
+	if (ignoreCase) {
+		std::string_view suffix = UnicodeCase::commonSuffixIgnoreCaseUtf8(
+		    std::string_view(str->data, str->size),
+		    std::string_view(other->data, other->size));
+		return notifier.createString(std::string(suffix));
+	}
+
 	size_t minLen = std::min(str->size, other->size);
 	size_t matchLen = 0;
 	while (matchLen < minLen) {
 		char c1 = str->data[str->size - 1 - matchLen];
 		char c2 = other->data[other->size - 1 - matchLen];
-		bool match = ignoreCase ? char_equals_ignore_case(c1, c2) : (c1 == c2);
-		if (!match) break;
+		if (c1 != c2) break;
 		++matchLen;
 	}
 	return notifier.createString(std::string(str->data + str->size - matchLen, matchLen));
@@ -1533,9 +1547,9 @@ inline AObject *str_running_reduce(NativeFuncInData) {
 	str->forEachCodePoint([&](uint32_t cp, int64_t) {
 		if (isFirst) {
 			AObject *first = notifier.createString(AString::codePointToUtf8(cp));
+			first->retain();
 			notifier.arrayAdd(newArr, first);
 			acc = first;
-			acc->retain();
 			isFirst = false;
 			return true;
 		}
@@ -1547,7 +1561,6 @@ inline AObject *str_running_reduce(NativeFuncInData) {
 		if (notifier.hasException()) return false;
 		notifier.arrayAdd(newArr, nextAcc);
 		acc = nextAcc;
-		acc->retain();
 		return true;
 	});
 	if (acc) notifier.release(acc);
@@ -1638,15 +1651,23 @@ inline AObject *str_is_whitespace(NativeFuncInData) {
 inline AObject *str_is_uppercase(NativeFuncInData) {
 	AString *str = args[0]->str;
 	if (str->size == 0) return notifier.createBool(false);
-	unsigned char c = static_cast<unsigned char>(str->data[0]);
-	return notifier.createBool(c >= 'A' && c <= 'Z');
+	size_t idx = 0;
+	uint32_t cp = 0;
+	if (!UnicodeCase::decodeUtf8Next(std::string_view(str->data, str->size), idx, cp)) {
+		return notifier.createBool(false);
+	}
+	return notifier.createBool(UnicodeCase::isUpper(cp));
 }
 
 inline AObject *str_is_lowercase(NativeFuncInData) {
 	AString *str = args[0]->str;
 	if (str->size == 0) return notifier.createBool(false);
-	unsigned char c = static_cast<unsigned char>(str->data[0]);
-	return notifier.createBool(c >= 'a' && c <= 'z');
+	size_t idx = 0;
+	uint32_t cp = 0;
+	if (!UnicodeCase::decodeUtf8Next(std::string_view(str->data, str->size), idx, cp)) {
+		return notifier.createBool(false);
+	}
+	return notifier.createBool(UnicodeCase::isLower(cp));
 }
 
 inline AObject *str_content_equals(NativeFuncInData) {
@@ -2826,11 +2847,16 @@ inline AObject *str_capitalize(NativeFuncInData) {
 	}
 	std::string_view sv(str->data, str->size);
 	size_t idx = 0;
-	uint32_t cp = AString::utf8ToCodePoint(sv, idx);
-	uint32_t upperCp = static_cast<uint32_t>(std::toupper(static_cast<int>(cp)));
-	std::string res = AString::codePointToUtf8(upperCp);
+	uint32_t cp = 0;
+	if (!UnicodeCase::decodeUtf8Next(sv, idx, cp)) {
+		return notifier.createString(AString::copy(str));
+	}
+	uint32_t upperCp = UnicodeCase::toUpper(cp);
+	std::string res;
+	res.reserve(sv.size() + 3);
+	UnicodeCase::appendUtf8(res, upperCp);
 	res.append(str->data + idx, str->size - idx);
-	return notifier.createString(res);
+	return notifier.createString(std::move(res));
 }
 
 inline AObject *str_char_code(NativeFuncInData) {
@@ -2932,11 +2958,16 @@ inline AObject *str_decapitalize(NativeFuncInData) {
 	if (str->size == 0) return notifier.createString(AString::copy(str));
 	std::string_view sv(str->data, str->size);
 	size_t idx = 0;
-	uint32_t firstCp = AString::utf8ToCodePoint(sv, idx);
-	uint32_t lowerCp = static_cast<uint32_t>(std::tolower(static_cast<int>(firstCp)));
-	std::string res = AString::codePointToUtf8(lowerCp);
+	uint32_t firstCp = 0;
+	if (!UnicodeCase::decodeUtf8Next(sv, idx, firstCp)) {
+		return notifier.createString(AString::copy(str));
+	}
+	uint32_t lowerCp = UnicodeCase::toLower(firstCp);
+	std::string res;
+	res.reserve(sv.size() + 3);
+	UnicodeCase::appendUtf8(res, lowerCp);
 	res.append(str->data + idx, str->size - idx);
-	return notifier.createString(res);
+	return notifier.createString(std::move(res));
 }
 
 } // namespace DefaultFunction

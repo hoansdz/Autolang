@@ -16,6 +16,15 @@
 
 namespace AutolangTests {
 
+struct ScopedCerrSilence {
+	std::streambuf *oldCerr;
+	std::ostringstream nullStream;
+	ScopedCerrSilence() : oldCerr(std::cerr.rdbuf(nullStream.rdbuf())) {}
+	~ScopedCerrSilence() { std::cerr.rdbuf(oldCerr); }
+	ScopedCerrSilence(const ScopedCerrSilence &) = delete;
+	ScopedCerrSilence &operator=(const ScopedCerrSilence &) = delete;
+};
+
 inline bool runCompileTimeRuleTest(Autolang::ACompiler &compiler, const std::string &filepath) {
 	bool success = false;
 	try {
@@ -47,18 +56,10 @@ inline bool runRuntimeRuleTest(Autolang::ACompiler &compiler, const std::string 
 			return false;
 		}
 
-		std::streambuf* oldCerr = std::cerr.rdbuf();
-		std::ostringstream nullStream;
-		std::cerr.rdbuf(nullStream.rdbuf());
-		
-		try {
+		{
+			ScopedCerrSilence silence;
 			compiler.run();
-		} catch (...) {
-			std::cerr.rdbuf(oldCerr);
-			throw;
 		}
-		
-		std::cerr.rdbuf(oldCerr);
 
 		bool hasExc = compiler.hasException();
 		if (!hasExc) {
@@ -162,6 +163,8 @@ bool runCorrectnessTest(Autolang::ACompiler &compiler, const char *scriptPath) {
 		printMemoryUsage(baseMem, currentMem);
 #endif
 		compiler.run();
+		std::cerr.flush();
+		std::cout.flush();
 		if (compiler.exceptionMessage) {
 			std::cerr << "Uncaught exception: " << compiler.exceptionMessage << '\n';
 			compiler.refresh();
@@ -443,7 +446,10 @@ int main(int argc, char *argv[]) {
 		Autolang::ACompiler timeoutCompiler;
 		timeoutCompiler.setExecutionTimeoutMs(50);
 		timeoutCompiler.setLimitOpcodeCount(UINT32_MAX);
-		timeoutCompiler.runSource("while (true) {}");
+		{
+			AutolangTests::ScopedCerrSilence silence;
+			timeoutCompiler.runSource("while (true) {}");
+		}
 		if (timeoutCompiler.hasException() && timeoutCompiler.exceptionMessage &&
 		    std::string(timeoutCompiler.exceptionMessage).find("Execution timed out") != std::string::npos) {
 			passedCount++;
@@ -1249,6 +1255,7 @@ assert(arr[0].flag == true, "Array with class T")
 			"val k = 5\nval m = k.takeIf { 5 }",
 		};
 
+		compiler.setOnError([](std::string_view) {});
 		for (const auto &code : invalidScopeCodes) {
 			compiler.refresh();
 			bool comp = compiler.compile("test_invalid_scope.al", code.c_str());
@@ -1257,6 +1264,7 @@ assert(arr[0].flag == true, "Array with class T")
 				std::cerr << "Expected compile error for non-function scope argument but got success: " << code << "\n";
 			}
 		}
+		compiler.setOnError(nullptr);
 
 		// 3. Valid scope functions should succeed
 		const char *validScopeCode = R"###(
@@ -1569,7 +1577,11 @@ assert(testElvisReturn("test") == 4, "P9 elvis return with value")
 var zero = 0
 val x = 100 / zero
 )###";
-			bool crashRes = comp.compileAndRun("test_crash.al", crashCode);
+			bool crashRes = false;
+			{
+				AutolangTests::ScopedCerrSilence silence;
+				crashRes = comp.compileAndRun("test_crash.al", crashCode);
+			}
 			if (crashRes != false || !comp.hasException()) {
 				ok = false;
 				std::cerr << "P9: Expected crash run to fail with hasException == true\n";
@@ -1823,7 +1835,7 @@ fun g(): Int { return 1 }
 val h = g
 val arr = [g]
 val lst = listOf(g)
-println("${g}")
+assert("${g}".length > 0, "function string interpolation")
 val x: () -> Int = g
 fun k(f: () -> Int) { assert(f() == 1, "f() == 1") }
 k(g)
@@ -4166,6 +4178,2401 @@ println("OK")
 			std::cout << "Passed testGenericConcreteReturnTypes\n";
 		} else {
 			std::cerr << "Failed testGenericConcreteReturnTypes\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		struct OwnershipCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+		};
+		std::vector<OwnershipCase> cases = {
+			{
+				"bug1_map_entries_sorted_by",
+				R"###(
+val m = mutableMapOf<Int, Int>()
+m[4] = 1
+m[2] = 0
+val o = m.entries.sortedBy { it.value }
+println(o[0].key)
+println(o[0].value)
+println(o[1].key)
+)###",
+				"2\n0\n4\n"
+			},
+			{
+				"bug1_map_entries_sorted_by_looped",
+				R"###(
+for (k in 0..1) {
+    val m = mutableMapOf<Int, Int>()
+    m[4] = 1
+    m[2] = 0
+    val o = m.entries.sortedBy { it.value }
+    println(o[0].key)
+    println(o[0].value)
+    println(o[1].key)
+}
+)###",
+				"2\n0\n4\n2\n0\n4\n"
+			},
+			{
+				"bug1_map_string_int_sorted_by",
+				R"###(
+val m = mutableMapOf<String, Int>()
+m["b"] = 2
+m["a"] = 1
+m["c"] = 0
+val o = m.entries.sortedBy { it.value }
+println("${o[0].key}:${o[0].value}")
+println("${o[1].key}:${o[1].value}")
+println("${o[2].key}:${o[2].value}")
+)###",
+				"c:0\na:1\nb:2\n"
+			},
+			{
+				"bug2_grid_indices_clear_add_all_2iter",
+				R"###(
+val grid: Array<Array<String>> = [["a", "b", "c"], ["d", "e", "f"]]
+for (s in 1..2) {
+    val nextGrid: Array<Array<String>> = []
+    for (r in grid.indices) {
+        val nextRow: Array<String> = []
+        for (c in 0..2) {
+            nextRow.add("q")
+        }
+        nextGrid.add(nextRow)
+    }
+    grid.clear()
+    grid.addAll(nextGrid)
+    println("grid ${grid.size()} ${grid[0].size()}")
+}
+)###",
+				"grid 2 3\ngrid 2 3\n"
+			},
+			{
+				"bug2_grid_indices_clear_add_all_3iter",
+				R"###(
+val grid: Array<Array<String>> = [["a", "b", "c"], ["d", "e", "f"]]
+for (s in 1..3) {
+    val nextGrid: Array<Array<String>> = []
+    for (r in grid.indices) {
+        val nextRow: Array<String> = []
+        for (c in 0..2) {
+            nextRow.add("q${s}_${r}_${c}")
+        }
+        nextGrid.add(nextRow)
+    }
+    grid.clear()
+    grid.addAll(nextGrid)
+    println("grid ${grid.size()} ${grid[0].size()} ${grid[1].size()} ${grid[0][0]} ${grid[1][2]}")
+}
+)###",
+				"grid 2 3 3 q1_0_0 q1_1_2\ngrid 2 3 3 q2_0_0 q2_1_2\ngrid 2 3 3 q3_0_0 q3_1_2\n"
+			},
+			{
+				"bug2_grid_indices_with_inner_func_call",
+				R"###(
+fun nextState(cell: String, r: Int, c: Int, g: Array<Array<String>>): String {
+    var count = 0
+    for (dr in -1..1) {
+        for (dc in -1..1) {
+            if (dr == 0 && dc == 0) continue
+            val nr = r + dr
+            val nc = c + dc
+            if (nr >= 0 && nr < g.size() && nc >= 0 && nc < g[0].size()) {
+                if (g[nr][nc] == "#") {
+                    count++
+                }
+            }
+        }
+    }
+    if (cell == "#") {
+        if (count == 2 || count == 3) return "#"
+        return "."
+    }
+    if (count == 3) return "#"
+    return "."
+}
+
+val grid: Array<Array<String>> = [
+    [".", "#", "."],
+    [".", "#", "."],
+    [".", "#", "."]
+]
+for (s in 1..3) {
+    val nextGrid: Array<Array<String>> = []
+    for (r in grid.indices) {
+        val nextRow: Array<String> = []
+        for (c in grid[r].indices) {
+            nextRow.add(nextState(grid[r][c], r, c, grid))
+        }
+        nextGrid.add(nextRow)
+    }
+    grid.clear()
+    grid.addAll(nextGrid)
+    println("${grid.size()}x${grid[0].size()}:${grid[0].joinToString("")}|${grid[1].joinToString("")}|${grid[2].joinToString("")}")
+}
+)###",
+				"3x3:...|###|...\n3x3:.#.|.#.|.#.\n3x3:...|###|...\n"
+			},
+			{
+				"array_ownership_other_methods_and_for_iterables",
+				R"###(
+val m = mutableMapOf<String, Int>()
+m["x"] = 10
+m["y"] = 20
+val sd = m.entries.sortedByDescending { it.value }
+println("${sd[0].key}:${sd[0].value}|${sd[1].key}:${sd[1].value}")
+
+val sw = m.entries.sortedWith { a, b -> a.value - b.value }
+println("${sw[0].key}:${sw[1].key}")
+
+val pairs = [Pair("p", 1), Pair("q", 2)]
+val uz = pairs.unzip()
+println("${uz.first.joinToString(",")}|${uz.second.joinToString(",")}")
+
+val zt = ["a", "b"].zip([1, 2]) { a, b -> "$a$b" }
+val zwn = ["a", "b", "c"].zipWithNext { a, b -> "$a-$b" }
+val fmi = ["x", "y"].flatMapIndexed { idx, v -> ["$idx:$v"] }
+val bs = ["a", "b", "c", "d"].binarySearch("c")
+println("${zt.joinToString(",")}|${zwn.joinToString(",")}|${fmi.joinToString(",")}|$bs")
+
+val words = ["a", "b", "c", "d"]
+words.removeAll(["b", "d"])
+val keep = ["a", "c"]
+words.retainAll(["a"])
+println("${words.joinToString(",")}|${keep.containsAll(["a"])}")
+
+val st = setOf("s1", "s2")
+var acc = 0
+for (iter in 1..3) {
+    val g: Array<Array<String>> = [["u", "v"]]
+    for (idx in g.indices) { acc += idx + 1 }
+    for (k in m.keys) { acc += k.length }
+    for (v in m.values) { acc += v }
+    for (e in m.entries) { acc += e.value }
+    for (entry in m) { acc += entry.value }
+    for (f in words.filter { it == "a" }) { acc += f.length }
+    for (mp in words.map { it + "!" }) { acc += mp.length }
+    for (sl in st.toList()) { acc += sl.length }
+}
+println("acc=$acc")
+)###",
+				"y:20|x:10\nx:y\np,q|1,2\na1,b2|a-b,b-c|0:x,1:y|2\na|1\nacc=300\n"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			std::ostringstream captured;
+			std::streambuf *oldCerr = std::cerr.rdbuf(captured.rdbuf());
+			bool ran = false;
+			try {
+				ran = comp.compileAndRun(tc.name, tc.code);
+			} catch (...) {
+				std::cerr.rdbuf(oldCerr);
+				throw;
+			}
+			std::cerr.rdbuf(oldCerr);
+
+			std::string actualOut = captured.str();
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (!ran || comp.hasError() || comp.hasException() || actualOut != tc.expectedOut) {
+				ok = false;
+				std::cerr << "VmOwnership failed [" << tc.name << "]:\n"
+				          << "  errs: " << errs << "\n"
+				          << "  expected: " << tc.expectedOut << "\n"
+				          << "  actual:   " << actualOut << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testVmOwnershipBugs\n";
+		} else {
+			std::cerr << "Failed testVmOwnershipBugs\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		struct MemberIndexCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+		};
+		std::vector<MemberIndexCase> cases = {
+			{
+				"map_entry_value_index",
+				R"###(
+val m = mutableMapOf<Int, Array<String>>()
+m[1] = ["x", "y"]
+for (e in m.entries) {
+    val v = e.value
+    println(v[0])
+    println(e.value[1])
+}
+)###",
+				"x\ny\n"
+			},
+			{
+				"map_entry_key_array_index",
+				R"###(
+val m = mutableMapOf<Array<Int>, String>()
+m[[10, 20]] = "ok"
+for (e in m.entries) {
+    println(e.key[0])
+    println(e.key[1])
+}
+)###",
+				"10\n20\n"
+			},
+			{
+				"pair_first_second_index",
+				R"###(
+val p = Pair<Array<Int>, Array<Int>>([10, 20], [30, 40])
+println(p.first[0])
+println(p.second[1])
+)###",
+				"10\n40\n"
+			},
+			{
+				"generic_box_item_index",
+				R"###(
+class Box<T>(val item: T) {}
+val b = Box<Array<String>>(["hello", "world"])
+println(b.item[0])
+println(b.item[1])
+val b2 = Box([100, 200])
+println(b2.item[1])
+)###",
+				"hello\nworld\n200\n"
+			},
+			{
+				"chained_member_index",
+				R"###(
+class C(val c: Array<Int>) {}
+class B(val b: C) {}
+val a = B(C([7, 8, 9]))
+println(a.b.c[0])
+println(a.b.c[2])
+)###",
+				"7\n9\n"
+			},
+			{
+				"member_index_assignment",
+				R"###(
+val m = mutableMapOf<Int, Array<String>>()
+m[1] = ["x", "y"]
+for (e in m.entries) {
+    e.value[1] = "z"
+    println(e.value[0])
+    println(e.value[1])
+}
+val arr = m[1]
+if (arr != null) {
+    println(arr[1])
+}
+class Box<T>(val item: T) {}
+val box = Box<Array<Int>>([10, 20])
+box.item[0] += 5
+println(box.item[0])
+)###",
+				"x\nz\nz\n15\n"
+			},
+			{
+				"member_index_method_call",
+				R"###(
+val m = mutableMapOf<Int, Array<String>>()
+m[1] = ["hello", "world!"]
+for (e in m.entries) {
+    println(e.value[0].length())
+    println(e.value[1].length())
+}
+)###",
+				"5\n6\n"
+			},
+			{
+				"map_entries_chained_index",
+				R"###(
+val m = mutableMapOf<Int, Array<String>>()
+m[1] = ["x", "y"]
+println(m.entries[0].value[1])
+)###",
+				"y\n"
+			},
+			{
+				"member_index_nested_and_this",
+				R"###(
+class MatrixBox(val grid: Array<Array<Int>>, val arr: Array<String>) {
+    fun secondArr(): String {
+        return this.arr[1]
+    }
+}
+val b = MatrixBox([[1, 2], [3, 4]], ["p", "q"])
+println(b.grid[0][1])
+b.grid[0][1] = 99
+println(b.grid[0][1])
+println(b.secondArr())
+val m = mutableMapOf<Int, Array<String>>()
+m[1] = ["a", "b"]
+for (e in m.entries) {
+    println("${e.value[0]}:${e.value[1]}")
+}
+)###",
+				"2\n99\nq\na:b\n"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			std::ostringstream captured;
+			std::streambuf *oldCerr = std::cerr.rdbuf(captured.rdbuf());
+			bool ran = false;
+			try {
+				ran = comp.compileAndRun(tc.name, tc.code);
+			} catch (...) {
+				std::cerr.rdbuf(oldCerr);
+				throw;
+			}
+			std::cerr.rdbuf(oldCerr);
+
+			std::string actualOut = captured.str();
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (!ran || comp.hasError() || comp.hasException() || actualOut != tc.expectedOut) {
+				ok = false;
+				std::cerr << "MemberIndex failed [" << tc.name << "]:\n"
+				          << "  errs: " << errs << "\n"
+				          << "  expected: " << tc.expectedOut << "\n"
+				          << "  actual:   " << actualOut << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testMemberIndex\n";
+		} else {
+			std::cerr << "Failed testMemberIndex\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		struct IndexIncDecCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+			bool expectCompileError;
+			const char *expectedErrSubstr;
+		};
+		std::vector<IndexIncDecCase> cases = {
+			{
+				"repro_bug_cells",
+				R"###(
+var cells: Array<Int> = [1, 2, 3]
+cells[1]++
+println(cells)
+cells[1] += 1
+println(cells)
+var i = 0
+cells[i]--
+println(cells)
+)###",
+				"[1, 3, 3]\n[1, 4, 3]\n[0, 4, 3]\n",
+				false,
+				nullptr
+			},
+			{
+				"statement_prefix_and_postfix_consecutive_lines",
+				R"###(
+var a: Array<Int> = [10, 20, 30]
+var i = 1
+a[i]++
+println(a)
+a[i]--
+println(a)
+++a[i]
+println(a)
+--a[i]
+println(a)
+++a[0]
+--a[2]
+println(a)
+)###",
+				"[10, 21, 30]\n[10, 20, 30]\n[10, 21, 30]\n[10, 20, 30]\n[11, 20, 29]\n",
+				false,
+				nullptr
+			},
+			{
+				"expression_values_old_and_new",
+				R"###(
+var a: Array<Int> = [10, 20, 30]
+val x = a[0]++
+val y = ++a[0]
+val u = a[1]--
+val v = --a[1]
+println("$x $y $u $v")
+println(a)
+val z = a[0]++ + ++a[0]
+println(z)
+println(a[0]++)
+println(++a[0])
+println(a)
+)###",
+				"10 12 20 18\n[12, 18, 30]\n26\n14\n16\n[16, 18, 30]\n",
+				false,
+				nullptr
+			},
+			{
+				"member_and_method_index_incdec",
+				R"###(
+class Box(var arr: Array<Int>, var cells: Array<Int>) {
+    fun step(): Unit {
+        cells[1]++
+        this.arr[1]++
+        ++cells[0]
+        --this.arr[2]
+        println("${cells[0]} ${cells[1]} ${this.arr[1]} ${this.arr[2]}")
+    }
+}
+val obj = Box([5, 10, 15], [1, 2, 3])
+obj.arr[1]++
+++obj.arr[1]
+println(obj.arr)
+obj.step()
+println(obj.arr)
+println(obj.cells)
+)###",
+				"[5, 12, 15]\n2 3 13 14\n[5, 13, 14]\n[2, 3, 3]\n",
+				false,
+				nullptr
+			},
+			{
+				"nested_2d_array_incdec",
+				R"###(
+var grid: Array<Array<Int>> = [[1, 2], [3, 4]]
+grid[0][1]++
+println(grid[0][1])
+val prev = grid[0][1]++
+val next = ++grid[0][1]
+grid[1][0]--
+--grid[1][0]
+println("$prev $next ${grid[0]} ${grid[1]}")
+)###",
+				"3\n3 5 [1, 5] [1, 4]\n",
+				false,
+				nullptr
+			},
+			{
+				"side_effect_single_evaluation",
+				R"###(
+var arrHits = 0
+var idxHits = 0
+val data: Array<Int> = [100, 200, 300]
+fun getArr(): Array<Int> {
+    arrHits++
+    return data
+}
+fun getIdx(): Int {
+    idxHits++
+    return 1
+}
+getArr()[getIdx()]++
+val oldV = getArr()[getIdx()]++
+val newV = ++getArr()[getIdx()]
+var k = 0
+data[k++]++
+println("$arrHits $idxHits $oldV $newV $k $data")
+)###",
+				"3 3 201 203 1 [101, 203, 300]\n",
+				false,
+				nullptr
+			},
+			{
+				"loop_1000_rounds_sum",
+				R"###(
+var a: Array<Int> = [0, 0, 0, 0]
+for (r in 0..<1000) {
+    a[r % 4]++
+}
+var sum = 0
+for (v in a) {
+    sum += v
+}
+println("$sum $a")
+)###",
+				"1000 [250, 250, 250, 250]\n",
+				false,
+				nullptr
+			},
+			{
+				"float_array_incdec",
+				R"###(
+var f: Array<Float> = [1.5, 2.5]
+f[0]++
+++f[0]
+f[1]--
+--f[1]
+println(f)
+val oldF = f[0]++
+val newF = ++f[0]
+println(oldF)
+println(newF)
+println(f)
+)###",
+				"[3.5, 0.5]\n3.500000\n5.500000\n[5.5, 0.5]\n",
+				false,
+				nullptr
+			},
+			{
+				"mutable_map_force_non_null_incdec",
+				R"###(
+val m = mutableMapOf<String, Int>()
+m["k"] = 10
+val snap = m["k"]!
+m["k"]!++
+println("${snap} ${m["k"]!}")
+val oldV = m["k"]!++
+val newV = ++m["k"]!
+m["k"]!--
+--m["k"]!
+println("$oldV $newV ${m["k"]!}")
+)###",
+				"10 11\n11 13 11\n",
+				false,
+				nullptr
+			},
+			{
+				"mutable_map_nullable_rejected",
+				R"###(
+val m = mutableMapOf<String, Int>()
+m["k"] = 10
+m["k"]++
+)###",
+				"",
+				true,
+				"nullable"
+			},
+			{
+				"plain_vars_and_fields_incdec",
+				R"###(
+var g = 5
+class Counter(var count: Int) {
+    fun bump(): Unit {
+        this.count++
+        ++this.count
+        println(this.count)
+    }
+}
+var x = 1
+x++
+++x
+x--
+println("$g $x")
+g++
+--g
+val c = Counter(10)
+c.count++
+c.bump()
+val oldC = c.count--
+val newC = --c.count
+println("$g $oldC $newC ${c.count}")
+)###",
+				"5 2\n13\n5 13 11 11\n",
+				false,
+				nullptr
+			},
+			{
+				"closure_capture_indexed_incdec",
+				R"###(
+var a: Array<Int> = [1, 2, 3]
+val fn = {
+    a[0]++
+    ++a[1]
+    a[2]--
+}
+fn()
+fn()
+println(a)
+)###",
+				"[3, 4, 1]\n",
+				false,
+				nullptr
+			},
+			{
+				"non_writable_index_rejected",
+				R"###(
+val s = "abc"
+s[0]++
+)###",
+				"",
+				true,
+				nullptr
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			std::ostringstream captured;
+			std::streambuf *oldCerr = std::cerr.rdbuf(captured.rdbuf());
+			bool ran = false;
+			try {
+				ran = comp.compileAndRun(tc.name, tc.code);
+			} catch (...) {
+				std::cerr.rdbuf(oldCerr);
+				throw;
+			}
+			std::cerr.rdbuf(oldCerr);
+
+			std::string actualOut = captured.str();
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (tc.expectCompileError) {
+				std::string lowErrs = errs;
+				std::transform(lowErrs.begin(), lowErrs.end(), lowErrs.begin(), ::tolower);
+				bool hasSub = !tc.expectedErrSubstr || (lowErrs.find(tc.expectedErrSubstr) != std::string::npos);
+				if (ran || !comp.hasError() || !hasSub) {
+					ok = false;
+					std::cerr << "IndexIncDec expected compile error failed [" << tc.name << "]:\n"
+					          << "  ran: " << ran << ", hasError: " << comp.hasError() << "\n"
+					          << "  errs: " << errs << "\n";
+				}
+			} else {
+				if (!ran || comp.hasError() || comp.hasException() || actualOut != tc.expectedOut) {
+					ok = false;
+					std::cerr << "IndexIncDec failed [" << tc.name << "]:\n"
+					          << "  errs: " << errs << "\n"
+					          << "  expected: " << tc.expectedOut << "\n"
+					          << "  actual:   " << actualOut << "\n";
+				}
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testIndexIncDec\n";
+		} else {
+			std::cerr << "Failed testIndexIncDec\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+
+		struct ElvisCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+			bool expectCompileError;
+			const char *expectedErrSubstr;
+		};
+
+		std::vector<ElvisCase> cases = {
+			{
+				"elvis_inferred_for_nonnull",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its = bag?.items ?: []
+for (item in its) {
+    println(item.pid)
+}
+)###",
+				"a\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_inferred_for_null",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = null
+val bag = getBag("b")
+val its = bag?.items ?: []
+for (item in its) {
+    println(item.pid)
+}
+println(its.size)
+)###",
+				"0\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_annotated_array",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+fun getNullBag(): Bag? = null
+val bag = getBag("b")
+val its: Array<It> = bag?.items ?: []
+for (item in its) {
+    println(item.pid)
+}
+val emptyIts: Array<It> = getNullBag()?.items ?: []
+println(emptyIts.size)
+)###",
+				"a\n0\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_direct_for_loop",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(ok: Bool): Bag? = if (ok) Bag([It("a", "x")]) else null
+for (item in getBag(true)?.items ?: []) {
+    println(item.pid)
+}
+var count = 0
+for (item in getBag(false)?.items ?: []) {
+    count++
+}
+println(count)
+)###",
+				"a\n0\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_foreach_and_index",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its = bag?.items ?: []
+its.forEach { println(it.pid) }
+println(its[0].pid)
+fun takeIts(arr: Array<It>): Int = arr.size
+println(takeIts(bag?.items ?: []))
+)###",
+				"a\na\n1\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_zero_arg_intrinsics",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>, val tags: Set<It>, val byId: Map<String, It>)
+fun getBag(ok: Bool): Bag? = if (ok) Bag([It("a", "x")], setOf(It("s", "y")), mapOf("k" to It("m", "z"))) else null
+val l1 = getBag(true)?.items ?: listOf()
+val l2 = getBag(true)?.items ?: mutableListOf()
+val l3 = getBag(true)?.items ?: emptyList()
+val l4 = getBag(true)?.items ?: listOfNotNull()
+val s1 = getBag(true)?.tags ?: setOf()
+val m1 = getBag(true)?.byId ?: mapOf()
+val lEmpty = getBag(false)?.items ?: listOf()
+val sEmpty = getBag(false)?.tags ?: setOf()
+val mEmpty = getBag(false)?.byId ?: mapOf()
+println("${l1[0].pid} ${l2[0].pid} ${l3[0].pid} ${l4[0].pid}")
+for (it in s1) { println(it.pid) }
+println("${m1["k"]!.pid} ${lEmpty.size} ${sEmpty.size} ${mEmpty.size}")
+)###",
+				"a a a a\ns\nm 0 0 0\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_double_qmark_alias",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its = bag?.items ?? []
+for (item in its) {
+    println(item.pid)
+}
+)###",
+				"a\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_target_precedence_return_and_chained",
+				R"###(
+class Base(val pid: String)
+class Sub extends Base {
+    constructor(pid: String) {
+        super(pid)
+    }
+}
+fun getSubs(ok: Bool): Array<Sub>? = if (ok) [Sub("sub1")] else null
+val xs: Array<Base> = getSubs(true) ?: []
+val xsEmpty: Array<Base> = getSubs(false) ?: []
+xsEmpty.add(Base("b"))
+fun getItems(ok: Bool): Array<Base> = getSubs(ok) ?: []
+fun countBases(arr: Array<Base>): Int = arr.size
+val chained = getSubs(false) ?: getSubs(true) ?: []
+println("${xs[0].pid} ${xsEmpty[0].pid} ${getItems(true)[0].pid} ${getItems(false).size} ${countBases(getItems(false))} ${chained[0].pid}")
+)###",
+				"sub1 b sub1 0 0 sub1\n",
+				false,
+				nullptr
+			},
+			{
+				"elvis_non_empty_mismatch_error",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its: Array<It> = bag?.items ?: [1]
+)###",
+				"",
+				true,
+				"must be of compatible types"
+			},
+			{
+				"elvis_non_empty_inferred_mismatch_error",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its = bag?.items ?: [1]
+for (item in its) {
+    println(item.pid)
+}
+)###",
+				"",
+				true,
+				"must be of compatible types"
+			},
+			{
+				"elvis_missing_member_nope_error",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its = bag?.items ?: []
+for (item in its) {
+    println(item.nope)
+}
+)###",
+				"",
+				true,
+				"cannot find member name 'nope' in class 'it'"
+			},
+			{
+				"elvis_non_collection_left_no_target_error",
+				R"###(
+val x: Int? = null
+val y = x ?: []
+)###",
+				"",
+				true,
+				"must be of compatible types"
+			},
+			{
+				"elvis_typed_empty_intrinsic_mismatch_error",
+				R"###(
+data class It(val pid: String, val name: String)
+class Bag(val items: Array<It>)
+fun getBag(id: String): Bag? = Bag([It("a", "x")])
+val bag = getBag("b")
+val its: Array<It> = bag?.items ?: listOf<String>()
+)###",
+				"",
+				true,
+				"must be of compatible types"
+			}
+		};
+
+		for (const auto &tc : cases) {
+			Autolang::ACompiler comp;
+			std::string errs;
+			comp.setOnError([&errs](std::string_view msg) {
+				errs += std::string(msg) + "\n";
+			});
+			std::ostringstream captured;
+			std::streambuf *oldCerr = std::cerr.rdbuf(captured.rdbuf());
+			bool ran = false;
+			try {
+				ran = comp.compileAndRun(tc.name, tc.code);
+			} catch (...) {
+				std::cerr.rdbuf(oldCerr);
+				throw;
+			}
+			std::cerr.rdbuf(oldCerr);
+
+			std::string actualOut = captured.str();
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (tc.expectCompileError) {
+				std::string lowErrs = errs;
+				std::transform(lowErrs.begin(), lowErrs.end(), lowErrs.begin(), ::tolower);
+				bool hasSub = !tc.expectedErrSubstr || (lowErrs.find(tc.expectedErrSubstr) != std::string::npos);
+				if (ran || !comp.hasError() || !hasSub) {
+					ok = false;
+					std::cerr << "ElvisEmpty expected compile error failed [" << tc.name << "]:\n"
+					          << "  ran: " << ran << ", hasError: " << comp.hasError() << "\n"
+					          << "  errs: " << errs << "\n";
+				}
+			} else {
+				if (!ran || comp.hasError() || comp.hasException() || actualOut != tc.expectedOut) {
+					ok = false;
+					std::cerr << "ElvisEmpty failed [" << tc.name << "]:\n"
+					          << "  errs: " << errs << "\n"
+					          << "  expected: " << tc.expectedOut << "\n"
+					          << "  actual:   " << actualOut << "\n";
+				}
+			}
+		}
+
+		// P13 checkScript & typeOf checks for Elvis empty collection
+		{
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+
+			const std::string validCode =
+			    "data class It(val pid: String, val name: String)\n"
+			    "class Bag(val items: Array<It>)\n"
+			    "fun getBag(id: String): Bag? = Bag([It(\"a\", \"x\")])\n"
+			    "val bag = getBag(\"b\")\n"
+			    "val its = bag?.items ?: []\n"
+			    "its\n";
+			auto chkOk = comp.checkScript(validCode);
+			if (!chkOk.ok || !chkOk.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "ElvisEmpty P13 checkScript valid failed\n";
+			}
+
+			// typeOf on `its` at line 6: `its` ends at col 3 (query col 4)
+			auto tVar = comp.typeOf(validCode, 6, 4);
+			if (!tVar.has_value() || tVar->name != "Array" || tVar->nullable ||
+			    tVar->inputs.size() != 1 || tVar->inputs[0].name != "It" || tVar->inputs[0].nullable) {
+				ok = false;
+				std::cerr << "ElvisEmpty P13 typeOf(its) expected Array<It>, got "
+				          << (tVar.has_value() ? tVar->name : "<null>") << "\n";
+			}
+
+			// typeOf on `bag?.items ?: []` at line 5: `val its = bag?.items ?: []` ends at col 25 (query col 26)
+			auto tExpr = comp.typeOf(validCode, 5, 26);
+			if (!tExpr.has_value() || tExpr->name != "Array" || tExpr->nullable ||
+			    tExpr->inputs.size() != 1 || tExpr->inputs[0].name != "It" || tExpr->inputs[0].nullable) {
+				ok = false;
+				std::cerr << "ElvisEmpty P13 typeOf(elvis expr) expected Array<It>, got "
+				          << (tExpr.has_value() ? tExpr->name : "<null>") << "\n";
+			}
+
+			// Negative checkScript: `item.nope` -> col points at `nope` and message mentions 'It', not 'Any'
+			const std::string badMemberCode =
+			    "data class It(val pid: String, val name: String)\n"
+			    "class Bag(val items: Array<It>)\n"
+			    "fun getBag(id: String): Bag? = Bag([It(\"a\", \"x\")])\n"
+			    "val bag = getBag(\"b\")\n"
+			    "val its = bag?.items ?: []\n"
+			    "for (item in its) {\n"
+			    "    println(item.nope)\n"
+			    "}\n";
+			auto chkBad = comp.checkScript(badMemberCode);
+			if (chkBad.ok || chkBad.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "ElvisEmpty P13 checkScript item.nope expected failure\n";
+			} else {
+				const auto &d = chkBad.diagnostics[0];
+				if (d.line != 7 || d.col != 18 || d.endCol != 22 ||
+				    d.message.find("'nope'") == std::string::npos ||
+				    d.message.find("'It'") == std::string::npos ||
+				    d.message.find("'Any'") != std::string::npos) {
+					ok = false;
+					std::cerr << "ElvisEmpty P13 checkScript item.nope diagnostic mismatch: line="
+					          << d.line << " col=" << d.col << " msg=" << d.message << "\n";
+				}
+			}
+
+			// Negative checkScript: `val its: Array<It> = bag?.items ?: [1]`
+			const std::string badElemCode =
+			    "data class It(val pid: String, val name: String)\n"
+			    "class Bag(val items: Array<It>)\n"
+			    "fun getBag(id: String): Bag? = Bag([It(\"a\", \"x\")])\n"
+			    "val bag = getBag(\"b\")\n"
+			    "val its: Array<It> = bag?.items ?: [1]\n";
+			auto chkMismatch = comp.checkScript(badElemCode);
+			if (chkMismatch.ok || chkMismatch.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "ElvisEmpty P13 checkScript ?: [1] expected failure\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testElvisEmptyCollection\n";
+		} else {
+			std::cerr << "Failed testElvisEmptyCollection\n";
+		}
+	}
+
+	// Missing-return function body: P13 typeOf / scopeAt / getScriptSymbols / checkScript
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		const std::string missingRetCode =
+		    "data class It(val pid: String)\n"
+		    "class Bag(val items: Array<It>)\n"
+		    "fun test(bag: Bag?): Int {\n"
+		    "\n"
+		    "val _adaai_p13_v = bag?.items ?: []\n"
+		    "\n"
+		    "}\n";
+
+		// 1. typeOf on local val and on Elvis expression inside missing-return body
+		auto tLocal = comp.typeOf(missingRetCode, 5, 17);
+		if (!tLocal.has_value() || tLocal->name != "Array" || tLocal->nullable ||
+		    tLocal->inputs.size() != 1 || tLocal->inputs[0].name != "It" || tLocal->inputs[0].nullable) {
+			ok = false;
+			std::cerr << "MissingReturn typeOf(5, 17) expected Array<It>, got "
+			          << (tLocal.has_value() ? tLocal->name : "<null>") << "\n";
+		}
+
+		auto tElvis = comp.typeOf(missingRetCode, 5, 37);
+		if (!tElvis.has_value() || tElvis->name != "Array" || tElvis->nullable ||
+		    tElvis->inputs.size() != 1 || tElvis->inputs[0].name != "It" || tElvis->inputs[0].nullable) {
+			ok = false;
+			std::cerr << "MissingReturn typeOf(5, 37) expected Array<It>, got "
+			          << (tElvis.has_value() ? tElvis->name : "<null>") << "\n";
+		}
+
+		// 2. scopeAt and getScriptSymbols inside/on missing-return script
+		auto sc = comp.scopeAt(missingRetCode, 6, 1);
+		bool foundBagParam = false;
+		bool foundLocalV = false;
+		for (const auto &v : sc) {
+			if (v.name == "bag" && v.type.name == "Bag" && v.type.nullable) {
+				foundBagParam = true;
+			}
+			if (v.name == "_adaai_p13_v" && v.type.name == "Array" && !v.type.nullable &&
+			    v.type.inputs.size() == 1 && v.type.inputs[0].name == "It") {
+				foundLocalV = true;
+			}
+		}
+		if (!foundBagParam || !foundLocalV) {
+			ok = false;
+			std::cerr << "MissingReturn scopeAt missing expected vars (bag=" << foundBagParam
+			          << ", _adaai_p13_v=" << foundLocalV << ")\n";
+		}
+
+		auto syms = comp.getScriptSymbols(missingRetCode);
+		if (!syms.has_value()) {
+			ok = false;
+			std::cerr << "MissingReturn getScriptSymbols returned null\n";
+		} else {
+			bool foundIt = false, foundBag = false, foundTest = false;
+			for (const auto &c : syms->classes) {
+				if (c.name == "It") foundIt = true;
+				if (c.name == "Bag") foundBag = true;
+			}
+			for (const auto &f : syms->functions) {
+				if (f.name == "test") foundTest = true;
+			}
+			if (!foundIt || !foundBag || !foundTest) {
+				ok = false;
+				std::cerr << "MissingReturn getScriptSymbols missing symbols\n";
+			}
+		}
+
+		// 3. checkScript still reports missing return unchanged
+		auto chkMissingOnly = comp.checkScript(missingRetCode);
+		if (chkMissingOnly.ok || chkMissingOnly.diagnostics.size() != 1) {
+			ok = false;
+			std::cerr << "MissingReturn checkScript expected 1 diagnostic, got "
+			          << chkMissingOnly.diagnostics.size() << "\n";
+		} else {
+			const auto &d = chkMissingOnly.diagnostics[0];
+			if (d.line != 3 || d.col != 1 || d.code != "SYNTAX" ||
+			    d.message != "Function test is missing a return statement") {
+				ok = false;
+				std::cerr << "MissingReturn checkScript diagnostic mismatch: line=" << d.line
+				          << " col=" << d.col << " code=" << d.code << " msg=" << d.message << "\n";
+			}
+		}
+
+		// 4. Loop variable & smart cast inside missing-return body
+		const std::string loopCode =
+		    "data class It(val pid: String)\n"
+		    "fun test(its: Array<It>): Int {\n"
+		    "    for (item in its) {\n"
+		    "        val e = item\n"
+		    "    }\n"
+		    "}\n";
+		auto tLoopDecl = comp.typeOf(loopCode, 3, 14);
+		auto tLoopUse = comp.typeOf(loopCode, 4, 21);
+		if (!tLoopDecl.has_value() || tLoopDecl->name != "It" || tLoopDecl->nullable ||
+		    !tLoopUse.has_value() || tLoopUse->name != "It" || tLoopUse->nullable) {
+			ok = false;
+			std::cerr << "MissingReturn loop variable typeOf failed\n";
+		}
+
+		const std::string smartCastCode =
+		    "data class It(val pid: String)\n"
+		    "class Bag(val items: Array<It>)\n"
+		    "fun test(bag: Bag?): Int {\n"
+		    "    if (bag != null) {\n"
+		    "        val items = bag.items\n"
+		    "    }\n"
+		    "}\n";
+		auto tSmartItems = comp.typeOf(smartCastCode, 5, 18);
+		auto tSmartBag = comp.typeOf(smartCastCode, 5, 24);
+		if (!tSmartItems.has_value() || tSmartItems->name != "Array" ||
+		    tSmartItems->inputs.size() != 1 || tSmartItems->inputs[0].name != "It" ||
+		    !tSmartBag.has_value() || tSmartBag->name != "Bag" || tSmartBag->nullable) {
+			ok = false;
+			std::cerr << "MissingReturn smart cast typeOf failed\n";
+		}
+
+		// 5. checkScript reports BOTH missing return AND body diagnostic (Elvis mismatch)
+		const std::string elvisErrMissingRet =
+		    "data class It(val pid: String)\n"
+		    "class Bag(val items: Array<It>)\n"
+		    "fun get(bag: Bag?): Array<It> {\n"
+		    "    val x: Array<It> = bag?.items ?: 5\n"
+		    "}\n";
+		const std::string elvisErrUnit =
+		    "data class It(val pid: String)\n"
+		    "class Bag(val items: Array<It>)\n"
+		    "fun get(bag: Bag?) {\n"
+		    "    val x: Array<It> = bag?.items ?: 5\n"
+		    "}\n";
+		auto chkElvisMissing = comp.checkScript(elvisErrMissingRet);
+		auto chkElvisUnit = comp.checkScript(elvisErrUnit);
+		if (chkElvisMissing.ok || chkElvisUnit.ok ||
+		    chkElvisUnit.diagnostics.size() != 1 ||
+		    chkElvisMissing.diagnostics.size() != 2) {
+			ok = false;
+			std::cerr << "MissingReturn + Elvis error count mismatch: missing="
+			          << chkElvisMissing.diagnostics.size()
+			          << " unit=" << chkElvisUnit.diagnostics.size() << "\n";
+		} else {
+			const auto &d0 = chkElvisMissing.diagnostics[0];
+			const auto &d1 = chkElvisMissing.diagnostics[1];
+			const auto &du = chkElvisUnit.diagnostics[0];
+			if (d0.line != 3 || d0.col != 1 || d0.code != "SYNTAX" ||
+			    d0.message != "Function get is missing a return statement" ||
+			    d1.line != du.line || d1.col != du.col ||
+			    d1.endLine != du.endLine || d1.endCol != du.endCol ||
+			    d1.code != du.code || d1.message != du.message) {
+				ok = false;
+				std::cerr << "MissingReturn + Elvis diagnostics mismatch\n";
+			}
+		}
+
+		// 6. checkScript reports BOTH missing return AND body diagnostic (type mismatch)
+		const std::string assignErrMissingRet =
+		    "fun get(): Int {\n"
+		    "    val y: Int = \"a\"\n"
+		    "}\n";
+		const std::string assignErrUnit =
+		    "fun get() {\n"
+		    "    val y: Int = \"a\"\n"
+		    "}\n";
+		auto chkAssignMissing = comp.checkScript(assignErrMissingRet);
+		auto chkAssignUnit = comp.checkScript(assignErrUnit);
+		if (chkAssignMissing.ok || chkAssignUnit.ok ||
+		    chkAssignUnit.diagnostics.size() != 1 ||
+		    chkAssignMissing.diagnostics.size() != 2) {
+			ok = false;
+			std::cerr << "MissingReturn + Int=String error count mismatch: missing="
+			          << chkAssignMissing.diagnostics.size()
+			          << " unit=" << chkAssignUnit.diagnostics.size() << "\n";
+		} else {
+			const auto &d0 = chkAssignMissing.diagnostics[0];
+			const auto &d1 = chkAssignMissing.diagnostics[1];
+			const auto &du = chkAssignUnit.diagnostics[0];
+			if (d0.line != 1 || d0.col != 1 || d0.code != "SYNTAX" ||
+			    d0.message != "Function get is missing a return statement" ||
+			    d1.line != du.line || d1.col != du.col ||
+			    d1.endLine != du.endLine || d1.endCol != du.endCol ||
+			    d1.code != du.code || d1.message != du.message) {
+				ok = false;
+				std::cerr << "MissingReturn + Int=String diagnostics mismatch\n";
+			}
+		}
+
+		// getScriptSymbols still returns null when body has a real semantic error
+		if (comp.getScriptSymbols(assignErrMissingRet).has_value()) {
+			ok = false;
+			std::cerr << "MissingReturn + body error getScriptSymbols expected null\n";
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testTypeOfMissingReturn\n";
+		} else {
+			std::cerr << "Failed testTypeOfMissingReturn\n";
+		}
+	}
+
+	// Extra bug: string template as a `when (subject)` branch condition
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+
+		const std::string whenCode =
+		    "val s = \"ab\"\n"
+		    "val q = \"a\"\n"
+		    "val r = when (s) {\n"
+		    "    \"${q}b\" -> 1\n"
+		    "    else -> 2\n"
+		    "}\n"
+		    "val s2 = \"xy\"\n"
+		    "val r2 = when (s2) {\n"
+		    "    \"${q}b\" -> 1\n"
+		    "    \"${q}c\", \"x${\"y\"}\" -> 3\n"
+		    "    else -> 2\n"
+		    "}\n"
+		    "val n = 3\n"
+		    "val r3 = when (n) {\n"
+		    "    1 + 2 -> 10\n"
+		    "    else -> 20\n"
+		    "}\n"
+		    "println(\"${r} ${r2} ${r3}\")\n";
+
+		auto chk = comp.checkScript(whenCode);
+		if (!chk.ok || !chk.diagnostics.empty()) {
+			ok = false;
+			std::cerr << "WhenTemplate checkScript failed\n";
+			for (const auto &d : chk.diagnostics) {
+				std::cerr << "  " << d.line << ":" << d.col << " " << d.message << "\n";
+			}
+		}
+
+		comp.refresh();
+		std::ostringstream captured;
+		std::streambuf *oldCerr = std::cerr.rdbuf(captured.rdbuf());
+		bool ran = comp.compileAndRun("when_template.al", whenCode.c_str());
+		std::cerr.rdbuf(oldCerr);
+		std::string actualOut = captured.str();
+		actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+		if (!ran || comp.hasError() || comp.hasException() || actualOut != "1 3 10\n") {
+			ok = false;
+			std::cerr << "WhenTemplate run failed: ran=" << ran << " out=" << actualOut << "\n";
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testWhenTemplateCondition\n";
+		} else {
+			std::cerr << "Failed testWhenTemplateCondition\n";
+		}
+	}
+
+	// Class name used as a bare value expression must fail at compile time (never stack-underflow "Floor")
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		std::vector<std::string> errors;
+		comp.setOnError([&](std::string_view msg) { errors.emplace_back(msg); });
+		comp.setShowWarnings(false);
+
+		struct InvalidClassValCase {
+			const char *name;
+			const char *code;
+			uint32_t expectedLine;
+			uint32_t expectedCol;
+			const char *expectedClass;
+		};
+
+		const std::vector<InvalidClassValCase> invalidCases = {
+		    {"user_class_val", "class Patron(val id: String)\nval p = Patron\nprintln(\"after\")", 2, 9, "Patron"},
+		    {"builtin_math_val", "val m = Math\nprintln(\"after\")", 1, 9, "Math"},
+		    {"array_literal", "class Patron(val id: String)\nval a = [Patron]\nprintln(\"after\")", 2, 10, "Patron"},
+		    {"return_stmt", "class Patron(val id: String)\nfun f(): Any { return Patron }\nf()", 2, 23, "Patron"},
+		    {"lambda_body", "class Patron(val id: String)\nval f = { Patron }", 2, 11, "Patron"},
+		    {"call_arg", "class Patron(val id: String)\nprintln(Patron)", 2, 9, "Patron"},
+		    {"pair_operand", "class Patron(val id: String)\nval p = Patron to 1", 2, 9, "Patron"},
+		    {"scope_fun", "class Patron(val id: String)\nPatron.let { 1 }", 2, 1, "Patron"},
+		};
+
+		for (const auto &tc : invalidCases) {
+			comp.refresh();
+			errors.clear();
+			auto chk = comp.checkScript(tc.code);
+			if (chk.ok || chk.diagnostics.size() != 1) {
+				ok = false;
+				std::cerr << "ClassAsValue checkScript failed for " << tc.name
+				          << ": ok=" << chk.ok << " diags=" << chk.diagnostics.size() << "\n";
+			} else {
+				const auto &d = chk.diagnostics[0];
+				if (d.line != tc.expectedLine || d.col != tc.expectedCol ||
+				    d.message.find(tc.expectedClass) == std::string::npos ||
+				    d.message.find("cannot be used as a value") == std::string::npos) {
+					ok = false;
+					std::cerr << "ClassAsValue diag mismatch for " << tc.name
+					          << ": line=" << d.line << " col=" << d.col
+					          << " msg=" << d.message << "\n";
+				}
+			}
+
+			comp.refresh();
+			errors.clear();
+			bool ran = comp.compileAndRun("class_as_value.al", tc.code);
+			if (ran || !comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "ClassAsValue compileAndRun unexpected state for " << tc.name
+				          << ": ran=" << ran << " hasError=" << comp.hasError()
+				          << " hasExc=" << comp.hasException()
+				          << " exc=" << comp.getException() << "\n";
+			}
+			if (errors.empty() || errors[0].find("cannot be used as a value") == std::string::npos) {
+				ok = false;
+				std::cerr << "ClassAsValue compileAndRun missing readable error for " << tc.name << "\n";
+			}
+		}
+
+		// Valid class usages must still compile and run
+		const char *validCode = R"###(
+class Patron(val id: String)
+class C {
+    static fun f(): Int = 42
+}
+val floored = Math.floor(1.5)
+val staticVal = C.f()
+val p = Patron("a")
+val x: Any = p
+val isPatron = x is Patron
+val asPatron = x as Patron
+val arr: Array<Patron> = []
+arr.push(p)
+assert(floored == 1.0, "Math.floor(1.5)")
+assert(staticVal == 42, "C.f()")
+assert(p.id == "a", "Patron ctor")
+assert(isPatron, "x is Patron")
+assert(asPatron.id == "a", "x as Patron")
+assert(arr.size() == 1 && arr[0].id == "a", "Array<Patron>")
+)###";
+		comp.refresh();
+		errors.clear();
+		auto validChk = comp.checkScript(validCode);
+		if (!validChk.ok || !validChk.diagnostics.empty()) {
+			ok = false;
+			std::cerr << "ClassAsValue valid checkScript failed\n";
+		}
+		comp.refresh();
+		errors.clear();
+		bool validRan = comp.compileAndRun("class_as_value_valid.al", validCode);
+		if (!validRan || comp.hasError() || comp.hasException()) {
+			ok = false;
+			std::cerr << "ClassAsValue valid run failed\n";
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testClassAsValueRejected\n";
+		} else {
+			std::cerr << "Failed testClassAsValueRejected\n";
+		}
+	}
+
+	// Unit expression in Void/statement/return positions & rejection in value positions
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		std::vector<std::string> errors;
+		comp.setOnError([&](std::string_view msg) { errors.emplace_back(msg); });
+		comp.setShowWarnings(false);
+
+		struct ValidUnitCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+		};
+
+		const std::vector<ValidUnitCase> validUnitCases = {
+		    {"when_else_unit",
+		     "val ch = 1\nwhen (ch) {\n    1, 2 -> println(1)\n    else -> Unit\n}\nprintln(\"ok\")",
+		     "1\nok\n"},
+		    {"when_else_unit_taken",
+		     "val ch = 3\nwhen (ch) {\n    1, 2 -> println(1)\n    else -> Unit\n}\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"when_branch_1_unit",
+		     "val ch = 1\nwhen (ch) {\n    1 -> Unit\n    else -> println(2)\n}\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"when_last_in_fn",
+		     "fun f(x: Int) {\n    when (x) {\n        1 -> println(1)\n        else -> Unit\n    }\n}\nf(2)\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"when_last_in_block",
+		     "if (true) {\n    val ch = 2\n    when (ch) {\n        1 -> println(1)\n        else -> Unit\n    }\n}\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"when_last_in_lambda",
+		     "val f: (Int) -> Unit = { x ->\n    when (x) {\n        1 -> println(1)\n        else -> Unit\n    }\n}\nf(2)\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"when_last_in_inferred_lambda",
+		     "val f = { x: Int ->\n    when (x) {\n        1 -> println(1)\n        else -> Unit\n    }\n}\nf(2)\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"if_else_stmt_unit",
+		     "val c = true\nif (c) Unit else println(1)\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"if_block_stmt_unit",
+		     "val c = true\nif (c) { Unit }\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"return_unit_implicit",
+		     "fun f() {\n    return Unit\n}\nf()\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"return_unit_declared_unit",
+		     "fun f(): Unit {\n    return Unit\n}\nf()\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"return_unit_declared_void",
+		     "fun f(): Void {\n    return Unit\n}\nf()\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"expr_fn_unit",
+		     "fun f() = Unit\nf()\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"lambda_unit_typed",
+		     "val g: () -> Unit = { Unit }\ng()\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"lambda_unit_inferred",
+		     "val g = { Unit }\ng()\nprintln(\"ok\")",
+		     "ok\n"},
+		    {"lambda_return_unit",
+		     "val g: () -> Unit = { return Unit }\ng()\nprintln(\"ok\")",
+		     "ok\n"},
+		};
+
+		for (const auto &tc : validUnitCases) {
+			comp.refresh();
+			errors.clear();
+			auto chk = comp.checkScript(tc.code);
+			if (!chk.ok || !chk.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Unit valid checkScript failed for " << tc.name
+				          << ": ok=" << chk.ok << " diags=" << chk.diagnostics.size() << "\n";
+			}
+
+			comp.refresh();
+			errors.clear();
+			std::ostringstream oss;
+			auto *oldBuf = std::cerr.rdbuf(oss.rdbuf());
+			bool ran = comp.compileAndRun("unit_valid.al", tc.code);
+			std::cerr.rdbuf(oldBuf);
+			std::string actualOut = oss.str();
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (!ran || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "Unit valid run failed for " << tc.name
+				          << ": ran=" << ran << " hasError=" << comp.hasError()
+				          << " exc=" << comp.getException() << "\n";
+			} else if (actualOut != tc.expectedOut) {
+				ok = false;
+				std::cerr << "Unit valid output mismatch for " << tc.name
+				          << ": got=[" << actualOut << "] expected=[" << tc.expectedOut << "]\n";
+			}
+		}
+
+		struct InvalidUnitCase {
+			const char *name;
+			const char *code;
+		};
+		const std::vector<InvalidUnitCase> invalidUnitCases = {
+		    {"val_unit", "val u = Unit\nprintln(u)"},
+		    {"any_unit", "val x: Any = Unit"},
+		    {"println_unit", "println(Unit)"},
+		    {"array_unit", "val a = [Unit]"},
+		    {"return_unit_any", "fun f(): Any { return Unit }\nprintln(f())"},
+		    {"return_unit_int", "fun f(): Int { return Unit }"},
+		    {"unit_let", "Unit.let { 1 }"},
+		    {"lambda_any_return_unit", "val g: () -> Any = { return Unit }"},
+		    {"void_class_as_val", "val v = Void"},
+		};
+		for (const auto &tc : invalidUnitCases) {
+			comp.refresh();
+			errors.clear();
+			auto chk = comp.checkScript(tc.code);
+			if (chk.ok || chk.diagnostics.size() != 1) {
+				ok = false;
+				std::cerr << "Unit invalid checkScript failed for " << tc.name
+				          << ": ok=" << chk.ok << " diags=" << chk.diagnostics.size() << "\n";
+			}
+			comp.refresh();
+			errors.clear();
+			bool ran = comp.compileAndRun("unit_invalid.al", tc.code);
+			if (ran || !comp.hasError() || comp.hasException() || errors.empty()) {
+				ok = false;
+				std::cerr << "Unit invalid compileAndRun unexpected state for " << tc.name
+				          << ": ran=" << ran << " hasError=" << comp.hasError()
+				          << " hasExc=" << comp.hasException() << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testUnitExpressionAndRejection\n";
+		} else {
+			std::cerr << "Failed testUnitExpressionAndRejection\n";
+		}
+	}
+
+	// Throw-expression in value positions vs real Void rejection
+	{
+		totalCount++;
+		bool ok = true;
+		std::vector<std::string> errors;
+		Autolang::ACompiler comp;
+		comp.setOnError([&](std::string_view msg) { errors.emplace_back(msg); });
+
+		struct ThrowValidCase {
+			const char *name;
+			const char *code;
+			const char *expectedOut;
+		};
+		const std::vector<ThrowValidCase> validThrowCases = {
+		    {"throw_any_expr_body",
+		     "fun h(): Any = throw Exception(\"a\")\n"
+		     "try {\n"
+		     "    h()\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n"
+		     "println(\"ok\")\n",
+		     "caught\nok\n"},
+		    {"throw_any_return",
+		     "fun h(): Any {\n"
+		     "    return throw Exception(\"a\")\n"
+		     "}\n"
+		     "try {\n"
+		     "    h()\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n"
+		     "println(\"ok\")\n",
+		     "caught\nok\n"},
+		    {"throw_try_any_expr_body",
+		     "fun h(): Any = try { throw Exception(\"a\") } catch (e: Exception) { throw Exception(\"b\") }\n"
+		     "try {\n"
+		     "    h()\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_elvis",
+		     "val s: String? = null\n"
+		     "try {\n"
+		     "    val t = s ?: throw Exception(\"x\")\n"
+		     "    println(t)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_elvis_if",
+		     "val x: Int? = null\n"
+		     "try {\n"
+		     "    val t: Int = x ?: if (true) throw Exception(\"x\") else throw Exception(\"y\")\n"
+		     "    println(t)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_call_arg_any",
+		     "fun f(x: Any) { println(x) }\n"
+		     "try {\n"
+		     "    f(throw Exception(\"a\"))\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_closure_return_any",
+		     "val f: () -> Any = { return throw Exception(\"a\") }\n"
+		     "try {\n"
+		     "    f()\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_closure_return_int",
+		     "val f: () -> Int = { return throw Exception(\"a\") }\n"
+		     "try {\n"
+		     "    println(f())\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_pair",
+		     "try {\n"
+		     "    val p = 1 to throw Exception(\"a\")\n"
+		     "    println(p)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_array",
+		     "try {\n"
+		     "    val a = [throw Exception(\"a\")]\n"
+		     "    println(a)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_array_typed_any",
+		     "try {\n"
+		     "    val a: Array<Any> = [throw Exception(\"a\")]\n"
+		     "    println(a)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_set",
+		     "try {\n"
+		     "    val s: Set<Any> = setOf(throw Exception(\"a\"))\n"
+		     "    println(s)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_map",
+		     "try {\n"
+		     "    val m: Map<Any, Any> = mapOf(1 to throw Exception(\"a\"))\n"
+		     "    println(m)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_implicit_conv",
+		     "class Box {\n"
+		     "    val v: Any = 0\n"
+		     "    @implicit constructor(v: Any) { this.v = v }\n"
+		     "}\n"
+		     "fun g(b: Box) { println(b.v) }\n"
+		     "try {\n"
+		     "    g(throw Exception(\"a\"))\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		    {"throw_implicit_conv_return",
+		     "class Box {\n"
+		     "    val v: Any = 0\n"
+		     "    @implicit constructor(v: Any) { this.v = v }\n"
+		     "}\n"
+		     "fun g(): Box = throw Exception(\"a\")\n"
+		     "try {\n"
+		     "    println(g().v)\n"
+		     "} catch (e: Exception) {\n"
+		     "    println(\"caught\")\n"
+		     "}\n",
+		     "caught\n"},
+		};
+
+		for (const auto &tc : validThrowCases) {
+			comp.refresh();
+			errors.clear();
+			auto chk = comp.checkScript(tc.code);
+			if (!chk.ok || !chk.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Throw valid checkScript failed for " << tc.name
+				          << ": ok=" << chk.ok << " diags=" << chk.diagnostics.size() << "\n";
+			}
+
+			comp.refresh();
+			errors.clear();
+			std::ostringstream oss;
+			auto *oldBuf = std::cerr.rdbuf(oss.rdbuf());
+			bool ran = comp.compileAndRun("throw_valid.al", tc.code);
+			std::cerr.rdbuf(oldBuf);
+			std::string actualOut = oss.str();
+			actualOut.erase(std::remove(actualOut.begin(), actualOut.end(), '\r'), actualOut.end());
+			if (!ran || comp.hasError() || comp.hasException()) {
+				ok = false;
+				std::cerr << "Throw valid run failed for " << tc.name
+				          << ": ran=" << ran << " hasError=" << comp.hasError()
+				          << " exc=" << comp.getException() << "\n";
+			} else if (actualOut != tc.expectedOut) {
+				ok = false;
+				std::cerr << "Throw valid output mismatch for " << tc.name
+				          << ": got=[" << actualOut << "] expected=[" << tc.expectedOut << "]\n";
+			}
+		}
+
+		struct ThrowRejectedCase {
+			const char *name;
+			const char *code;
+		};
+		const std::vector<ThrowRejectedCase> rejectedCases = {
+		    {"return_q_any", "fun q() {}\nfun p(): Any {\n    return q()\n}\nprintln(p())\n"},
+		    {"throw_int_expr_body", "fun h(): Int = throw Exception(\"a\")\n"},
+		    {"throw_int_return", "fun h(): Int {\n    return throw Exception(\"a\")\n}\n"},
+		    {"call_q_any", "fun q() {}\nfun f(x: Any) { println(x) }\nf(q())\n"},
+		    {"pair_q", "fun q() {}\nval p = 1 to q()\n"},
+		    {"array_q", "fun q() {}\nval a = [q()]\n"},
+		    {"set_q", "fun q() {}\nval s = setOf(q())\n"},
+		    {"map_q", "fun q() {}\nval m = mapOf(1 to q())\n"},
+		    {"elvis_q", "fun q() {}\nval x: Int? = null\nval t = x ?: q()\n"},
+		    {"closure_q_any", "fun q() {}\nval g: () -> Any = { return q() }\n"},
+		};
+		for (const auto &tc : rejectedCases) {
+			comp.refresh();
+			errors.clear();
+			auto chk = comp.checkScript(tc.code);
+			if (chk.ok || chk.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Throw/Void reject checkScript failed for " << tc.name
+				          << ": ok=" << chk.ok << " diags=" << chk.diagnostics.size() << "\n";
+			}
+			comp.refresh();
+			errors.clear();
+			bool ran = comp.compileAndRun("throw_reject.al", tc.code);
+			if (ran || !comp.hasError() || comp.hasException() || errors.empty()) {
+				ok = false;
+				std::cerr << "Throw/Void reject compileAndRun unexpected state for " << tc.name
+				          << ": ran=" << ran << " hasError=" << comp.hasError()
+				          << " hasExc=" << comp.hasException() << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testThrowExpressionAndVoidRejection\n";
+		} else {
+			std::cerr << "Failed testThrowExpressionAndVoidRejection\n";
+		}
+	}
+
+	// Unicode case mapping (toLowerCase / toUpperCase / ignoreCase / capitalize)
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([&](std::string_view msg) {
+			ok = false;
+			std::cerr << "UnicodeCase error: " << msg << "\n";
+		});
+
+		std::string script =
+		    u8"val s1 = \"L\u1EA8U \u00C1o \u0110\u01AF\u1EDCNG\"\n"
+		    u8"val s2 = \"l\u1EA9u \u00E1o\"\n"
+		    u8"assert(s1.toLowerCase() == \"l\u1EA9u \u00E1o \u0111\u01B0\u1EDDng\", \"Vietnamese toLowerCase\")\n"
+		    u8"assert(s2.toUpperCase() == \"L\u1EA8U \u00C1O\", \"Vietnamese toUpperCase\")\n"
+		    u8"assert(\"\u0110\u0102NG K\u00DD\".toLowerCase() == \"\u0111\u0103ng k\u00FD\", \"D-stroke toLowerCase\")\n"
+		    u8"assert(\"\u0111\u0103ng k\u00FD\".toUpperCase() == \"\u0110\u0102NG K\u00DD\", \"d-stroke toUpperCase\")\n"
+		    u8"assert(\"\u03A3\u039F\u03A6\u0399\u0391\".toLowerCase() == \"\u03C3\u03BF\u03C6\u03B9\u03B1\", \"Greek simple toLowerCase\")\n"
+		    u8"assert(\"\u03C3\u03BF\u03C6\u03AF\u03B1\".toUpperCase() == \"\u03A3\u039F\u03A6\u038A\u0391\", \"Greek toUpperCase\")\n"
+		    u8"assert(\"\u041F\u0440\u0438\u0432\u0435\u0442\".toUpperCase() == \"\u041F\u0420\u0418\u0412\u0415\u0422\", \"Cyrillic toUpperCase\")\n"
+		    u8"assert(\"\u041F\u0420\u0418\u0412\u0415\u0422\".toLowerCase() == \"\u043F\u0440\u0438\u0432\u0435\u0442\", \"Cyrillic toLowerCase\")\n"
+		    u8"assert(\"Hello, World! 123\".toLowerCase() == \"hello, world! 123\", \"ASCII lower\")\n"
+		    u8"assert(\"Hello, World! 123\".toUpperCase() == \"HELLO, WORLD! 123\", \"ASCII upper\")\n"
+		    u8"assert(\"\U0001F525 L\u1EA8U 99 \u2764\uFE0F\".toLowerCase() == \"\U0001F525 l\u1EA9u 99 \u2764\uFE0F\", \"Emoji and digits untouched lower\")\n"
+		    u8"assert(\"\U0001F525 l\u1EA9u 99 \u2764\uFE0F\".toUpperCase() == \"\U0001F525 L\u1EA8U 99 \u2764\uFE0F\", \"Emoji and digits untouched upper\")\n"
+		    u8"assert(s1.toLowerCase().contains(\"\u0111\u01B0\u1EDDng\".toLowerCase()), \"contains after toLowerCase\")\n"
+		    u8"assert(s1.contains(\"\u0111\u01B0\u1EDDng\", true), \"contains ignoreCase\")\n"
+		    u8"assert(s1.startsWith(\"l\u1EA9u\", 0, true), \"startsWith ignoreCase\")\n"
+		    u8"assert(s1.endsWith(\"\u0111\u01B0\u1EDDng\", true), \"endsWith ignoreCase\")\n"
+		    u8"assert(\"\u0111\u0103ng k\u00FD\".capitalize() == \"\u0110\u0103ng k\u00FD\", \"capitalize Vietnamese\")\n"
+		    u8"assert(\"\u0110\u0103ng k\u00FD\".decapitalize() == \"\u0111\u0103ng k\u00FD\", \"decapitalize Vietnamese\")\n";
+
+		bool ran = comp.compileAndRun("unicode_case.al", script.c_str());
+		if (!ran || comp.hasError() || comp.hasException()) {
+			ok = false;
+			std::cerr << "UnicodeCase failed: ran=" << ran
+			          << " hasError=" << comp.hasError()
+			          << " exc=" << comp.getException() << "\n";
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testUnicodeCase\n";
+		} else {
+			std::cerr << "Failed testUnicodeCase\n";
+		}
+	}
+
+	// Audit fixes regression tests (stack chunk crossing, FunctionObject native calls, AObjectEqualable, memory leaks, mixed array storage)
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([&](std::string_view msg) {
+			ok = false;
+			std::cerr << "AuditRegression error: " << msg << "\n";
+		});
+
+		ANativeMap probeNatives;
+		probeNatives["sum6"] = +[](Autolang::ANotifier &notifier, Autolang::AObject **args, size_t argSize) -> Autolang::AObject * {
+			if (argSize != 6) {
+				notifier.throwException("sum6 expected 6 args");
+				return nullptr;
+			}
+			int64_t total = 0;
+			for (size_t idx = 0; idx < 6; ++idx) {
+				total += args[idx]->i;
+			}
+			return notifier.createInt(total);
+		};
+		probeNatives["make_boxed_ints"] = +[](Autolang::ANotifier &notifier, Autolang::AObject **, size_t) -> Autolang::AObject * {
+			ClassId retId = notifier.callFrame->func->returnId;
+			Autolang::AObject *arr = notifier.createArray(retId, Autolang::DefaultClass::anyClassId);
+			notifier.arrayAdd(arr, notifier.createInt(10));
+			notifier.arrayAdd(arr, notifier.createInt(20));
+			notifier.arrayAdd(arr, notifier.createInt(30));
+			return arr;
+		};
+		probeNatives["fail_if_neg"] = +[](Autolang::ANotifier &notifier, Autolang::AObject **args, size_t) -> Autolang::AObject * {
+			int64_t v = args[0]->i;
+			if (v < 0) {
+				notifier.throwException("neg:" + std::to_string(v));
+				return nullptr;
+			}
+			return notifier.createInt(v * 2);
+		};
+		probeNatives["managed_mem"] = +[](Autolang::ANotifier &notifier, Autolang::AObject **, size_t) -> Autolang::AObject * {
+			return notifier.createInt(static_cast<int64_t>(notifier.getCurrentManagedMemory()));
+		};
+
+		comp.registerBuiltInLibrary(
+		    "audit_probe",
+		    R"###(
+@native("sum6") fun sum6(a: Int, b: Int, c: Int, d: Int, e: Int, f: Int): Int
+@native("make_boxed_ints") fun make_boxed_ints(): Array<Int>
+@native("fail_if_neg") fun fail_if_neg(x: Int): Int
+@native("managed_mem") fun managed_mem(): Int
+)###",
+		    Autolang::LibraryConfig(true),
+		    probeNatives);
+
+		const char *script = R"###(
+class BigDto(val a: Int, val b: Int, val c: Int, val d: Int, val e: Int, val f: Int)
+
+// 1. Cross 256-slot StackAllocator chunk boundary with native & data_constructor
+fun deepCross(n: Int): Int {
+    val v0 = n
+    val v1 = n + 1
+    val v2 = n + 2
+    val v3 = n + 3
+    val v4 = n + 4
+    val v5 = n + 5
+    val v6 = n + 6
+    val v7 = n + 7
+    val v8 = n + 8
+    val v9 = n + 9
+    val s = sum6(v0, v1, v2, v3, v4, v5)
+    assert(s == 6 * n + 15, "sum6 across stack chunk")
+    val dto = BigDto(v0, v1, v2, v3, v4, v5)
+    assert(dto.a + dto.b + dto.c + dto.d + dto.e + dto.f == 6 * n + 15, "BigDto across stack chunk")
+    if (n <= 0) {
+        return v6 + v7 + v8 + v9
+    }
+    return s + deepCross(n - 1)
+}
+val totalCross = deepCross(45)
+assert(totalCross > 0, "deepCross completed")
+
+// 2. FunctionObject calling native functions (success + exception)
+val fn: (Int) -> Int = ::fail_if_neg
+assert(fn(7) == 14, "native FunctionObject call")
+var caught = ""
+try {
+    fn(-5)
+    assert(false, "should throw from native FunctionObject")
+} catch (e: Exception) {
+    caught = e.message
+}
+assert(caught == "neg:-5", "native FunctionObject exception caught")
+val sumFn = ::sum6
+assert(sumFn(1, 2, 3, 4, 5, 6) == 21, "sum6 via FunctionObject")
+
+// 3. AObjectEqualable on Set<Any> & Map<Any, Int>
+val s1 = "ab" + "cd"
+val s2 = "a" + "bcd"
+val setAny: Set<Any> = setOf<Any>(s1)
+assert(setAny.contains(s2), "Set<Any> string value equality")
+setAny.add(s2)
+assert(setAny.size() == 1, "Set<Any> deduplicates equal dynamic strings")
+
+val d1 = BigDto(1, 2, 3, 4, 5, 6)
+val d2 = BigDto(1, 2, 3, 4, 5, 6)
+val mAny = mutableMapOf<Any, Int>()
+mAny[d1] = 100
+mAny[d2] = 200
+assert(mAny.size() == 2, "Map<Any, Int> keeps distinct instances")
+assert(mAny[d1] == 100 && mAny[d2] == 200, "Map<Any, Int> lookup distinct instances")
+
+// 4. Memory leak checks for pop/removeAt/shift/range/array minus
+fun testCycle(mode: Int) {
+    var i = 0
+    while (i < 20) {
+        if (mode == 0) {
+            val arr: Array<String> = []
+            var j = 0
+            while (j < 10) {
+                arr.add("item_" + i + "_" + j)
+                j = j + 1
+            }
+        } else if (mode == 1) {
+            val arr: Array<String> = ["a", "b", "c", "d", "e", "f"]
+            val p1 = arr.pop()
+            assert(p1 != null, "p1")
+            arr.pop()
+            val r1 = arr.removeAt(0)
+            assert(r1 != null, "r1")
+            arr.removeAt(0)
+            val s1 = arr.shift()
+            assert(s1 != null, "s1")
+            arr.shift()
+        } else if (mode == 2) {
+            val r = range(0, 100)
+            assert(r.size() == 100, "range size")
+        } else {
+            val a: Array<Int> = [1, 2, 3, 4, 5]
+            val diff = a - [2, 4]
+            assert(diff.size() == 3, "minus size")
+        }
+        i = i + 1
+    }
+}
+var mMode = 0
+while (mMode < 4) {
+    testCycle(mMode)
+    val m0 = managed_mem()
+    testCycle(mMode)
+    val m1 = managed_mem()
+    testCycle(mMode)
+    val m2 = managed_mem()
+    assert((m2 - m1) == (m1 - m0), "managed memory leak in mode " + mMode + ": " + m0 + " -> " + m1 + " -> " + m2)
+    mMode = mMode + 1
+}
+
+// 5. Mixed unboxed/boxed array plus & minus
+val boxed = make_boxed_ints()
+val unboxed: Array<Int> = [1, 20, 40]
+val c1 = unboxed + boxed
+assert(c1.size() == 6 && c1[0] == 1 && c1[3] == 10 && c1[5] == 30, "unboxed + boxed")
+val c2 = boxed + unboxed
+assert(c2.size() == 6 && c2[0] == 10 && c2[3] == 1 && c2[5] == 40, "boxed + unboxed")
+val diffUnboxed = unboxed - boxed
+assert(diffUnboxed.size() == 2 && diffUnboxed[0] == 1 && diffUnboxed[1] == 40, "unboxed - boxed")
+val diffBoxed = boxed - unboxed
+assert(diffBoxed.size() == 2 && diffBoxed[0] == 10 && diffBoxed[1] == 30, "boxed - unboxed")
+)###";
+
+		bool ran = comp.compileAndRun("audit_regression.al", script);
+		if (!ran || comp.hasError() || comp.hasException()) {
+			ok = false;
+			std::cerr << "AuditRegression failed: ran=" << ran
+			          << " hasError=" << comp.hasError()
+			          << " exc=" << comp.getException() << "\n";
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testAuditFixesRegression\n";
+		} else {
+			std::cerr << "Failed testAuditFixesRegression\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+
+		// 1. Default getEnableGC() == false and ACompilerConfig enableGC = true
+		{
+			Autolang::ACompiler defaultComp;
+			if (defaultComp.getEnableGC() != false) {
+				ok = false;
+				std::cerr << "GC test 1: expected default getEnableGC() == false\n";
+			}
+			Autolang::ACompilerConfig gcCfg;
+			gcCfg.enableGC = true;
+			Autolang::ACompiler cfgComp(gcCfg);
+			if (cfgComp.getEnableGC() != true) {
+				ok = false;
+				std::cerr << "GC test 1: expected config enableGC == true\n";
+			}
+		}
+
+		auto runWithLimit = [](const char *src, size_t limitBytes, bool enableGC,
+		                       std::string &outException) -> bool {
+			Autolang::ACompiler comp;
+			comp.setMaxManagedMemory(limitBytes);
+			comp.setLimitOpcodeCount(5000000);
+			comp.setEnableGC(enableGC);
+			if (!comp.compileSource(src, "gc_test.al")) {
+				outException = "COMPILE_ERROR: " + comp.getLastError();
+				return false;
+			}
+			comp.run();
+			if (comp.hasException()) {
+				outException = comp.getException();
+				return false;
+			}
+			return true;
+		};
+
+		// 2. Cyclic class objects with string payloads
+		const char *classCycleSrc = R"###(
+class Node {
+	var next: Node? = null
+	var payload: String = ""
+	constructor(p: String) {
+		this.payload = p
+	}
+}
+val big = "x" * 256
+var i = 0
+while (i < 400) {
+	val a = Node(big + i.toString())
+	val b = Node(big + i.toString())
+	a.next = b
+	b.next = a
+	i = i + 1
+}
+)###";
+		{
+			std::string exc;
+			bool ranOff = runWithLimit(classCycleSrc, 64 * 1024, false, exc);
+			if (ranOff || exc.find("Memory limit exceeded") == std::string::npos) {
+				ok = false;
+				std::cerr << "GC test 2 (disabled): expected Memory limit exceeded, got ran="
+				          << ranOff << " exc=" << exc << "\n";
+			}
+			exc.clear();
+			bool ranOn = runWithLimit(classCycleSrc, 64 * 1024, true, exc);
+			if (!ranOn) {
+				ok = false;
+				std::cerr << "GC test 2 (enabled): failed with exc=" << exc << "\n";
+			}
+		}
+
+		// 3. Cyclic closures capturing a mutable boxed variable
+		const char *closureCycleSrc = R"###(
+fun makeCycle(s: String) {
+	var f: (() -> Unit)? = null
+	val payload = s
+	f = {
+		val keep = payload
+		if (false && f != null) {
+			f()
+		}
+	}
+}
+val big = "c" * 256
+var i = 0
+while (i < 350) {
+	makeCycle(big + i.toString())
+	i = i + 1
+}
+)###";
+		{
+			std::string exc;
+			bool ranOff = runWithLimit(closureCycleSrc, 64 * 1024, false, exc);
+			if (ranOff || exc.find("Memory limit exceeded") == std::string::npos) {
+				ok = false;
+				std::cerr << "GC test 3 (disabled): expected Memory limit exceeded, got ran="
+				          << ranOff << " exc=" << exc << "\n";
+			}
+			exc.clear();
+			bool ranOn = runWithLimit(closureCycleSrc, 64 * 1024, true, exc);
+			if (!ranOn) {
+				ok = false;
+				std::cerr << "GC test 3 (enabled): failed with exc=" << exc << "\n";
+			}
+		}
+
+		// 4. Cyclic Array<Any>, Map<String, Any>, and Set<Any>
+		const char *containerCycleSrc = R"###(
+val big = "z" * 256
+var i = 0
+while (i < 250) {
+	val arr: Array<Any> = []
+	arr.add(big + i.toString())
+	arr.add(arr)
+
+	val m: Map<String, Any> = Map()
+	m["data"] = big + i.toString()
+	m["self"] = m
+
+	val s: Set<Any> = Set()
+	s.add(big + i.toString())
+	s.add(s)
+
+	i = i + 1
+}
+)###";
+		{
+			std::string exc;
+			bool ranOff = runWithLimit(containerCycleSrc, 64 * 1024, false, exc);
+			if (ranOff || exc.find("Memory limit exceeded") == std::string::npos) {
+				ok = false;
+				std::cerr << "GC test 4 (disabled): expected Memory limit exceeded, got ran="
+				          << ranOff << " exc=" << exc << "\n";
+			}
+			exc.clear();
+			bool ranOn = runWithLimit(containerCycleSrc, 64 * 1024, true, exc);
+			if (!ranOn) {
+				ok = false;
+				std::cerr << "GC test 4 (enabled): failed with exc=" << exc << "\n";
+			}
+		}
+
+		// 5. Live cycles and shared live objects referenced by garbage cycles
+		const char *liveSafetySrc = R"###(
+class Box {
+	var next: Box? = null
+	var shared: Box? = null
+	var tag: String = ""
+	constructor(t: String) {
+		this.tag = t
+	}
+}
+val sharedLive = Box("shared_ok")
+val liveA = Box("liveA")
+val liveB = Box("liveB")
+liveA.next = liveB
+liveB.next = liveA
+liveA.shared = sharedLive
+
+val big = "s" * 256
+var i = 0
+while (i < 400) {
+	val g1 = Box(big + i.toString())
+	val g2 = Box(big + i.toString())
+	g1.next = g2
+	g2.next = g1
+	g1.shared = sharedLive
+	i = i + 1
+}
+assert(liveA.tag == "liveA")
+assert(liveB.tag == "liveB")
+assert(liveA.next!!.tag == "liveB")
+assert(liveB.next!!.tag == "liveA")
+assert(sharedLive.tag == "shared_ok")
+assert(liveA.shared!!.tag == "shared_ok")
+)###";
+		{
+			Autolang::ACompiler comp;
+			comp.setMaxManagedMemory(64 * 1024);
+			comp.setLimitOpcodeCount(5000000);
+			comp.setEnableGC(true);
+			if (!comp.compileSource(liveSafetySrc, "gc_live.al")) {
+				ok = false;
+				std::cerr << "GC test 5 compile failed: " << comp.getLastError() << "\n";
+			} else {
+				comp.run();
+				if (comp.hasException()) {
+					ok = false;
+					std::cerr << "GC test 5 runtime failed: " << comp.getException() << "\n";
+				}
+				comp.vm.restart();
+			}
+		}
+
+		// 6. GC triggered inside Array.map preserves unretained result array
+		const char *mapCallbackSrc = R"###(
+class Trash {
+	var next: Trash? = null
+	var p: String = ""
+	constructor(s: String) {
+		this.p = s
+	}
+}
+val big = "m" * 256
+val nums: Array<Int> = []
+var k = 0
+while (k < 200) {
+	nums.add(k)
+	k = k + 1
+}
+val mapped = nums.map { n: Int ->
+	val t1 = Trash(big + n.toString())
+	val t2 = Trash(big + n.toString())
+	t1.next = t2
+	t2.next = t1
+	n * 2
+}
+assert(mapped.size() == 200)
+assert(mapped[0] == 0)
+assert(mapped[100] == 200)
+assert(mapped[199] == 398)
+)###";
+		{
+			std::string exc;
+			bool ranOn = runWithLimit(mapCallbackSrc, 64 * 1024, true, exc);
+			if (!ranOn) {
+				ok = false;
+				std::cerr << "GC test 6 (Array.map callback): failed with exc=" << exc << "\n";
+			}
+		}
+
+		// 7a. Genuine OOM with live non-cyclic data
+		const char *oomLiveSrc = R"###(
+val keep: Array<String> = []
+val chunk = "o" * 1024
+var i = 0
+while (i < 200) {
+	keep.add(chunk + i.toString())
+	i = i + 1
+}
+)###";
+		{
+			std::string exc;
+			bool ran = runWithLimit(oomLiveSrc, 64 * 1024, true, exc);
+			if (ran || exc.find("Memory limit exceeded") == std::string::npos) {
+				ok = false;
+				std::cerr << "GC test 7a (genuine OOM): expected Memory limit exceeded, got ran="
+				          << ran << " exc=" << exc << "\n";
+			}
+		}
+
+		// 7b. Near-ceiling thrashing guard (>95% live data + tiny cyclic garbage)
+		const char *thrashSrc = R"###(
+class Tiny {
+	var next: Tiny? = null
+}
+val chunk = "t" * 1024
+val live: Array<String> = []
+var i = 0
+while (i < 60) {
+	live.add(chunk + i.toString())
+	i = i + 1
+}
+var j = 0
+while (j < 5000) {
+	val a = Tiny()
+	val b = Tiny()
+	a.next = b
+	b.next = a
+	j = j + 1
+}
+)###";
+		{
+			std::string exc;
+			bool ran = runWithLimit(thrashSrc, 64 * 1024, true, exc);
+			if (ran || exc.find("Memory limit exceeded") == std::string::npos) {
+				ok = false;
+				std::cerr << "GC test 7b (thrashing guard): expected Memory limit exceeded, got ran="
+				          << ran << " exc=" << exc << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testOnThresholdGC\n";
+		} else {
+			std::cerr << "Failed testOnThresholdGC\n";
+		}
+	}
+
+	// -------------------------------------------------------------
+	// HostObject / @go_object / @host_object core support test
+	// -------------------------------------------------------------
+	{
+		totalCount++;
+		bool ok = true;
+		static int s_hostReleased = 0;
+		s_hostReleased = 0;
+
+		// 1. Contextual keyword: go_object and host_object allowed as identifiers
+		{
+			Autolang::ACompiler c;
+			bool res = c.compileAndRun(
+			    "ctx_kw.atl",
+			    "val go_object = 10\nval host_object = 20\nassert(go_object + host_object == 30)\n");
+			if (!res || c.hasError() || c.hasException()) {
+				ok = false;
+				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: contextual keyword failed\n";
+			}
+		}
+
+		// 2. Reject member variables in @go_object and @host_object classes
+		{
+			Autolang::ACompiler c;
+			bool res = c.compile("go_member_err.atl", "@go_object\nclass BadGo { var x: Int = 1 }\n");
+			if (res || !c.hasError()) {
+				ok = false;
+				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected error for @go_object member\n";
+			}
+			Autolang::ACompiler c2;
+			bool res2 = c2.compile("host_member_err.atl", "@host_object\nclass BadHost { val y: String = \"\" }\n");
+			if (res2 || !c2.hasError()) {
+				ok = false;
+				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected error for @host_object member\n";
+			}
+		}
+
+		// 3. Reject direct construction (CLASS_NO_CONSTRUCTOR)
+		{
+			Autolang::ACompiler c;
+			bool res = c.compile("go_ctor_err.atl", "@go_object\nclass NoCtor {}\nval x = NoCtor()\n");
+			if (res || !c.hasError()) {
+				ok = false;
+				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected error for direct @go_object constructor\n";
+			}
+		}
+
+		// 4. Lifecycle: hostObjectRelease called exactly once on release/refresh
+		{
+			Autolang::ACompiler c;
+			c.vm.data.manager.hostObjectRelease = [](uintptr_t h) {
+				if (h == 1001 || h == 1002) {
+					s_hostReleased++;
+				}
+			};
+			ANativeMap nativeMap;
+			nativeMap["make_h"] = Autolang::ANativeFunctionData(
+			    static_cast<ANativeFunction>([](NativeFuncInData) -> Autolang::AObject * {
+				    uintptr_t h = static_cast<uintptr_t>(args[0]->i);
+				    return notifier.getHostObject(notifier.callFrame->func->returnId, h);
+			    }));
+			nativeMap["get_h"] = Autolang::ANativeFunctionData(
+			    static_cast<ANativeFunction>([](NativeFuncInData) -> Autolang::AObject * {
+				    return notifier.createInt(static_cast<int64_t>(args[0]->hostHandle));
+			    }));
+			c.registerBuiltInLibrary(
+			    "host_test",
+			    "@go_object\nclass Handle {\n@native(\"make_h\")\nstatic fun make(id: Int): Handle\n@native(\"get_h\")\nfun getId(): Int\n}\n",
+			    Autolang::LibraryConfig(true, false, false),
+			    nativeMap);
+			bool res = c.compileAndRun(
+			    "host_life.atl",
+			    "val a = Handle.make(1001)\n"
+			    "val b = Handle.make(1002)\n"
+			    "assert(a.getId() == 1001)\n"
+			    "assert(b.getId() == 1002)\n");
+			if (!res || c.hasError() || c.hasException()) {
+				ok = false;
+				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: runtime handle test failed\n";
+			}
+			c.refresh();
+			if (s_hostReleased != 2) {
+				ok = false;
+				std::cerr << "FAIL [testGoObjectAndHostObjectAnnotation]: expected 2 releases, got " << s_hostReleased << "\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testGoObjectAndHostObjectAnnotation\n";
+		} else {
+			std::cerr << "Failed testGoObjectAndHostObjectAnnotation\n";
 		}
 	}
 

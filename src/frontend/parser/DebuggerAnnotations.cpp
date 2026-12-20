@@ -152,6 +152,30 @@ void loadAnnotations(in_func, size_t &i) {
 			break;
 		}
 #endif
+		case Lexer::TokenType::GO_OBJECT: {
+			context.annotationFlags |= AnnotationFlags::AN_HOST_OBJECT;
+			if (!nextToken(&token, context.tokens, i)) {
+				--i;
+				throw ParserError(
+				    context.tokens[i].line,
+				    "@go_object must be followed by a class", "Correct "
+				    "syntax is '@go_object class A { }'");
+			}
+			--i;
+			break;
+		}
+		case Lexer::TokenType::HOST_OBJECT: {
+			context.annotationFlags |= AnnotationFlags::AN_HOST_OBJECT;
+			if (!nextToken(&token, context.tokens, i)) {
+				--i;
+				throw ParserError(
+				    context.tokens[i].line,
+				    "@host_object must be followed by a class", "Correct "
+				    "syntax is '@host_object class A { }'");
+			}
+			--i;
+			break;
+		}
 		case Lexer::TokenType::IMPORT: {
 			if (!nextTokenSameLine(&token, context.tokens, i, firstLine) ||
 			    !expect(token, Lexer::TokenType::LPAREN)) {

@@ -55,6 +55,10 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 		classFlags |= ClassFlags::CLASS_NO_CONSTRUCTOR;
 	}
 #endif
+	if (context.annotationFlags & AnnotationFlags::AN_HOST_OBJECT) {
+		classFlags |= ClassFlags::CLASS_HOST_OBJECT;
+		classFlags |= ClassFlags::CLASS_NO_CONSTRUCTOR;
+	}
 	std::string currentDescription;
 	if (context.annotationFlags & AnnotationFlags::AN_DESCRIPTION) {
 		auto &descToken =

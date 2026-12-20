@@ -25,10 +25,16 @@ class build_ext_fix(build_ext):
                     "/std:c++17",
                     "/bigobj",
                     "/DNOMINMAX",
+                    "/D__PYBIND11__=1",
+                    "/DAUTOLANG_LIMIT_OPCODE",
                     "/DNO_INCLUDE_LIBS_HTTP",
                     "/wd4100",  # unused parameter
                     "/wd4101",  # unused variable
                     "/wd4065",  # switch with no case
+                ]
+                ext.extra_objects = [
+                    obj for obj in ext.extra_objects
+                    if not obj.endswith(".a")
                 ]
             elif compiler_type == "mingw32":
                 # MinGW on Windows: remove MSVC flags and -std= flag, then re-add

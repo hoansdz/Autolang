@@ -20,7 +20,7 @@ struct ClassDeclaration {
 	uint32_t col = 1;
 	uint32_t endLine = 0;
 	uint32_t endCol = 1;
-	LexerStringId baseClassLexerStringId;
+	LexerStringId baseClassLexerStringId = 0;
 	bool nullable = false;
 	// class A<T> => T is generic declaration
 	bool isGenericDeclaration = false;

@@ -58,6 +58,15 @@ static Autolang::ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 	if (j.contains("allowImplicitVarDeclaration") && j["allowImplicitVarDeclaration"].is_boolean()) {
 		cfg.allowImplicitVarDeclaration = j["allowImplicitVarDeclaration"].get<bool>();
 	}
+	if (j.contains("enableGC") && j["enableGC"].is_boolean()) {
+		cfg.enableGC = j["enableGC"].get<bool>();
+	}
+	if (j.contains("limits") && j["limits"].is_object()) {
+		const auto &limits = j["limits"];
+		if (limits.contains("enableGC") && limits["enableGC"].is_boolean()) {
+			cfg.enableGC = limits["enableGC"].get<bool>();
+		}
+	}
 	if (j.contains("libraries") && j["libraries"].is_object()) {
 		const auto &libs = j["libraries"];
 #ifndef NO_INCLUDE_LIBS_FILE
@@ -403,6 +412,12 @@ class CompilerWrapper {
 	size_t getCurrentManagedMemory() {
 		return compiler.getCurrentManagedMemory();
 	}
+
+	void setEnableGC(bool enable) { compiler.setEnableGC(enable); }
+
+	bool getEnableGC() { return compiler.getEnableGC(); }
+
+	size_t collectGarbage() { return compiler.collectGarbage(); }
 
 	void setExecutionTimeoutMs(uint32_t ms) {
 		compiler.setExecutionTimeoutMs(ms);
@@ -771,6 +786,10 @@ PYBIND11_MODULE(autolang, m) {
 	         py::arg("limit"))
 	    .def("getMaxManagedMemory", &CompilerWrapper::getMaxManagedMemory)
 	    .def("getCurrentManagedMemory", &CompilerWrapper::getCurrentManagedMemory)
+	    .def("setEnableGC", &CompilerWrapper::setEnableGC,
+	         py::arg("enable"))
+	    .def("getEnableGC", &CompilerWrapper::getEnableGC)
+	    .def("collectGarbage", &CompilerWrapper::collectGarbage)
 	    .def("setExecutionTimeoutMs", &CompilerWrapper::setExecutionTimeoutMs,
 	         py::arg("ms"))
 	    .def("getExecutionTimeoutMs", &CompilerWrapper::getExecutionTimeoutMs)

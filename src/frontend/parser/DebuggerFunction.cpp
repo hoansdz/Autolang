@@ -934,11 +934,13 @@ createFunc:;
 				}
 			}
 			if (!hasReturn) {
-				throw ParserError(firstLine,
-				                  "Function " + func->getName(compile) +
-				                      " is missing a return statement", ""
-				                      "Return a value of type '" +
-				                      classDeclaration->getName(in_data) + "'");
+				context.deferredMissingReturnErrors.push_back(
+				    {node->mode,
+				     ParserError(firstLine,
+				                 "Function " + func->getName(compile) +
+				                     " is missing a return statement", ""
+				                     "Return a value of type '" +
+				                     classDeclaration->getName(in_data) + "'")});
 			}
 		}
 	} catch (const ParserError &err) {

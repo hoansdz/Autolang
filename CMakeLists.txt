@@ -116,6 +116,11 @@ else()
   target_compile_definitions(autolang_cli PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(autolang_cli PRIVATE autolang_lib)
 
+  add_library(autolang_cabi STATIC "release/golang/cabi/autolang_cabi.cpp")
+  target_compile_definitions(autolang_cabi PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_include_directories(autolang_cabi PUBLIC src release/golang/cabi)
+  target_link_libraries(autolang_cabi PUBLIC autolang_lib)
+
   # "cmake --build build --target run" to build and run immediately
   add_custom_target(run
     COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_SOURCE_DIR} $<TARGET_FILE:autolang>

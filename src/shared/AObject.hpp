@@ -23,6 +23,8 @@ namespace Autolang {
 class AVM;
 
 using DestructorParameters = void (*)(ANotifier &notifier, void *data);
+using HostObjectDestructor = void (*)(uintptr_t handle);
+void releaseHostObjectHandle(ANotifier &notifier, uintptr_t handle);
 
 struct ANativeData {
 	void *data;
@@ -54,7 +56,9 @@ struct AObject {
 #elif __PYBIND11__
 		OBJ_IS_PY_OBJECT = 1u << 8,
 #endif
-		OBJ_IS_BOX = 1u << 9
+		OBJ_IS_BOX = 1u << 9,
+		OBJ_GC_MARKED = 1u << 10,
+		OBJ_IS_HOST_OBJECT = 1u << 11
 	};
 	ClassId type;
 	uint32_t refCount;
@@ -79,6 +83,7 @@ struct AObject {
 #elif __PYBIND11__
 		pybind11::object *pyObject;
 #endif
+		uintptr_t hostHandle;
 	};
 	AObject() : type(0), refCount(0) {}
 	AObject(ClassId type) : type(type), refCount(0) {}
@@ -194,6 +199,15 @@ struct AObject {
 			return;
 		}
 #endif
+		if (flags & Flags::OBJ_IS_HOST_OBJECT) {
+			if (hostHandle != 0) {
+				uintptr_t h = hostHandle;
+				hostHandle = 0;
+				releaseHostObjectHandle(notifier, h);
+			}
+			flags = AObject::Flags::OBJ_IS_FREE;
+			return;
+		}
 		if (flags & Flags::OBJ_IS_ARRAY) {
 			if (array) {
 				if (array->key != Autolang::DefaultClass::intClassId &&
@@ -220,11 +234,14 @@ struct AObject {
 			return;
 		}
 		if (flags & Flags::OBJ_IS_NATIVE_DATA) {
-			if (data->destructor) {
-				data->destructor(notifier, data->data);
-			}
-			delete data;
+			auto *nativeData = data;
 			flags = AObject::Flags::OBJ_IS_FREE;
+			if (nativeData) {
+				if (nativeData->destructor) {
+					nativeData->destructor(notifier, nativeData->data);
+				}
+				delete nativeData;
+			}
 			return;
 		}
 		for (size_t i = 0; i < member->size; ++i) { // Support delete data
@@ -256,6 +273,9 @@ struct AObjectHashable {
 				bits ^= bits >> 31;
 				return static_cast<size_t>(bits);
 			}
+			case Autolang::DefaultClass::charClassId: {
+				return static_cast<size_t>(obj->chr);
+			}
 			case Autolang::DefaultClass::stringClassId: {
 				uint64_t h = 14695981039346656037ULL;
 				for (size_t i = 0; i < obj->str->size; ++i) {
@@ -276,7 +296,10 @@ struct AObjectHashable {
 
 struct AObjectEqualable {
 	inline bool operator()(const AObject *a, const AObject *b) const {
-		if (a->type != b->type) {
+		if (a == b) {
+			return true;
+		}
+		if (!a || !b || a->type != b->type) {
 			return false;
 		}
 		switch (a->type) {
@@ -286,11 +309,23 @@ struct AObjectEqualable {
 			case Autolang::DefaultClass::floatClassId: {
 				return a->f == b->f;
 			}
+			case Autolang::DefaultClass::charClassId: {
+				return a->chr == b->chr;
+			}
+			case Autolang::DefaultClass::boolClassId: {
+				return a->b == b->b;
+			}
+			case Autolang::DefaultClass::nullClassId: {
+				return true;
+			}
 			case Autolang::DefaultClass::stringClassId: {
-				return a->str == b->str;
+				return a->str && b->str && (*a->str == *b->str);
+			}
+			case Autolang::DefaultClass::functionClassId: {
+				return a->function == b->function;
 			}
 			default: {
-				return true;
+				return a == b;
 			}
 		}
 	}

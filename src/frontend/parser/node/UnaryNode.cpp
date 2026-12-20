@@ -3,6 +3,7 @@
 
 #include "Node.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include <memory>
 
 namespace Autolang {
 
@@ -177,6 +178,16 @@ ExprNode *UnaryNode::resolve(in_func) {
 }
 
 ExprNode *UnaryNode::optimize(in_func) {
+	if (indexedLowering) {
+		return this;
+	}
+	if ((op == Lexer::TokenType::PLUS_PLUS ||
+	     op == Lexer::TokenType::MINUS_MINUS) &&
+	    value->kind == NodeType::CALL &&
+	    static_cast<CallNode *>(value)->nameId == lexerIdLRBRACKET &&
+	    static_cast<CallNode *>(value)->caller != nullptr) {
+		return optimizeIndexedIncDec(in_data);
+	}
 	switch (value->kind) {
 		case NodeType::CONST_VAL: {
 			static_cast<ConstValueNode *>(value)->isLoadPrimary =
@@ -413,7 +424,245 @@ void UnaryNode::putOptimizedBytecodes(in_func,
 	}
 }
 
+ExprNode *UnaryNode::optimizeIndexedIncDec(in_func) {
+	auto *indexCall = static_cast<CallNode *>(value);
+
+	auto isSimple = [](HasClassIdNode *node) -> bool {
+		if (!node)
+			return false;
+		switch (node->kind) {
+			case NodeType::VAR:
+			case NodeType::CONST_VAL:
+				return true;
+			default:
+				return false;
+		}
+	};
+
+	auto cloneSimple = [&](HasClassIdNode *node) -> HasClassIdNode * {
+		switch (node->kind) {
+			case NodeType::VAR: {
+				auto *varNode = static_cast<VarNode *>(node);
+				auto *newNode = context.varPool.push(
+				    varNode->line, varNode->declaration, false, varNode->nullable);
+				newNode->copySpanFrom(varNode);
+				newNode->classId = varNode->classId;
+				newNode->cloneable = varNode->cloneable;
+				newNode->isForceNonNull = varNode->isForceNonNull;
+				return newNode;
+			}
+			default:
+				return static_cast<HasClassIdNode *>(node->copy(in_data));
+		}
+	};
+
+	auto makeTempDecl = [&](const char *prefix) -> DeclarationNode * {
+		bool isGlobal = !context.currentClosureNode &&
+		                context.currentFunctionId == context.mainFunctionId &&
+		                !context.currentClassId;
+		static uint32_t tempCounter = 0;
+		std::string tempName = std::string(prefix) + std::to_string(++tempCounter);
+		auto *decl = context.makeDeclarationNode(
+		    in_data, line, context.createLexerStringIfNotExists(tempName),
+		    tempName, nullptr, false, isGlobal, false, false, false);
+		decl->mustInferenceNullable = true;
+		if (context.currentClosureNode) {
+			decl->id = context.currentClosureNode->maxDeclaration++;
+			if (decl->id >= context.currentClosureNode->declarationCount) {
+				context.currentClosureNode->declarationCount = decl->id + 1;
+			}
+			decl->isGlobal = false;
+		} else {
+			Function *targetFunc = nullptr;
+			FunctionInfo *targetFuncInfo = nullptr;
+			if (isGlobal) {
+				targetFunc = context.getMainFunction(in_data);
+				targetFuncInfo = context.getMainFunctionInfo(in_data);
+			} else if (context.currentFunctionId == context.mainFunctionId &&
+			           context.currentClassId) {
+				auto *ci = context.classInfo[*context.currentClassId];
+				if (ci && ci->primaryConstructor) {
+					targetFunc = compile.functions[ci->primaryConstructor->funcId];
+					targetFuncInfo = context.functionInfo[ci->primaryConstructor->funcId];
+				} else {
+					targetFunc = context.getCurrentFunction(in_data);
+					targetFuncInfo = context.getCurrentFunctionInfo(in_data);
+				}
+			} else {
+				targetFunc = context.getCurrentFunction(in_data);
+				targetFuncInfo = context.getCurrentFunctionInfo(in_data);
+			}
+			decl->id = targetFunc->maxDeclaration++;
+			if (targetFuncInfo &&
+			    targetFunc->maxDeclaration > targetFuncInfo->declaration) {
+				targetFuncInfo->declaration = targetFunc->maxDeclaration;
+			}
+			decl->isGlobal = isGlobal;
+		}
+		return decl;
+	};
+
+	auto lowering = std::make_unique<IndexedIncDecLowering>();
+
+	bool isCallerSimple =
+	    (indexCall->caller != nullptr && indexCall->caller->kind == NodeType::VAR);
+	bool areArgsSimple = true;
+	for (auto *arg : indexCall->arguments) {
+		if (!isSimple(arg)) {
+			areArgsSimple = false;
+			break;
+		}
+	}
+
+	HasClassIdNode *getCaller = nullptr;
+	HasClassIdNode *setCaller = nullptr;
+	std::vector<HasClassIdNode *> getArgs;
+	std::vector<HasClassIdNode *> setArgs;
+	getArgs.reserve(indexCall->arguments.size());
+	setArgs.reserve(indexCall->arguments.size() + 1);
+
+	if (isCallerSimple && areArgsSimple) {
+		getCaller = cloneSimple(indexCall->caller);
+		setCaller = cloneSimple(indexCall->caller);
+		for (auto *arg : indexCall->arguments) {
+			getArgs.push_back(cloneSimple(arg));
+			setArgs.push_back(cloneSimple(arg));
+		}
+	} else {
+		auto *targetDecl = makeTempDecl(".incdec_target_");
+		auto *targetAssignVar = context.varPool.push(line, targetDecl, true, false);
+		auto *targetSet = context.setValuePool.push(
+		    line, targetAssignVar, indexCall->caller, false, Lexer::TokenType::EQUAL);
+		targetSet->copySpanFrom(indexCall->caller);
+		lowering->setupStatements.push_back(targetSet->optimize(in_data));
+		getCaller = context.varPool.push(line, targetDecl, false, false);
+		setCaller = context.varPool.push(line, targetDecl, false, false);
+
+		for (auto *arg : indexCall->arguments) {
+			if (arg->kind == NodeType::CONST_VAL) {
+				getArgs.push_back(static_cast<HasClassIdNode *>(arg->copy(in_data)));
+				setArgs.push_back(static_cast<HasClassIdNode *>(arg->copy(in_data)));
+			} else {
+				auto *argDecl = makeTempDecl(".incdec_idx_");
+				auto *argAssignVar = context.varPool.push(line, argDecl, true, false);
+				auto *argSet = context.setValuePool.push(
+				    line, argAssignVar, arg, false, Lexer::TokenType::EQUAL);
+				argSet->copySpanFrom(arg);
+				lowering->setupStatements.push_back(argSet->optimize(in_data));
+				getArgs.push_back(context.varPool.push(line, argDecl, false, false));
+				setArgs.push_back(context.varPool.push(line, argDecl, false, false));
+			}
+		}
+	}
+
+	auto *getCall = context.callNodePool.push(
+	    indexCall->line, indexCall->tokenIndex, indexCall->contextCallClassId,
+	    getCaller, lexerIdLRBRACKET, std::move(getArgs),
+	    indexCall->justFindStatic, indexCall->nullable, indexCall->accessNullable);
+	getCall->isForceNonNull = indexCall->isForceNonNull;
+	getCall->copySpanFrom(indexCall);
+	auto *optimizedGet = static_cast<HasClassIdNode *>(getCall->optimize(in_data));
+	value = optimizedGet;
+
+	if (optimizedGet->isNullable()) {
+		throwError("Operator '" + Lexer::Token(0, op).toString(context) +
+		           "' cannot be applied to nullable operand of type '" +
+		           compile.classes[optimizedGet->classId]->getName(compile) +
+		           "?'", "Unwrap the nullable value using '!' or perform a "
+		           "null check before applying unary operator '" +
+		           Lexer::Token(0, op).toString(context) + "'.");
+	}
+
+	switch (optimizedGet->classId) {
+		case DefaultClass::charClassId:
+		case DefaultClass::intClassId:
+		case DefaultClass::floatClassId:
+			break;
+		default:
+			if (op == Lexer::TokenType::PLUS_PLUS) {
+				throwError("Operator '++' cannot be applied to type '" +
+				           optimizedGet->getClassName(in_data) +
+				           "'", "Increment operator '++' is only "
+				           "supported for Int, Float, and Char types.");
+			}
+			throwError("Operator '--' cannot be applied to type '" +
+			           optimizedGet->getClassName(in_data) +
+			           "'", "Decrement operator '--' is only "
+			           "supported for Int, Float, and Char types.");
+	}
+
+	classId = optimizedGet->classId;
+
+	auto *valDecl = makeTempDecl(".incdec_val_");
+	auto *valAssignVar = context.varPool.push(line, valDecl, true, false);
+	auto *storeOld = context.setValuePool.push(
+	    line, valAssignVar, optimizedGet, false, Lexer::TokenType::EQUAL);
+	storeOld->copySpanFrom(this);
+	lowering->storeOldStmt = storeOld->optimize(in_data);
+
+	auto *ptrVar = context.varPool.push(line, valDecl, false, false);
+	ptrVar = static_cast<VarNode *>(ptrVar->optimize(in_data));
+	ptrVar->cloneable = false;
+	ptrVar->isGetPointer = true;
+	lowering->ptrVar = ptrVar;
+
+	auto *setValVar = context.varPool.push(line, valDecl, false, false);
+	setArgs.push_back(setValVar);
+	auto *setCall = context.callNodePool.push(
+	    indexCall->line, indexCall->tokenIndex, indexCall->contextCallClassId,
+	    setCaller, lexerIdset, std::move(setArgs), indexCall->justFindStatic,
+	    false, false);
+	setCall->copySpanFrom(this);
+	lowering->setCall = static_cast<HasClassIdNode *>(setCall->optimize(in_data));
+
+	if (isLeft) {
+		auto *resVar = context.varPool.push(line, valDecl, false, false);
+		resVar = static_cast<VarNode *>(resVar->optimize(in_data));
+		resVar->cloneable = true;
+		lowering->resultVar = resVar;
+	}
+
+	indexedLowering = lowering.release();
+	return this;
+}
+
+void UnaryNode::emitIndexedIncDec(in_func, std::vector<uint8_t> &bytecodes,
+                                  bool needValue) {
+	loadOpcodeLine(in_data, bytecodes);
+	for (auto *stmt : indexedLowering->setupStatements) {
+		stmt->putBytecodes(in_data, bytecodes);
+	}
+	indexedLowering->storeOldStmt->putBytecodes(in_data, bytecodes);
+
+	bool isInc = (op == Lexer::TokenType::PLUS_PLUS);
+	if (needValue && !isLeft) {
+		indexedLowering->ptrVar->putBytecodes(in_data, bytecodes);
+		bytecodes.emplace_back(isInc ? Opcode::VALUE_PLUS_PLUS
+		                             : Opcode::VALUE_MINUS_MINUS);
+		indexedLowering->setCall->putBytecodes(in_data, bytecodes);
+		if (indexedLowering->setCall->classId != DefaultClass::voidClassId) {
+			bytecodes.emplace_back(Opcode::POP);
+		}
+	} else {
+		indexedLowering->ptrVar->putBytecodes(in_data, bytecodes);
+		bytecodes.emplace_back(isInc ? Opcode::PLUS_PLUS_VALUE
+		                             : Opcode::MINUS_MINUS_VALUE);
+		bytecodes.emplace_back(Opcode::POP);
+		indexedLowering->setCall->putBytecodes(in_data, bytecodes);
+		if (indexedLowering->setCall->classId != DefaultClass::voidClassId) {
+			bytecodes.emplace_back(Opcode::POP);
+		}
+		if (needValue) {
+			indexedLowering->resultVar->putBytecodes(in_data, bytecodes);
+		}
+	}
+}
+
 void UnaryNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
+	if (indexedLowering) {
+		emitIndexedIncDec(in_data, bytecodes, true);
+		return;
+	}
 	loadOpcodeLine(in_data, bytecodes);
 	switch (op) {
 		case Lexer::TokenType::PLUS: {
@@ -480,7 +729,10 @@ void UnaryNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	}
 }
 
-UnaryNode::~UnaryNode() { deleteNode(value); }
+UnaryNode::~UnaryNode() {
+	delete indexedLowering;
+	deleteNode(value);
+}
 
 } // namespace Autolang
 

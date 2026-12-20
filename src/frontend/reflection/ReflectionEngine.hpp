@@ -1504,8 +1504,12 @@ class ReflectionEngine {
 		try {
 			compiler.generateBytecodes();
 		} catch (...) {}
-		if (compiler.hasError() || compiler.parserContext.hasError ||
-		    (compiler.mainSource && compiler.mainSource->lexerContext.hasError)) {
+		bool onlyMissingReturn = compiler.parserContext.onlyMissingReturnErrors &&
+		                         !compiler.hasException() &&
+		                         !(compiler.mainSource && compiler.mainSource->lexerContext.hasError);
+		if (!onlyMissingReturn &&
+		    (compiler.hasError() || compiler.parserContext.hasError ||
+		     (compiler.mainSource && compiler.mainSource->lexerContext.hasError))) {
 			return Adapter::makeNullScriptSymbols();
 		}
 

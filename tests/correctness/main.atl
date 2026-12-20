@@ -77,4 +77,4 @@
 @import("./stdlib/stdlib_new_features.atl")
 
 val xm: Any = 1
-println(xm in 1..5)
+assert(xm in 1..5)

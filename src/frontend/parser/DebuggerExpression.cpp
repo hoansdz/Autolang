@@ -477,6 +477,8 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				break;
 			}
 			case Lexer::TokenType::PLUS_PLUS: {
+				if (token->line != endLine)
+					goto ret;
 				node = context.unaryNodePool.push(firstLine, token->type,
 				                                  node, false);
 				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
@@ -485,6 +487,8 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				break;
 			}
 			case Lexer::TokenType::MINUS_MINUS: {
+				if (token->line != endLine)
+					goto ret;
 				node = context.unaryNodePool.push(firstLine, token->type,
 				                                  node, false);
 				if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
@@ -579,6 +583,13 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
 							node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
 						}
+						{
+							auto *gp = static_cast<GetPropNode *>(node);
+							gp->memberLine = token->line;
+							gp->memberCol = token->col;
+							gp->memberEndLine = token->endLine ? token->endLine : token->line;
+							gp->memberEndCol = token->endCol ? token->endCol : (token->col + 1);
+						}
 						ExprNode::deleteNode(temp);
 						break;
 					}
@@ -590,6 +601,13 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 						    accessNullable);
 						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
 							node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
+						}
+						{
+							auto *gp = static_cast<GetPropNode *>(node);
+							gp->memberLine = token->line;
+							gp->memberCol = token->col;
+							gp->memberEndLine = token->endLine ? token->endLine : token->line;
+							gp->memberEndCol = token->endCol ? token->endCol : (token->col + 1);
 						}
 						ExprNode::deleteNode(temp);
 						break;
@@ -894,17 +912,14 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			auto classDeclaration =
 			    loadClassDeclaration(in_data, i, token->line, true);
 			auto funcInfo = context.getCurrentFunctionInfo(in_data);
-			if (!nextToken(&token, context.tokens, i)) {
-				--i;
-				throw ParserError(firstLine, "Expected expression after generic type");
-			}
+			bool hasNext = nextToken(&token, context.tokens, i);
 			bool isTrailingClosure = false;
-			if (expect(token, Lexer::TokenType::LBRACE)) {
+			if (hasNext && expect(token, Lexer::TokenType::LBRACE)) {
 				if (context.allowTrailingClosure) {
 					isTrailingClosure = true;
 				}
 			}
-			if (!isTrailingClosure && !expect(token, Lexer::TokenType::LPAREN)) {
+			if (!hasNext || (!isTrailingClosure && !expect(token, Lexer::TokenType::LPAREN))) {
 				bool isGeneric = classDeclaration->isGenerics(in_data);
 				if (!isGeneric) {
 					context.allClassDeclarations.push_back(classDeclaration);
@@ -1186,28 +1201,6 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			}
 			return callNode;
 		}
-		case Lexer::TokenType::LBRACKET: {
-			auto varNode =
-			    findIdentifierNode(in_data, i, identifier->indexData, true);
-			if (varNode) {
-				varNode->setSpan(*identifier, *identifier);
-			}
-			uint32_t firstLine = identifier->line;
-			size_t tokenIndex = i;
-			auto arguments = loadListArgument(in_data, i);
-			auto isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
-			auto callNode = context.callNodePool.push(
-			    firstLine, tokenIndex, context.currentClassId, varNode,
-			    lexerIdLRBRACKET, std::move(arguments), context.justFindStatic,
-			    !isForceNonNull, false);
-			if (isForceNonNull) {
-				callNode->isForceNonNull = isForceNonNull;
-			}
-			if (i < context.tokens.size()) {
-				callNode->setSpan(*identifier, context.tokens[i]);
-			}
-			return callNode;
-		}
 		case Lexer::TokenType::LBRACE: {
 			if (!context.allowTrailingClosure) {
 				break;
@@ -1243,6 +1236,8 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			break;
 		}
 		default:
+			// Leave LBRACKET for parsePrimary's postfix loop so standalone (arr[i])
+			// and member-access (a.b[i]) indexing attach to the full target expression.
 			break;
 	}
 doneLT:;

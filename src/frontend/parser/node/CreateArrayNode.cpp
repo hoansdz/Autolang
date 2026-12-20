@@ -73,10 +73,22 @@ ExprNode *CreateArrayNode::optimize(in_func) {
 				static_cast<HasClassIdNode *>(value)->classId = valueMustBeClassId;
 			}
 			break;
+		case NodeType::NULL_COALESCING:
+			if (valueMustBeClassId != DefaultClass::nullClassId &&
+			    valueMustBeClassId != DefaultClass::anyClassId &&
+			    valueMustBeClassId != DefaultClass::voidClassId &&
+			    static_cast<HasClassIdNode *>(value)->classId == DefaultClass::nullClassId) {
+				static_cast<HasClassIdNode *>(value)->classId = valueMustBeClassId;
+			}
+			break;
 		default:
 			break;
 		}
 		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
+			throwError("Cannot use expression of type 'Void' as an Array element",
+			           "Array elements must evaluate to a value, not Void/Unit.");
+		}
 		if (value->classId == valueMustBeClassId) {
 			continue;
 		}
@@ -197,6 +209,10 @@ void CreateArrayNode::optimizeAndInferenceType(in_func) {
 		}
 		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 	doneOptimizeValue:;
+		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
+			throwError("Cannot use expression of type 'Void' as an Array element",
+			           "Array elements must evaluate to a value, not Void/Unit.");
+		}
 		if (!valueMustBeClassId) {
 			if (value->classId == DefaultClass::nullClassId) {
 				nullable = true;

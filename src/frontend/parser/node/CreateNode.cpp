@@ -184,7 +184,7 @@ void DeclarationNode::inferGlobalType(in_func) {
 			initNode = initNode->optimize(in_data);
 		} catch (const ParserError &err) {
 			context.hasError = true;
-			context.logError(err);
+			initNode = nullptr;
 			context.gotoFunction(lastFuncId);
 			context.currentClassId = lastClassId;
 			context.mode = lastMode;

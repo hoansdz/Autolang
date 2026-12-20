@@ -74,10 +74,23 @@ ExprNode *CreateMapNode::optimize(in_func) {
 				}
 				break;
 			}
+			case NodeType::NULL_COALESCING: {
+				if (keyMustBeClassId != DefaultClass::nullClassId &&
+				    keyMustBeClassId != DefaultClass::anyClassId &&
+				    keyMustBeClassId != DefaultClass::voidClassId &&
+				    static_cast<HasClassIdNode *>(key)->classId == DefaultClass::nullClassId) {
+					static_cast<HasClassIdNode *>(key)->classId = keyMustBeClassId;
+				}
+				break;
+			}
 			default:
 				break;
 		}
 		key = static_cast<HasClassIdNode *>(key->optimize(in_data));
+		if (key->classId == DefaultClass::voidClassId && !key->isNeverReturns()) {
+			throwError("Cannot use expression of type 'Void' as a Map key",
+			           "Map keys must evaluate to a value, not Void/Unit.");
+		}
 		if (key->classId == keyMustBeClassId ||
 		    compile.classes[key->classId]->inheritance.get(keyMustBeClassId)) {
 			goto loadValue;
@@ -142,10 +155,23 @@ ExprNode *CreateMapNode::optimize(in_func) {
 				}
 				break;
 			}
+			case NodeType::NULL_COALESCING: {
+				if (valueMustBeClassId != DefaultClass::nullClassId &&
+				    valueMustBeClassId != DefaultClass::anyClassId &&
+				    valueMustBeClassId != DefaultClass::voidClassId &&
+				    static_cast<HasClassIdNode *>(value)->classId == DefaultClass::nullClassId) {
+					static_cast<HasClassIdNode *>(value)->classId = valueMustBeClassId;
+				}
+				break;
+			}
 			default:
 				break;
 		}
 		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
+			throwError("Cannot use expression of type 'Void' as a Map value",
+			           "Map values must evaluate to a value, not Void/Unit.");
+		}
 		if (value->classId == valueMustBeClassId ||
 		    compile.classes[value->classId]->inheritance.get(
 		        valueMustBeClassId)) {
@@ -242,6 +268,10 @@ void CreateMapNode::optimizeAndInferenceType(in_func) {
 		}
 		key = static_cast<HasClassIdNode *>(key->optimize(in_data));
 	doneOptimizeKey:;
+		if (key->classId == DefaultClass::voidClassId && !key->isNeverReturns()) {
+			throwError("Cannot use expression of type 'Void' as a Map key",
+			           "Map keys must evaluate to a value, not Void/Unit.");
+		}
 		if (!keyMustBeClassId) {
 			keyMustBeClassId = key->classId;
 			if (key->classDeclaration) {
@@ -351,6 +381,10 @@ void CreateMapNode::optimizeAndInferenceType(in_func) {
 		}
 		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 	doneOptimizeValue:;
+		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
+			throwError("Cannot use expression of type 'Void' as a Map value",
+			           "Map values must evaluate to a value, not Void/Unit.");
+		}
 		if (!valueMustBeClassId) {
 			valueMustBeClassId = value->classId;
 			if (value->classDeclaration) {

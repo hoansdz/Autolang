@@ -66,6 +66,8 @@ static const ankerl::unordered_dense::map<std::string, TokenType, TransparentStr
 #elif __PYBIND11__
     {"py_object", TokenType::PY_OBJECT},
 #endif
+    {"go_object", TokenType::GO_OBJECT},
+    {"host_object", TokenType::HOST_OBJECT},
     {"override", TokenType::OVERRIDE},
     {"no_override", TokenType::NO_OVERRIDE},
     {"no_constructor", TokenType::NO_CONSTRUCTOR},
@@ -494,7 +496,9 @@ void pushIdentifier(Context &context, uint32_t &i) {
 			}
 			break;
 		}
-		case TokenType::DESCRIPTION: {
+		case TokenType::DESCRIPTION:
+		case TokenType::GO_OBJECT:
+		case TokenType::HOST_OBJECT: {
 			if (context.tokens.empty() ||
 			    context.tokens.back().type != TokenType::AT_SIGN) {
 				context.tokens.emplace_back(

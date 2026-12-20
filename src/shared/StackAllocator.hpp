@@ -3,6 +3,7 @@
 
 #include "ObjectManager.hpp"
 #include "shared/AObject.hpp"
+#include "shared/SmallVector.hpp"
 #include <cstring>
 #include <vector>
 
@@ -61,6 +62,18 @@ class StackAllocator {
     }
 
     inline size_t getTop() const { return topIndex; }
+
+    inline AObject **getContiguousArgs(size_t count,
+                                       SmallVector<AObject *, 16> &fallbackBuf) {
+        if (count <= 1 || ((topIndex & CHUNK_MASK) + count) <= CHUNK_SIZE) {
+            return currentPtr;
+        }
+        fallbackBuf.resize(count);
+        for (size_t i = 0; i < count; ++i) {
+            fallbackBuf[i] = *getAbsolute(topIndex + i);
+        }
+        return fallbackBuf.data();
+    }
 
     inline void ensure(size_t size) {
         // FIX: Remove "chunk jumping padding" logic to keep indices continuous like a flat array.

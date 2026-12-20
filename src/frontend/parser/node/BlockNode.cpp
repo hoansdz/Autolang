@@ -542,6 +542,16 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 			if (!hasValue) {
 				hasValue = true;
 			}
+			if (node->kind == NodeType::NULL_COALESCING) {
+				auto *nc = static_cast<NullCoalescingNode *>(node);
+				if (nc->classId == DefaultClass::nullClassId &&
+				    currentClassId &&
+				    *currentClassId != DefaultClass::nullClassId &&
+				    *currentClassId != DefaultClass::anyClassId &&
+				    *currentClassId != DefaultClass::voidClassId) {
+					nc->classId = *currentClassId;
+				}
+			}
 			node = node->optimize(in_data);
 			auto n = static_cast<HasClassIdNode *>(node);
 			if (n->isNullable()) {
@@ -768,11 +778,10 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				break;
 			}
 
-			if (!hasValue) {
-				hasValue = true;
-			}
-
 			if (!n->value) {
+				if (!hasValue) {
+					hasValue = true;
+				}
 				node = node->optimize(in_data);
 
 				if (currentClassId) {
@@ -789,8 +798,30 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				break;
 			}
 			auto value = static_cast<ExprNode *>(n->value);
+			std::optional<ClassId> prevClassId = currentClassId;
+			bool valueHasValue = false;
 			loadClassNode(in_data, value, currentClassId, nullable, isStatic,
-			              hasValue, newClassDeclaration);
+			              valueHasValue, newClassDeclaration);
+			if (!valueHasValue) {
+				if (value->isNeverReturns()) {
+					if (!hasValue) {
+						hasValue = true;
+					}
+					node = value;
+					break;
+				}
+				if (prevClassId && *prevClassId != DefaultClass::voidClassId) {
+					throwError(
+					    "Cannot cast 'Void' to '" +
+					    compile.classes[*prevClassId]->getName(compile) + "'",
+					    "Closure body must return a value matching the declared function return type.");
+				}
+				if (!currentClassId) {
+					currentClassId = DefaultClass::voidClassId;
+				}
+			} else if (!hasValue) {
+				hasValue = true;
+			}
 			node = value;
 			break;
 		}

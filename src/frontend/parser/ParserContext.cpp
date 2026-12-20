@@ -430,6 +430,8 @@ void ParserContext::init(CompiledProgram &compile) {
 
 void ParserContext::refresh(CompiledProgram &compile) {
 	diagnostics.clear();
+	deferredMissingReturnErrors.clear();
+	onlyMissingReturnErrors = false;
 	gotoFunction(compile.mainFunctionId);
 	mainFunctionId = compile.mainFunctionId;
 
@@ -609,8 +611,7 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 	lastErrorMessage = mes;
 	if (onError) {
 		(*onError)(mes);
-	}
-	if (!suppressErrorOutput && !outputJsonDiagnostics) {
+	} else if (!suppressErrorOutput && !outputJsonDiagnostics) {
 		std::cerr << mes << std::endl;
 	}
 }

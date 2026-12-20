@@ -290,6 +290,14 @@ ExprNode *SetNode::optimize(in_func) {
 					}
 					break;
 				}
+				case NodeType::NULL_COALESCING: {
+					if (detach->classId != DefaultClass::anyClassId &&
+					    detach->classId != DefaultClass::nullClassId &&
+					    detach->classId != DefaultClass::voidClassId) {
+						value->classId = detach->classId;
+					}
+					break;
+				}
 				default:
 					break;
 			}
