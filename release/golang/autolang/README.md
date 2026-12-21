@@ -10,6 +10,28 @@ go get github.com/hoansdz/autolang-compiler
 
 Yêu cầu: `CGO_ENABLED=1` và trình biên dịch C/C++ tương ứng nền tảng (MinGW-w64 trên Windows, GCC trên Linux, Xcode Command Line Tools trên macOS).
 
+## Yêu cầu tương thích thư viện tĩnh (Prebuilt Static Libraries)
+
+### Linux AMD64
+- Thư viện `libautolang_cabi.a`, `libautolang_lib.a` và `libcurl.a` được biên dịch trong môi trường Ubuntu 22.04 (glibc 2.35) để đảm bảo tương thích ngược với Debian Bookworm (glibc 2.36) và các bản phân phối mới hơn.
+- Quy trình phát hành tự động kiểm tra không còn tham chiếu `__isoc23_*` và chạy kiểm thử liên kết Go trên cả Ubuntu 22.04 lẫn Debian Bookworm.
+- Kiểm tra thủ công:
+  ```bash
+  nm -u libs/linux_amd64/*.a | grep __isoc23
+  ```
+- Script build lại:
+  ```bash
+  bash release/golang/scripts/build_linux_amd64.sh
+  ```
+
+### Windows AMD64
+- Phần lõi C++17 trên Windows được đóng gói thành `libs/windows_amd64/autolang_cabi.dll` (đã gắn sẵn thư viện C++ runtime, `libgcc`, `libwinpthread` và `libcurl`) và nhúng trực tiếp vào gói Go qua `go:embed`.
+- Khi chạy ứng dụng, gói Go tự giải nén và nạp DLL vào bộ nhớ bằng cơ chế nạp động chuẩn của Windows nên **không còn phụ thuộc vào việc máy người dùng dùng MSVCRT hay UCRT, phiên bản GCC/libstdc++ hay mô hình TLS (`emutls` / native TLS)**. Người dùng cũng không cần sao chép file `.dll` thủ công cạnh file `.exe`.
+- Script build lại DLL (khi cần cập nhật phần lõi C++ trên Windows):
+  ```powershell
+  pwsh -File release/golang/scripts/build_windows_amd64.ps1
+  ```
+
 ## Ví dụ sử dụng `@go_object` và truyền `this`
 
 ```go

@@ -12,6 +12,140 @@ on:
         default: ""
 
 jobs:
+  build_linux_amd64:
+    name: Build & Test Go (linux_amd64 - Ubuntu 22.04 / glibc 2.35)
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    steps:
+      - name: Install build dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            cmake \
+            ninja-build \
+            git \
+            ca-certificates \
+            curl \
+            binutils \
+            pkg-config
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Print toolchain and glibc versions
+        run: |
+          ldd --version | head -n 1
+          gcc --version | head -n 1
+          g++ --version | head -n 1
+          cmake --version | head -n 1
+
+      - name: Configure & Build C ABI (Linux Ubuntu 22.04)
+        run: |
+          cmake -S . -B build -G "Ninja" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DFETCHCONTENT_UPDATES_DISCONNECTED=OFF \
+            -DCURL_USE_OPENSSL=OFF \
+            -DCURL_ZLIB=OFF \
+            -DUSE_LIBIDN2=OFF \
+            -DCURL_USE_LIBPSL=OFF \
+            -DCURL_USE_LIBSSH2=OFF \
+            -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF
+          cmake --build build --config Release --target autolang_cabi --parallel 2
+
+      - name: Stage prebuilt static libraries
+        run: |
+          mkdir -p "release/golang/autolang/libs/linux_amd64"
+          cp build/libautolang_cabi.a "release/golang/autolang/libs/linux_amd64/"
+          cp build/libautolang_lib.a "release/golang/autolang/libs/linux_amd64/"
+          cp build/_deps/curl-build/lib/libcurl.a "release/golang/autolang/libs/linux_amd64/"
+
+      - name: Verify Linux AMD64 static library symbols
+        run: |
+          echo "=== Checking for __isoc23 references ==="
+          if nm -u release/golang/autolang/libs/linux_amd64/*.a | grep '__isoc23'; then
+            echo "ERROR: Found __isoc23 symbol references in linux_amd64 static libraries!"
+            exit 1
+          fi
+          echo "OK: No __isoc23 symbol references found."
+
+          echo "=== Checking GLIBC / GLIBCXX / CXXABI references ==="
+          nm -u release/golang/autolang/libs/linux_amd64/*.a \
+            | grep -oE '(GLIBC|GLIBCXX|CXXABI)_[0-9]+(\.[0-9]+)*' \
+            | sort -uV || true
+
+          echo "=== Checking libstdc++ symbol baseline via test binary ==="
+          CGO_ENABLED=1 go -C release/golang/autolang test -c -o /tmp/autolang_go_test
+          if readelf -V /tmp/autolang_go_test >/dev/null 2>&1; then
+            readelf -V /tmp/autolang_go_test \
+              | grep -oE '(GLIBC|GLIBCXX|CXXABI)_[0-9]+(\.[0-9]+)*' \
+              | sort -uV || true
+          fi
+          rm -f /tmp/autolang_go_test
+
+      - name: Run Go tests (Ubuntu 22.04)
+        working-directory: release/golang/autolang
+        env:
+          CGO_ENABLED: "1"
+        run: go test -v ./...
+
+      - name: Upload static libraries artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: go-libs-linux_amd64
+          path: release/golang/autolang/libs/linux_amd64/*.a
+
+  test_linux_bookworm:
+    name: Verify Go link & tests (Debian Bookworm / glibc 2.36)
+    needs: [build_linux_amd64]
+    runs-on: ubuntu-latest
+    container:
+      image: debian:bookworm
+    steps:
+      - name: Install runtime and C/C++ linker dependencies
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential \
+            binutils \
+            ca-certificates \
+            curl
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Download linux_amd64 static libraries
+        uses: actions/download-artifact@v4
+        with:
+          name: go-libs-linux_amd64
+          path: release/golang/autolang/libs/linux_amd64
+
+      - name: Print Debian Bookworm glibc and GCC versions
+        run: |
+          ldd --version | head -n 1
+          gcc --version | head -n 1
+          g++ --version | head -n 1
+
+      - name: Run Go tests (Debian Bookworm)
+        working-directory: release/golang/autolang
+        env:
+          CGO_ENABLED: "1"
+        run: go test -v ./...
+
   build_libs:
     name: Build & Test Go (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -22,10 +156,6 @@ jobs:
           - os: windows-latest
             target: windows_amd64
             goos: windows
-            goarch: amd64
-          - os: ubuntu-latest
-            target: linux_amd64
-            goos: linux
             goarch: amd64
           - os: macos-15-intel
             target: darwin_amd64
@@ -52,28 +182,13 @@ jobs:
           if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
             choco install ninja -y --no-progress
           }
+          gcc -v
           cmake -S . -B build -G "Ninja" `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_COMPILER=gcc `
             -DCMAKE_CXX_COMPILER=g++ `
             -DFETCHCONTENT_UPDATES_DISCONNECTED=OFF
-          cmake --build build --config Release --target autolang_cabi --parallel 2
-
-      - name: Configure & Build C ABI (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          cmake -S . -B build \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DFETCHCONTENT_UPDATES_DISCONNECTED=OFF \
-            -DCURL_USE_OPENSSL=OFF \
-            -DCURL_ZLIB=OFF \
-            -DUSE_LIBIDN2=OFF \
-            -DCURL_USE_LIBPSL=OFF \
-            -DCURL_USE_LIBSSH2=OFF \
-            -DCURL_BROTLI=OFF \
-            -DCURL_ZSTD=OFF
-          cmake --build build --config Release --target autolang_cabi --parallel 2
+          cmake --build build --config Release --target autolang_cabi_shared --parallel 2
 
       - name: Configure & Build C ABI (macOS)
         if: runner.os == 'macOS'
@@ -90,13 +205,23 @@ jobs:
             -DCURL_ZSTD=OFF
           cmake --build build --config Release --target autolang_cabi --parallel 2
 
-      - name: Stage prebuilt static libraries
+      - name: Stage prebuilt libraries
         shell: bash
         run: |
           mkdir -p "release/golang/autolang/libs/${{ matrix.target }}"
-          cp build/libautolang_cabi.a "release/golang/autolang/libs/${{ matrix.target }}/"
-          cp build/libautolang_lib.a "release/golang/autolang/libs/${{ matrix.target }}/"
-          cp build/_deps/curl-build/lib/libcurl.a "release/golang/autolang/libs/${{ matrix.target }}/"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp build/autolang_cabi.dll "release/golang/autolang/libs/${{ matrix.target }}/"
+            echo "=== Windows DLL imported libraries ==="
+            objdump -p "release/golang/autolang/libs/${{ matrix.target }}/autolang_cabi.dll" | grep "DLL Name:"
+            if objdump -p "release/golang/autolang/libs/${{ matrix.target }}/autolang_cabi.dll" | grep -E "DLL Name:.*(libstdc\+\+|libgcc_s|libwinpthread)"; then
+              echo "ERROR: autolang_cabi.dll still depends on dynamic MinGW runtime DLLs!"
+              exit 1
+            fi
+          else
+            cp build/libautolang_cabi.a "release/golang/autolang/libs/${{ matrix.target }}/"
+            cp build/libautolang_lib.a "release/golang/autolang/libs/${{ matrix.target }}/"
+            cp build/_deps/curl-build/lib/libcurl.a "release/golang/autolang/libs/${{ matrix.target }}/"
+          fi
 
       - name: Run Go tests
         shell: bash
@@ -105,15 +230,17 @@ jobs:
           CGO_ENABLED: "1"
         run: go test -v ./...
 
-      - name: Upload static libraries artifact
+      - name: Upload prebuilt libraries artifact
         uses: actions/upload-artifact@v4
         with:
           name: go-libs-${{ matrix.target }}
-          path: release/golang/autolang/libs/${{ matrix.target }}/*.a
+          path: |
+            release/golang/autolang/libs/${{ matrix.target }}/*.a
+            release/golang/autolang/libs/${{ matrix.target }}/*.dll
 
   publish_go_repo:
     name: Assemble & Publish to hoansdz/autolang-compiler
-    needs: [build_libs]
+    needs: [build_libs, build_linux_amd64, test_linux_bookworm]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -134,11 +261,12 @@ jobs:
           cp release/golang/autolang/LICENSE dist_go/
           cp release/golang/autolang/README.md dist_go/
           cp release/golang/autolang/*.go dist_go/
+          cp release/golang/autolang/*.c dist_go/
           cp release/golang/cabi/autolang_cabi.h dist_go/cabi/
           for dir in downloaded_libs/go-libs-*; do
             target="${dir#downloaded_libs/go-libs-}"
             mkdir -p "dist_go/libs/${target}"
-            cp "${dir}"/*.a "dist_go/libs/${target}/"
+            cp "${dir}"/* "dist_go/libs/${target}/"
           done
           ls -la dist_go dist_go/cabi dist_go/libs/*
 

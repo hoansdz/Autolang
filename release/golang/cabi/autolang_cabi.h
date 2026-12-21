@@ -4,6 +4,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_WIN32)
+#if defined(AUTOLANG_CABI_BUILD_DLL)
+#define AL_CABI_API __declspec(dllexport)
+#else
+#define AL_CABI_API
+#endif
+#else
+#define AL_CABI_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

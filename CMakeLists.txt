@@ -126,6 +126,44 @@ else()
   target_include_directories(autolang_cabi PUBLIC src release/golang/cabi)
   target_link_libraries(autolang_cabi PUBLIC autolang_lib)
 
+  if(WIN32)
+    add_library(autolang_cabi_shared SHARED "release/golang/cabi/autolang_cabi.cpp")
+    set_target_properties(autolang_cabi_shared PROPERTIES
+      OUTPUT_NAME "autolang_cabi"
+      PREFIX ""
+    )
+    target_compile_definitions(autolang_cabi_shared PRIVATE
+      NOMINMAX
+      _CRT_SECURE_NO_WARNINGS
+      AUTOLANG_CABI_BUILD_DLL
+    )
+    target_include_directories(autolang_cabi_shared PUBLIC src release/golang/cabi)
+    target_link_libraries(autolang_cabi_shared PRIVATE autolang_lib)
+    if(MINGW)
+      target_link_options(autolang_cabi_shared PRIVATE
+        "-static"
+        "-static-libgcc"
+        "-static-libstdc++"
+        "-Wl,--export-all-symbols"
+      )
+      target_link_libraries(autolang_cabi_shared PRIVATE
+        ws2_32
+        bcrypt
+        advapi32
+        crypt32
+        kernel32
+        user32
+        gdi32
+        winspool
+        shell32
+        ole32
+        oleaut32
+        uuid
+        comdlg32
+      )
+    endif()
+  endif()
+
   # "cmake --build build --target run" to build and run immediately
   add_custom_target(run
     COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_SOURCE_DIR} $<TARGET_FILE:autolang>

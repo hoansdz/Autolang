@@ -2,7 +2,7 @@ package autolang
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/cabi -I${SRCDIR}/../cabi
-#cgo windows,amd64 LDFLAGS: -L${SRCDIR}/libs/windows_amd64 -L${SRCDIR}/../../../build -L${SRCDIR}/../../../build/_deps/curl-build/lib -lautolang_cabi -lautolang_lib -lcurl -static-libgcc -static-libstdc++ -Wl,-Bstatic -lstdc++ -lwinpthread -Wl,-Bdynamic -lws2_32 -lbcrypt -ladvapi32 -lcrypt32 -lkernel32 -luser32 -lgdi32 -lwinspool -lshell32 -lole32 -loleaut32 -luuid -lcomdlg32
+#cgo windows,amd64 LDFLAGS: -lkernel32
 #cgo linux,amd64 LDFLAGS: -L${SRCDIR}/libs/linux_amd64 -L${SRCDIR}/../../../build -L${SRCDIR}/../../../build/_deps/curl-build/lib -lautolang_cabi -lautolang_lib -lcurl -lstdc++ -lpthread -lm -ldl
 #cgo darwin,amd64 LDFLAGS: -L${SRCDIR}/libs/darwin_amd64 -L${SRCDIR}/../../../build -L${SRCDIR}/../../../build/_deps/curl-build/lib -lautolang_cabi -lautolang_lib -lcurl -lc++ -framework Security -framework CoreFoundation -framework SystemConfiguration
 #cgo darwin,arm64 LDFLAGS: -L${SRCDIR}/libs/darwin_arm64 -L${SRCDIR}/../../../build -L${SRCDIR}/../../../build/_deps/curl-build/lib -lautolang_cabi -lautolang_lib -lcurl -lc++ -framework Security -framework CoreFoundation -framework SystemConfiguration

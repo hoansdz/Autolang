@@ -130,6 +130,9 @@ type ScriptSymbols struct {
 
 // NewCompiler creates a new AutoLang compiler/VM instance configured by an optional JSON string.
 func NewCompiler(configJSON ...string) (*Compiler, error) {
+	if err := ensureWindowsDLLLoaded(); err != nil {
+		return nil, err
+	}
 	cfg := "{}"
 	if len(configJSON) > 0 && configJSON[0] != "" {
 		cfg = configJSON[0]
