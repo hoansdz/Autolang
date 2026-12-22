@@ -1441,7 +1441,8 @@ class ReflectionEngine {
 	}
 
 	template <typename Adapter>
-	static typename Adapter::CheckResultResult checkScript(ACompiler &compiler, const std::string &code) {
+	static typename Adapter::CheckResultResult checkScript(ACompiler &compiler, const std::string &code,
+	                                                       const std::string &filePath = "input.al") {
 		StreamSilencer silencer;
 		compiler.parserContext.suppressErrorOutput = true;
 		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
@@ -1449,7 +1450,8 @@ class ReflectionEngine {
 		}
 		compiler.parserContext.suppressErrorOutput = true;
 		compiler.shouldRefresh = true;
-		compiler.loadMainSource("input.al", code.c_str(), 0, EMPTY_NATIVE_MAP);
+		const char *virtualPath = filePath.empty() ? "input.al" : filePath.c_str();
+		compiler.loadMainSource(virtualPath, code.c_str(), 0, EMPTY_NATIVE_MAP);
 		if (!compiler.hasError()) {
 			try {
 				compiler.generateBytecodes();
@@ -1481,15 +1483,17 @@ class ReflectionEngine {
 				msg = compiler.getException();
 			}
 			if (msg.empty()) msg = "Compilation error";
+			std::string fallbackFile = (filePath == "input.al") ? "" : filePath;
 			Adapter::appendList(diagList, Adapter::makeDiagnostic(
-				"", 1, 1, 1, 2, "error", classifyErrorCode(msg), msg
+				fallbackFile, 1, 1, 1, 2, "error", classifyErrorCode(msg), msg
 			));
 		}
 		return Adapter::makeCheckResult(ok, std::move(diagList));
 	}
 
 	template <typename Adapter>
-	static typename Adapter::OptionalScriptSymbols getScriptSymbols(ACompiler &compiler, const std::string &code) {
+	static typename Adapter::OptionalScriptSymbols getScriptSymbols(ACompiler &compiler, const std::string &code,
+	                                                                const std::string &filePath = "input.al") {
 		StreamSilencer silencer;
 		compiler.parserContext.suppressErrorOutput = true;
 		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
@@ -1497,7 +1501,8 @@ class ReflectionEngine {
 		}
 		compiler.parserContext.suppressErrorOutput = true;
 		compiler.shouldRefresh = true;
-		compiler.loadMainSource("input.al", code.c_str(), 0, EMPTY_NATIVE_MAP);
+		const char *virtualPath = filePath.empty() ? "input.al" : filePath.c_str();
+		compiler.loadMainSource(virtualPath, code.c_str(), 0, EMPTY_NATIVE_MAP);
 		if (compiler.hasError() || (compiler.mainSource && compiler.mainSource->lexerContext.hasError)) {
 			return Adapter::makeNullScriptSymbols();
 		}

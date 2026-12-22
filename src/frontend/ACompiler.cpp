@@ -756,26 +756,34 @@ void ACompiler::generateBytecodes() {
 			        "' has non-JSON-serializable type '" + typeClass->getName(compile) + "'",
 			    "Use Int, Float, Bool, String, Json, another @json class, or Array<T>, Map<String, T>, Set<T> containing valid JSON types.");
 		};
-		for (size_t i = 0; i < context.newClasses.getSize(); ++i) {
-			auto *newClass = context.newClasses[i];
-			auto clazz = compile.classes[newClass->classId];
-			if (!clazz || !(clazz->classFlags & ClassFlags::CLASS_IS_JSON))
-				continue;
-			auto classInfo = context.classInfo[newClass->classId];
-			std::string className = clazz->getName(compile);
-			if (classInfo->genericData) {
-				throw ParserError(
-				    newClass->line,
-				    "@json is not supported on generic class '" + className + "'",
-				    "Remove generic type parameters from the @json class or remove the @json annotation.");
+		{
+			LibraryData *savedMode = context.mode;
+			for (size_t i = 0; i < context.newClasses.getSize(); ++i) {
+				auto *newClass = context.newClasses[i];
+				auto clazz = compile.classes[newClass->classId];
+				if (!clazz || !(clazz->classFlags & ClassFlags::CLASS_IS_JSON))
+					continue;
+				auto classInfo = context.classInfo[newClass->classId];
+				if (classInfo && classInfo->mode) {
+					context.mode = classInfo->mode;
+				}
+				std::string className = clazz->getName(compile);
+				if (classInfo->genericData) {
+					throw ParserError(
+					    newClass->line,
+					    "@json is not supported on generic class '" + className + "'",
+					    "Remove generic type parameters from the @json class or remove the @json annotation.");
+				}
+				for (auto *member : classInfo->member) {
+					if (!member) continue;
+					HashSet<ClassId> visiting;
+					visiting.insert(newClass->classId);
+					std::string fieldName(member->name);
+					validateJsonSerializableType(member->classId, fieldName, className, member->line, visiting);
+				}
+				context.mode = savedMode;
 			}
-			for (auto *member : classInfo->member) {
-				if (!member) continue;
-				HashSet<ClassId> visiting;
-				visiting.insert(newClass->classId);
-				std::string fieldName(member->name);
-				validateJsonSerializableType(member->classId, fieldName, className, member->line, visiting);
-			}
+			context.mode = savedMode;
 		}
 
 		printDebug("Validate generic declaration condition");
@@ -1181,6 +1189,10 @@ void ACompiler::run() {
 		char *str = new char[msg.size() + 1];
 		memcpy(str, msg.c_str(), msg.size() + 1);
 		exceptionMessage = str;
+		ExceptionInfo exInfo;
+		exInfo.message = msg;
+		exInfo.type = "VMException";
+		lastExceptionInfo = std::move(exInfo);
 		vm.restart();
 		state = CompilerState::CT_READY;
 		return;
@@ -1189,6 +1201,7 @@ void ACompiler::run() {
 		delete[] exceptionMessage;
 	}
 	if (vm.callFrames[0]->exception) {
+		lastExceptionInfo = vm.getExceptionInfo();
 		auto e = vm.callFrames[0]->exception->member->data[0]->str;
 		char *str = new char[e->size + 1];
 		memcpy(str, e->data, e->size);
@@ -1196,6 +1209,7 @@ void ACompiler::run() {
 		exceptionMessage = str;
 	} else {
 		exceptionMessage = nullptr;
+		lastExceptionInfo = std::nullopt;
 	}
 	vm.restart();
 	AUTOLANG_PROFILE_MARK("Runtime: VM Execution Finished");
@@ -1328,6 +1342,7 @@ void ACompiler::refresh() {
 		delete[] exceptionMessage;
 		exceptionMessage = nullptr;
 	}
+	lastExceptionInfo = std::nullopt;
 	vm.restart();
 	AUTOLANG_PROFILE_MARK("Cleanup: Refresh Finished");
 }
@@ -2454,11 +2469,19 @@ std::vector<ScopeFunctionMeta> ACompiler::getScopeFunctions() const {
 }
 
 CheckResult ACompiler::checkScript(const std::string &code) {
-	return ReflectionEngine::checkScript<NativeReflectionAdapter>(*this, code);
+	return ReflectionEngine::checkScript<NativeReflectionAdapter>(*this, code, "input.al");
+}
+
+CheckResult ACompiler::checkScript(const std::string &code, const std::string &filePath) {
+	return ReflectionEngine::checkScript<NativeReflectionAdapter>(*this, code, filePath);
 }
 
 std::optional<ScriptSymbols> ACompiler::getScriptSymbols(const std::string &code) {
-	return ReflectionEngine::getScriptSymbols<NativeReflectionAdapter>(*this, code);
+	return ReflectionEngine::getScriptSymbols<NativeReflectionAdapter>(*this, code, "input.al");
+}
+
+std::optional<ScriptSymbols> ACompiler::getScriptSymbols(const std::string &code, const std::string &filePath) {
+	return ReflectionEngine::getScriptSymbols<NativeReflectionAdapter>(*this, code, filePath);
 }
 
 std::optional<TypeMeta> ACompiler::typeOf(const std::string &code, uint32_t line, uint32_t col) {

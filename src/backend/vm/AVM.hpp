@@ -11,6 +11,7 @@
 #include "shared/StackAllocator.hpp"
 #include <chrono>
 #include <memory>
+#include <optional>
 #include <regex>
 #include <string>
 #include <vector>
@@ -30,6 +31,23 @@ enum class VMState { READY, RUNNING, HALTED, WAITING, ERR };
 #ifndef MAX_CALL_FRAME
 #define MAX_CALL_FRAME 512
 #endif
+
+struct StackFrameInfo {
+	std::string functionName;
+	std::string file;
+	uint32_t line = 0;
+	uint32_t col = 0;
+	bool isNative = false;
+};
+
+struct ExceptionInfo {
+	std::string message;
+	std::string type;
+	std::string file;
+	uint32_t line = 0;
+	uint32_t col = 0;
+	std::vector<StackFrameInfo> stackTrace;
+};
 
 struct CallFrame {
 	// Khởi tạo mặc định: VM mới không được đọc rác (exception khác null làm hasException() báo sai)
@@ -121,6 +139,7 @@ class AVM {
 	void resume();
 	void run();
 	void input(AObject *inputData);
+	std::optional<ExceptionInfo> getExceptionInfo();
 
 	VMState state = VMState::READY;
 	bool isFatalException = false;

@@ -292,8 +292,20 @@ jobs:
           else
             TAG="${GITHUB_REF#refs/tags/}"
           fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          if ! echo "$TAG" | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "ERROR: Invalid SemVer tag '${TAG}'. Expected format vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
           git clone "https://x-access-token:${GO_REPO_TOKEN}@github.com/hoansdz/autolang-compiler.git" target_repo
           cd target_repo
+          if git rev-parse "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "ERROR: Tag ${TAG} already exists on remote. Refusing to overwrite an existing release."
+            exit 1
+          fi
           find . -maxdepth 1 ! -name '.git' ! -name '.' -exec rm -rf {} +
           cp -r ../dist_go/* .
           git config user.name "github-actions[bot]"
@@ -303,8 +315,8 @@ jobs:
             git commit -m "Release ${TAG}"
             git push origin HEAD:main
           fi
-          git tag -f "${TAG}"
-          git push -f origin "refs/tags/${TAG}"
+          git tag "${TAG}"
+          git push origin "refs/tags/${TAG}"
 
       - name: Trigger pkg.go.dev proxy indexing
         if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.version != ''
@@ -321,4 +333,8 @@ jobs:
           else
             TAG="${GITHUB_REF#refs/tags/}"
           fi
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
           curl -fsSL "https://proxy.golang.org/github.com/hoansdz/autolang-compiler/@v/${TAG}.info" || true

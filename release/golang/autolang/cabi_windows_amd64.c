@@ -22,6 +22,7 @@ typedef void (*pfn_al_compiler_clear_output)(AutolangCompiler *);
 typedef int (*pfn_al_compiler_has_error)(AutolangCompiler *);
 typedef int (*pfn_al_compiler_has_exception)(AutolangCompiler *);
 typedef char *(*pfn_al_compiler_get_exception_message)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_get_exception_json)(AutolangCompiler *);
 typedef void (*pfn_al_compiler_throw_exception)(AutolangCompiler *, const char *);
 typedef void (*pfn_al_compiler_set_on_error)(AutolangCompiler *, uintptr_t, AlLogCallback, AlHandleReleaseCallback);
 typedef void (*pfn_al_compiler_set_on_warning)(AutolangCompiler *, uintptr_t, AlLogCallback, AlHandleReleaseCallback);
@@ -128,8 +129,12 @@ typedef int (*pfn_al_compiler_is_available_global_variable)(AutolangCompiler *, 
 typedef char *(*pfn_al_compiler_get_libraries_json)(AutolangCompiler *);
 typedef char *(*pfn_al_compiler_get_classes_json)(AutolangCompiler *);
 typedef char *(*pfn_al_compiler_get_functions_json)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_get_diagnostics_json)(AutolangCompiler *);
+typedef void (*pfn_al_compiler_clear_diagnostics)(AutolangCompiler *);
 typedef char *(*pfn_al_compiler_check_script_json)(AutolangCompiler *, const char *);
+typedef char *(*pfn_al_compiler_check_script_with_path_json)(AutolangCompiler *, const char *, const char *);
 typedef char *(*pfn_al_compiler_get_script_symbols_json)(AutolangCompiler *, const char *);
+typedef char *(*pfn_al_compiler_get_script_symbols_with_path_json)(AutolangCompiler *, const char *, const char *);
 typedef char *(*pfn_al_compiler_type_of_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
 typedef char *(*pfn_al_compiler_scope_at_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
 
@@ -149,6 +154,7 @@ typedef char *(*pfn_al_compiler_scope_at_json)(AutolangCompiler *, const char *,
     X(al_compiler_has_error) \
     X(al_compiler_has_exception) \
     X(al_compiler_get_exception_message) \
+    X(al_compiler_get_exception_json) \
     X(al_compiler_throw_exception) \
     X(al_compiler_set_on_error) \
     X(al_compiler_set_on_warning) \
@@ -236,8 +242,12 @@ typedef char *(*pfn_al_compiler_scope_at_json)(AutolangCompiler *, const char *,
     X(al_compiler_get_libraries_json) \
     X(al_compiler_get_classes_json) \
     X(al_compiler_get_functions_json) \
+    X(al_compiler_get_diagnostics_json) \
+    X(al_compiler_clear_diagnostics) \
     X(al_compiler_check_script_json) \
+    X(al_compiler_check_script_with_path_json) \
     X(al_compiler_get_script_symbols_json) \
+    X(al_compiler_get_script_symbols_with_path_json) \
     X(al_compiler_type_of_json) \
     X(al_compiler_scope_at_json)
 
@@ -278,6 +288,7 @@ void al_compiler_clear_output(AutolangCompiler *a) { if (g_al_compiler_clear_out
 int al_compiler_has_error(AutolangCompiler *a) { return g_al_compiler_has_error ? g_al_compiler_has_error(a) : 0; }
 int al_compiler_has_exception(AutolangCompiler *a) { return g_al_compiler_has_exception ? g_al_compiler_has_exception(a) : 0; }
 char *al_compiler_get_exception_message(AutolangCompiler *a) { return g_al_compiler_get_exception_message ? g_al_compiler_get_exception_message(a) : NULL; }
+char *al_compiler_get_exception_json(AutolangCompiler *a) { return g_al_compiler_get_exception_json ? g_al_compiler_get_exception_json(a) : NULL; }
 void al_compiler_throw_exception(AutolangCompiler *a, const char *b) { if (g_al_compiler_throw_exception) g_al_compiler_throw_exception(a, b); }
 void al_compiler_set_on_error(AutolangCompiler *a, uintptr_t b, AlLogCallback c, AlHandleReleaseCallback d) { if (g_al_compiler_set_on_error) g_al_compiler_set_on_error(a, b, c, d); }
 void al_compiler_set_on_warning(AutolangCompiler *a, uintptr_t b, AlLogCallback c, AlHandleReleaseCallback d) { if (g_al_compiler_set_on_warning) g_al_compiler_set_on_warning(a, b, c, d); }
@@ -386,7 +397,11 @@ int al_compiler_is_available_global_variable(AutolangCompiler *a, const char *b)
 char *al_compiler_get_libraries_json(AutolangCompiler *a) { return g_al_compiler_get_libraries_json ? g_al_compiler_get_libraries_json(a) : NULL; }
 char *al_compiler_get_classes_json(AutolangCompiler *a) { return g_al_compiler_get_classes_json ? g_al_compiler_get_classes_json(a) : NULL; }
 char *al_compiler_get_functions_json(AutolangCompiler *a) { return g_al_compiler_get_functions_json ? g_al_compiler_get_functions_json(a) : NULL; }
+char *al_compiler_get_diagnostics_json(AutolangCompiler *a) { return g_al_compiler_get_diagnostics_json ? g_al_compiler_get_diagnostics_json(a) : NULL; }
+void al_compiler_clear_diagnostics(AutolangCompiler *a) { if (g_al_compiler_clear_diagnostics) g_al_compiler_clear_diagnostics(a); }
 char *al_compiler_check_script_json(AutolangCompiler *a, const char *b) { return g_al_compiler_check_script_json ? g_al_compiler_check_script_json(a, b) : NULL; }
+char *al_compiler_check_script_with_path_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_check_script_with_path_json ? g_al_compiler_check_script_with_path_json(a, b, c) : NULL; }
 char *al_compiler_get_script_symbols_json(AutolangCompiler *a, const char *b) { return g_al_compiler_get_script_symbols_json ? g_al_compiler_get_script_symbols_json(a, b) : NULL; }
+char *al_compiler_get_script_symbols_with_path_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_get_script_symbols_with_path_json ? g_al_compiler_get_script_symbols_with_path_json(a, b, c) : NULL; }
 char *al_compiler_type_of_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_type_of_json ? g_al_compiler_type_of_json(a, b, c, d) : NULL; }
 char *al_compiler_scope_at_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_scope_at_json ? g_al_compiler_scope_at_json(a, b, c, d) : NULL; }

@@ -103,6 +103,25 @@ type ClassMeta struct {
 	Description string                    `json:"description"`
 }
 
+// StackFrame represents a single frame in a runtime exception stack trace.
+type StackFrame struct {
+	FunctionName string `json:"functionName"`
+	File         string `json:"file,omitempty"`
+	Line         uint32 `json:"line,omitempty"`
+	Col          uint32 `json:"col,omitempty"`
+	Native       bool   `json:"native"`
+}
+
+// ExceptionInfo represents a structured runtime exception with stack trace.
+type ExceptionInfo struct {
+	Message    string       `json:"message"`
+	Type       string       `json:"type,omitempty"`
+	File       string       `json:"file,omitempty"`
+	Line       uint32       `json:"line,omitempty"`
+	Col        uint32       `json:"col,omitempty"`
+	StackTrace []StackFrame `json:"stackTrace,omitempty"`
+}
+
 // Diagnostic represents a compiler diagnostic item.
 type Diagnostic struct {
 	File     string `json:"file"`
@@ -246,6 +265,18 @@ func (c *Compiler) GetException() (string, bool) {
 		return "", false
 	}
 	return takeCString(p), true
+}
+
+func (c *Compiler) GetExceptionInfo() (*ExceptionInfo, bool) {
+	raw := takeCString(C.al_compiler_get_exception_json(c.ptr))
+	if raw == "" || raw == "null" {
+		return nil, false
+	}
+	var out ExceptionInfo
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, false
+	}
+	return &out, true
 }
 
 func (c *Compiler) ThrowException(msg string) {
@@ -478,10 +509,46 @@ func (c *Compiler) CheckScript(code string) (CheckResult, error) {
 	return out, err
 }
 
+func (c *Compiler) CheckScriptWithPath(path, code string) (CheckResult, error) {
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_check_script_with_path_json(c.ptr, cPath, cCode))
+	var out CheckResult
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetDiagnostics() ([]Diagnostic, error) {
+	raw := takeCString(C.al_compiler_get_diagnostics_json(c.ptr))
+	var out []Diagnostic
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) ClearDiagnostics() {
+	C.al_compiler_clear_diagnostics(c.ptr)
+}
+
 func (c *Compiler) GetScriptSymbols(code string) (*ScriptSymbols, error) {
 	cCode := C.CString(code)
 	defer C.free(unsafe.Pointer(cCode))
 	raw := takeCString(C.al_compiler_get_script_symbols_json(c.ptr, cCode))
+	if raw == "null" {
+		return nil, nil
+	}
+	var out ScriptSymbols
+	err := json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) GetScriptSymbolsWithPath(path, code string) (*ScriptSymbols, error) {
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_get_script_symbols_with_path_json(c.ptr, cPath, cCode))
 	if raw == "null" {
 		return nil, nil
 	}

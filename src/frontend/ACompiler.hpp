@@ -118,6 +118,7 @@ class ACompiler {
 	bool shouldRefresh = false;
 
 	const char* exceptionMessage = nullptr;
+	std::optional<ExceptionInfo> lastExceptionInfo;
 
 	std::vector<std::unique_ptr<LibraryData>> generatedLibraries;
 	std::vector<std::unique_ptr<LibraryData>> builtInLibraries;
@@ -276,6 +277,9 @@ class ACompiler {
 	inline std::string getException() const {
 		return exceptionMessage ? exceptionMessage : "";
 	}
+	inline const std::optional<ExceptionInfo> &getExceptionInfo() const {
+		return lastExceptionInfo;
+	}
 	inline void setIgnoreForeignImports(bool ignore) {
 		parserContext.ignoreForeignImports = ignore;
 	}
@@ -379,7 +383,9 @@ class ACompiler {
 
 	// P13. API hỏi ngữ nghĩa cho mã người dùng
 	CheckResult checkScript(const std::string &code);
+	CheckResult checkScript(const std::string &code, const std::string &filePath);
 	std::optional<ScriptSymbols> getScriptSymbols(const std::string &code);
+	std::optional<ScriptSymbols> getScriptSymbols(const std::string &code, const std::string &filePath);
 	std::optional<TypeMeta> typeOf(const std::string &code, uint32_t line, uint32_t col);
 	std::vector<VarMeta> scopeAt(const std::string &code, uint32_t line, uint32_t col);
 

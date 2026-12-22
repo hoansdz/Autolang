@@ -634,6 +634,21 @@ void ParserContext::logError(const Lexer::LexerError &err) {
 }
 
 void ParserContext::warning(uint32_t line, const std::string &message) {
+	Diagnostic d;
+	if (mode && mode->path != "input.al") {
+		d.file = mode->path;
+	} else {
+		d.file = "";
+	}
+	d.line = line;
+	d.col = 1;
+	d.endLine = line;
+	d.endCol = 2;
+	d.code = "WARNING";
+	d.message = message;
+	d.severity = "warning";
+	diagnostics.push_back(std::move(d));
+
 	if (suppressErrorOutput) {
 		return;
 	}

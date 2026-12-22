@@ -736,3 +736,85 @@ class WorkerCounter {
 		t.Fatalf("concurrent handle leak: before=%d after=%d", before, after)
 	}
 }
+
+func TestBindingParityAPIs(t *testing.T) {
+	c, err := autolang.NewCompiler()
+	if err != nil {
+		t.Fatalf("NewCompiler failed: %v", err)
+	}
+	defer c.Close()
+
+	// 1. CheckScriptWithPath preserves virtual filename and range
+	res, err := c.CheckScriptWithPath("main.atl", "println(unknownName)")
+	if err != nil {
+		t.Fatalf("CheckScriptWithPath failed: %v", err)
+	}
+	if res.OK || len(res.Diagnostics) == 0 {
+		t.Fatalf("expected diagnostic error, got %+v", res)
+	}
+	d := res.Diagnostics[0]
+	if d.File != "main.atl" || d.Line != 1 || d.Col != 9 || d.EndCol != 20 || d.Code != "UNRESOLVED_NAME" || d.Severity != "error" {
+		t.Fatalf("unexpected diagnostic: %+v", d)
+	}
+
+	// 2. GetDiagnostics & ClearDiagnostics
+	diags, err := c.GetDiagnostics()
+	if err != nil || len(diags) == 0 {
+		t.Fatalf("expected GetDiagnostics to return diagnostics, got %+v (err=%v)", diags, err)
+	}
+	c.ClearDiagnostics()
+	diags, err = c.GetDiagnostics()
+	if err != nil || len(diags) != 0 {
+		t.Fatalf("expected empty diagnostics after ClearDiagnostics, got %+v (err=%v)", diags, err)
+	}
+
+	// 3. @json validation reports source file instead of stdlib
+	jres, err := c.CheckScriptWithPath("json_generic_class.atl", "@json\nclass Box<T>(val value: T)\n")
+	if err != nil {
+		t.Fatalf("CheckScriptWithPath @json failed: %v", err)
+	}
+	if jres.OK || len(jres.Diagnostics) == 0 {
+		t.Fatalf("expected @json generic class error, got %+v", jres)
+	}
+	if jres.Diagnostics[0].File != "json_generic_class.atl" {
+		t.Fatalf("expected file json_generic_class.atl, got %q", jres.Diagnostics[0].File)
+	}
+
+	// 4. GetScriptSymbolsWithPath
+	syms, err := c.GetScriptSymbolsWithPath("symbols.atl", "class Person(val name: String)\nfun hi(): String { return \"ok\" }\nval count = 1\n")
+	if err != nil || syms == nil {
+		t.Fatalf("GetScriptSymbolsWithPath failed: syms=%+v err=%v", syms, err)
+	}
+	if len(syms.Classes) == 0 || len(syms.Functions) == 0 || len(syms.Globals) == 0 {
+		t.Fatalf("expected classes, functions, globals in symbols, got %+v", syms)
+	}
+
+	// 5. Structured runtime exception & stack trace
+	ok := c.CompileAndRun("bounds.atl", "val a = [1, 2]\nprintln(a[5])")
+	if ok || !c.HasException() {
+		t.Fatalf("expected runtime exception")
+	}
+	ex, hasEx := c.GetExceptionInfo()
+	if !hasEx || ex == nil {
+		t.Fatalf("expected structured ExceptionInfo")
+	}
+	if !strings.Contains(ex.Message, "index out of range") {
+		t.Fatalf("unexpected exception message: %q", ex.Message)
+	}
+	if ex.File != "bounds.atl" || ex.Line != 2 {
+		t.Fatalf("unexpected exception location: %+v", ex)
+	}
+	if len(ex.StackTrace) == 0 {
+		t.Fatalf("expected non-empty stack trace, got %+v", ex)
+	}
+	foundMain := false
+	for _, f := range ex.StackTrace {
+		if f.FunctionName == ".main" && f.File == "bounds.atl" && f.Line == 2 {
+			foundMain = true
+			break
+		}
+	}
+	if !foundMain {
+		t.Fatalf("expected .main frame at bounds.atl:2 in stackTrace: %+v", ex.StackTrace)
+	}
+}

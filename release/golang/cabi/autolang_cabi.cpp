@@ -1702,14 +1702,67 @@ char *al_compiler_get_functions_json(AutolangCompiler *compiler) {
 	return dupString(arr.dump());
 }
 
+char *al_compiler_get_diagnostics_json(AutolangCompiler *compiler) {
+	if (!compiler) return dupString("[]");
+	nlohmann::json arr = nlohmann::json::array();
+	for (const auto &d : compiler->compiler.parserContext.diagnostics) {
+		arr.push_back(diagnosticToJson(d));
+	}
+	return dupString(arr.dump());
+}
+
+void al_compiler_clear_diagnostics(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	compiler->compiler.parserContext.diagnostics.clear();
+}
+
+char *al_compiler_get_exception_json(AutolangCompiler *compiler) {
+	if (!compiler) return dupString("null");
+	const auto &ex = compiler->compiler.getExceptionInfo();
+	if (!ex.has_value()) {
+		if (!compiler->compiler.hasException()) {
+			return dupString("null");
+		}
+		nlohmann::json j;
+		j["message"] = compiler->compiler.getException();
+		j["stackTrace"] = nlohmann::json::array();
+		return dupString(j.dump());
+	}
+	nlohmann::json j;
+	j["message"] = ex->message;
+	if (!ex->type.empty()) j["type"] = ex->type;
+	if (!ex->file.empty()) j["file"] = ex->file;
+	if (ex->line > 0) j["line"] = ex->line;
+	if (ex->col > 0) j["col"] = ex->col;
+	nlohmann::json frames = nlohmann::json::array();
+	for (const auto &sf : ex->stackTrace) {
+		nlohmann::json f;
+		f["functionName"] = sf.functionName;
+		if (!sf.file.empty()) f["file"] = sf.file;
+		if (sf.line > 0) f["line"] = sf.line;
+		if (sf.col > 0) f["col"] = sf.col;
+		f["native"] = sf.isNative;
+		frames.push_back(f);
+	}
+	j["stackTrace"] = frames;
+	return dupString(j.dump());
+}
+
 char *al_compiler_check_script_json(AutolangCompiler *compiler,
                                     const char *code) {
+	return al_compiler_check_script_with_path_json(compiler, "input.al", code);
+}
+
+char *al_compiler_check_script_with_path_json(AutolangCompiler *compiler,
+                                              const char *path,
+                                              const char *code) {
 	if (!compiler || !code) {
 		return dupString("{\"ok\":false,\"diagnostics\":[]}");
 	}
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
-	auto res = compiler->compiler.checkScript(code);
+	std::string virtualPath = (path && path[0] != '\0') ? path : "input.al";
+	auto res = compiler->compiler.checkScript(code, virtualPath);
 	nlohmann::json j;
 	j["ok"] = res.ok;
 	nlohmann::json diags = nlohmann::json::array();
@@ -1722,10 +1775,18 @@ char *al_compiler_check_script_json(AutolangCompiler *compiler,
 
 char *al_compiler_get_script_symbols_json(AutolangCompiler *compiler,
                                           const char *code) {
+	return al_compiler_get_script_symbols_with_path_json(compiler, "input.al",
+	                                                     code);
+}
+
+char *al_compiler_get_script_symbols_with_path_json(AutolangCompiler *compiler,
+                                                    const char *path,
+                                                    const char *code) {
 	if (!compiler || !code) return dupString("null");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
-	auto syms = compiler->compiler.getScriptSymbols(code);
+	std::string virtualPath = (path && path[0] != '\0') ? path : "input.al";
+	auto syms = compiler->compiler.getScriptSymbols(code, virtualPath);
 	if (!syms.has_value()) {
 		return dupString("null");
 	}

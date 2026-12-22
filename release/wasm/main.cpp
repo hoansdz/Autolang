@@ -102,6 +102,118 @@ static Autolang::ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 	return cfg;
 }
 
+static nlohmann::json typeMetaToJson(const Autolang::TypeMeta &t) {
+	nlohmann::json j;
+	j["name"] = t.name;
+	j["nullable"] = t.nullable;
+	j["isGeneric"] = t.isGeneric;
+	if (t.classId.has_value()) {
+		j["classId"] = *t.classId;
+	} else {
+		j["classId"] = nullptr;
+	}
+	nlohmann::json inputs = nlohmann::json::array();
+	for (const auto &in : t.inputs) {
+		inputs.push_back(typeMetaToJson(in));
+	}
+	j["inputs"] = inputs;
+	return j;
+}
+
+static nlohmann::json varMetaToJson(const Autolang::VarMeta &v) {
+	nlohmann::json j;
+	j["name"] = v.name;
+	j["type"] = typeMetaToJson(v.type);
+	j["isStatic"] = v.isStatic;
+	j["isVal"] = v.isVal;
+	j["isLateinit"] = v.isLateinit;
+	j["hasDefault"] = v.hasDefault;
+	return j;
+}
+
+static nlohmann::json genericMetaToJson(const Autolang::GenericMeta &g) {
+	nlohmann::json j;
+	j["name"] = g.name;
+	j["mustBeExtends"] = g.mustBeExtends;
+	if (g.extendClassId.has_value()) {
+		j["extendClassId"] = *g.extendClassId;
+	} else {
+		j["extendClassId"] = nullptr;
+	}
+	return j;
+}
+
+static nlohmann::json functionMetaToJson(const Autolang::FunctionMeta &f) {
+	nlohmann::json j;
+	j["id"] = f.id;
+	j["name"] = f.name;
+	j["library"] = f.library;
+	if (f.ownerClassId.has_value()) {
+		j["ownerClassId"] = *f.ownerClassId;
+	} else {
+		j["ownerClassId"] = nullptr;
+	}
+	j["isStatic"] = f.isStatic;
+	j["hasTrailingClosure"] = f.hasTrailingClosure;
+	j["isInfix"] = f.isInfix;
+	j["infixPrecedence"] = f.infixPrecedence;
+	j["description"] = f.description;
+	j["returnType"] = typeMetaToJson(f.returnType);
+	nlohmann::json params = nlohmann::json::array();
+	for (const auto &p : f.params) {
+		params.push_back(varMetaToJson(p));
+	}
+	j["params"] = params;
+	nlohmann::json generics = nlohmann::json::array();
+	for (const auto &g : f.generics) {
+		generics.push_back(genericMetaToJson(g));
+	}
+	j["generics"] = generics;
+	return j;
+}
+
+static nlohmann::json classMetaToJson(const Autolang::ClassMeta &c) {
+	nlohmann::json j;
+	j["classId"] = c.classId;
+	j["name"] = c.name;
+	j["library"] = c.library;
+	j["description"] = c.description;
+	nlohmann::json generics = nlohmann::json::array();
+	for (const auto &g : c.generics) {
+		generics.push_back(genericMetaToJson(g));
+	}
+	j["generics"] = generics;
+	nlohmann::json props = nlohmann::json::array();
+	for (const auto &p : c.properties) {
+		props.push_back(varMetaToJson(p));
+	}
+	j["properties"] = props;
+	nlohmann::json funcs = nlohmann::json::object();
+	for (const auto &[name, overloads] : c.functions) {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &f : overloads) {
+			arr.push_back(functionMetaToJson(f));
+		}
+		funcs[name] = arr;
+	}
+	j["functions"] = funcs;
+	j["enumEntries"] = c.enumEntries;
+	return j;
+}
+
+static nlohmann::json diagnosticToJson(const Autolang::Diagnostic &d) {
+	nlohmann::json j;
+	j["file"] = d.file;
+	j["line"] = d.line;
+	j["col"] = d.col;
+	j["endLine"] = d.endLine;
+	j["endCol"] = d.endCol;
+	j["code"] = d.code;
+	j["message"] = d.message;
+	j["severity"] = d.severity;
+	return j;
+}
+
 class CompilerWrapper {
   public:
 	Autolang::ACompiler compiler;
@@ -549,6 +661,28 @@ class CompilerWrapper {
 	}
 
 	val getException() {
+		const auto &ex = compiler.getExceptionInfo();
+		if (ex.has_value()) {
+			val obj = val::object();
+			obj.set("message", ex->message);
+			if (!ex->type.empty()) obj.set("type", ex->type);
+			if (!ex->file.empty()) obj.set("file", ex->file);
+			if (ex->line > 0) obj.set("line", ex->line);
+			if (ex->col > 0) obj.set("col", ex->col);
+			val frames = val::array();
+			for (size_t i = 0; i < ex->stackTrace.size(); ++i) {
+				const auto &sf = ex->stackTrace[i];
+				val f = val::object();
+				f.set("functionName", sf.functionName);
+				if (!sf.file.empty()) f.set("file", sf.file);
+				if (sf.line > 0) f.set("line", sf.line);
+				if (sf.col > 0) f.set("col", sf.col);
+				f.set("native", sf.isNative);
+				frames.set(i, f);
+			}
+			obj.set("stackTrace", frames);
+			return obj;
+		}
 		if (compiler.hasException()) {
 			val obj = val::object();
 			obj.set("message", std::string(compiler.exceptionMessage));
@@ -564,6 +698,100 @@ class CompilerWrapper {
 			return val::null();
 		}
 		return val::null();
+	}
+
+	std::string getDiagnosticsJson() {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &d : compiler.parserContext.diagnostics) {
+			arr.push_back(diagnosticToJson(d));
+		}
+		return arr.dump();
+	}
+
+	void clearDiagnostics() {
+		compiler.parserContext.diagnostics.clear();
+	}
+
+	std::string checkScriptJson(std::string path, std::string code) {
+		std::string virtualPath = path.empty() ? "input.al" : path;
+		auto res = compiler.checkScript(code, virtualPath);
+		nlohmann::json j;
+		j["ok"] = res.ok;
+		nlohmann::json diags = nlohmann::json::array();
+		for (const auto &d : res.diagnostics) {
+			diags.push_back(diagnosticToJson(d));
+		}
+		j["diagnostics"] = diags;
+		return j.dump();
+	}
+
+	std::string getScriptSymbolsJson(std::string path, std::string code) {
+		std::string virtualPath = path.empty() ? "input.al" : path;
+		auto syms = compiler.getScriptSymbols(code, virtualPath);
+		if (!syms.has_value()) {
+			return "null";
+		}
+		nlohmann::json j;
+		nlohmann::json classes = nlohmann::json::array();
+		for (const auto &c : syms->classes) {
+			classes.push_back(classMetaToJson(c));
+		}
+		nlohmann::json funcs = nlohmann::json::array();
+		for (const auto &f : syms->functions) {
+			funcs.push_back(functionMetaToJson(f));
+		}
+		nlohmann::json globals = nlohmann::json::array();
+		for (const auto &g : syms->globals) {
+			globals.push_back(varMetaToJson(g));
+		}
+		j["classes"] = classes;
+		j["functions"] = funcs;
+		j["globals"] = globals;
+		return j.dump();
+	}
+
+	std::string typeOfJson(std::string code, uint32_t line, uint32_t col) {
+		auto t = compiler.typeOf(code, line, col);
+		if (!t.has_value()) {
+			return "null";
+		}
+		return typeMetaToJson(*t).dump();
+	}
+
+	std::string scopeAtJson(std::string code, uint32_t line, uint32_t col) {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &v : compiler.scopeAt(code, line, col)) {
+			arr.push_back(varMetaToJson(v));
+		}
+		return arr.dump();
+	}
+
+	std::string getLibrariesJson() {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &lib : compiler.getLibraries()) {
+			nlohmann::json j;
+			j["name"] = lib.name;
+			j["autoImport"] = lib.autoImport;
+			j["loaded"] = lib.loaded;
+			arr.push_back(j);
+		}
+		return arr.dump();
+	}
+
+	std::string getClassesJson() {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &c : compiler.getClasses()) {
+			arr.push_back(classMetaToJson(c));
+		}
+		return arr.dump();
+	}
+
+	std::string getFunctionsJson() {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &f : compiler.getFunctions()) {
+			arr.push_back(functionMetaToJson(f));
+		}
+		return arr.dump();
 	}
 
 	void throwException(std::string message) {
@@ -647,5 +875,14 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("isAvailableType", &CompilerWrapper::isAvailableType)
 	    .function("isAvailableFunction", &CompilerWrapper::isAvailableFunction)
 	    .function("isAvailableClass", &CompilerWrapper::isAvailableClass)
-	    .function("isAvailableGlobalVariable", &CompilerWrapper::isAvailableGlobalVariable);
+	    .function("isAvailableGlobalVariable", &CompilerWrapper::isAvailableGlobalVariable)
+	    .function("getDiagnosticsJson", &CompilerWrapper::getDiagnosticsJson)
+	    .function("clearDiagnostics", &CompilerWrapper::clearDiagnostics)
+	    .function("checkScriptJson", &CompilerWrapper::checkScriptJson)
+	    .function("getScriptSymbolsJson", &CompilerWrapper::getScriptSymbolsJson)
+	    .function("typeOfJson", &CompilerWrapper::typeOfJson)
+	    .function("scopeAtJson", &CompilerWrapper::scopeAtJson)
+	    .function("getLibrariesJson", &CompilerWrapper::getLibrariesJson)
+	    .function("getClassesJson", &CompilerWrapper::getClassesJson)
+	    .function("getFunctionsJson", &CompilerWrapper::getFunctionsJson);
 }

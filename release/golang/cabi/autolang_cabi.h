@@ -82,6 +82,7 @@ void al_compiler_clear_output(AutolangCompiler *compiler);
 int al_compiler_has_error(AutolangCompiler *compiler);
 int al_compiler_has_exception(AutolangCompiler *compiler);
 char *al_compiler_get_exception_message(AutolangCompiler *compiler);
+char *al_compiler_get_exception_json(AutolangCompiler *compiler);
 void al_compiler_throw_exception(AutolangCompiler *compiler,
                                  const char *message);
 void al_compiler_set_on_error(AutolangCompiler *compiler,
@@ -272,10 +273,18 @@ int al_compiler_is_available_global_variable(AutolangCompiler *compiler,
 char *al_compiler_get_libraries_json(AutolangCompiler *compiler);
 char *al_compiler_get_classes_json(AutolangCompiler *compiler);
 char *al_compiler_get_functions_json(AutolangCompiler *compiler);
+char *al_compiler_get_diagnostics_json(AutolangCompiler *compiler);
+void al_compiler_clear_diagnostics(AutolangCompiler *compiler);
 char *al_compiler_check_script_json(AutolangCompiler *compiler,
                                     const char *code);
+char *al_compiler_check_script_with_path_json(AutolangCompiler *compiler,
+                                              const char *path,
+                                              const char *code);
 char *al_compiler_get_script_symbols_json(AutolangCompiler *compiler,
                                           const char *code);
+char *al_compiler_get_script_symbols_with_path_json(AutolangCompiler *compiler,
+                                                    const char *path,
+                                                    const char *code);
 char *al_compiler_type_of_json(AutolangCompiler *compiler, const char *code,
                                uint32_t line, uint32_t col);
 char *al_compiler_scope_at_json(AutolangCompiler *compiler, const char *code,

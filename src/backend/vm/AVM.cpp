@@ -13,6 +13,81 @@
 
 namespace Autolang {
 
+std::optional<ExceptionInfo> AVM::getExceptionInfo() {
+	if (callFrames.getMaxSize() == 0) {
+		return std::nullopt;
+	}
+	auto *mainCallFrame = &callFrames.objects[0];
+	if (!mainCallFrame->exception) {
+		return std::nullopt;
+	}
+	ExceptionInfo info;
+	if (mainCallFrame->exception->member &&
+	    mainCallFrame->exception->member->data &&
+	    mainCallFrame->exception->member->data[0] &&
+	    mainCallFrame->exception->member->data[0]->str) {
+		auto *s = mainCallFrame->exception->member->data[0]->str;
+		info.message.assign(s->data, s->size);
+	}
+	info.type = isFatalException ? "VMException" : "Exception";
+
+	std::vector<uint32_t> frameIndices;
+	for (uint32_t i = 0; i < callFrames.getMaxSize(); ++i) {
+		auto *currentCallFrame = &callFrames.objects[i];
+		if (currentCallFrame->exception != mainCallFrame->exception ||
+		    !currentCallFrame->func) {
+			break;
+		}
+		frameIndices.push_back(i);
+	}
+
+	auto pushFrame = [&](uint32_t idx) {
+		auto *frame = &callFrames.objects[idx];
+		Function *func = frame->func;
+		StackFrameInfo sf;
+		if (idx == 0) {
+			sf.functionName = ".main";
+			auto [line, path] = searchMainLine(func, frame->i);
+			if (path && path[0] != '\0') {
+				sf.file = path;
+			}
+			sf.line = line;
+			sf.isNative = false;
+		} else {
+			sf.functionName = func->getName(data);
+			sf.isNative = (func->functionFlags & FunctionFlags::FUNC_IS_NATIVE) != 0;
+			if (!sf.isNative) {
+				if (func->path && func->path[0] != '\0') {
+					sf.file = func->path;
+				}
+				sf.line = searchLine(func, frame->i);
+			}
+		}
+		if (info.file.empty() && !sf.isNative && !sf.file.empty()) {
+			info.file = sf.file;
+			info.line = sf.line;
+		}
+		info.stackTrace.push_back(std::move(sf));
+	};
+
+	if (frameIndices.size() > 64) {
+		for (size_t k = frameIndices.size(); k-- > frameIndices.size() - 32;) {
+			pushFrame(frameIndices[k]);
+		}
+		for (size_t k = 32; k-- > 1;) {
+			pushFrame(frameIndices[k]);
+		}
+	} else {
+		for (size_t k = frameIndices.size(); k-- > 1;) {
+			pushFrame(frameIndices[k]);
+		}
+	}
+	if (!frameIndices.empty()) {
+		pushFrame(frameIndices[0]);
+	}
+	return info;
+}
+
 void AVM::run() {
 	// std::cerr << "----------------RUNTIME----------------" << '\n';
 	// auto start = std::chrono::high_resolution_clock::now();
