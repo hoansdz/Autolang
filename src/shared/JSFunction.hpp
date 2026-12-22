@@ -218,7 +218,9 @@ inline val aobjectToJs(ANotifier &notifier, AObject *obj) {
 
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
 				notifier.throwException(
-				    "Unsupported JS conversion: Cannot cast Enum to JS Object");
+				    "Unsupported JS conversion: Cannot cast Enum to JS Object "
+				    "(type: '" +
+				    notifier.getClassName(obj->type) + "')");
 				return val::undefined();
 			}
 
@@ -241,7 +243,14 @@ inline AObject *jsArrayToAObject(ANotifier &notifier, const val &jsArray,
                                  ClassId arrayClassId, ClassId elemClassId,
                                  bool elemNullable) {
 	if (!jsArray.instanceof(val::global("Array"))) {
-		notifier.throwException("Expected JS Array");
+		notifier.throwException(
+		    "Expected JS Array (got " +
+		    (jsArray.isNull()
+		         ? std::string("null")
+		         : (jsArray.isUndefined()
+		                ? std::string("undefined")
+		                : jsArray.typeOf().as<std::string>())) +
+		    " for target type '" + notifier.getClassName(arrayClassId) + "')");
 		return nullptr;
 	}
 
@@ -261,7 +270,9 @@ inline AObject *jsArrayToAObject(ANotifier &notifier, const val &jsArray,
 
 		if (elem == DefaultClass::nullObject && !elemNullable) {
 			notifier.throwException(
-			    "Array element cannot be null (element type is non-nullable)");
+			    "Array element cannot be null (element type is non-nullable: '" +
+			    notifier.getClassName(elemClassId) + "' at index " +
+			    std::to_string(i) + ")");
 			notifier.release(newArr);
 			return nullptr;
 		}
@@ -276,7 +287,14 @@ inline AObject *jsSetToAObject(ANotifier &notifier, const val &jsSet,
                                ClassId setClassId, ClassId elemClassId,
                                bool elemNullable) {
 	if (!jsSet.instanceof(val::global("Set"))) {
-		notifier.throwException("Expected JS Set");
+		notifier.throwException(
+		    "Expected JS Set (got " +
+		    (jsSet.isNull()
+		         ? std::string("null")
+		         : (jsSet.isUndefined()
+		                ? std::string("undefined")
+		                : jsSet.typeOf().as<std::string>())) +
+		    " for target type '" + notifier.getClassName(setClassId) + "')");
 		return nullptr;
 	}
 
@@ -303,7 +321,8 @@ inline AObject *jsSetToAObject(ANotifier &notifier, const val &jsSet,
 			// Null, Bool value won't never be changed although call retain() or
 			// release()
 			notifier.throwException(
-			    "Set element cannot be null (element type is non-nullable)");
+			    "Set element cannot be null (element type is non-nullable: '" +
+			    notifier.getClassName(elemClassId) + "')");
 			notifier.release(newSet);
 			return nullptr;
 		}
@@ -345,7 +364,14 @@ inline AObject *jsMapToAObject(ANotifier &notifier, const val &jsMap,
                                bool keyNullable, ClassId valueClassId,
                                bool valueNullable) {
 	if (!jsMap.instanceof(val::global("Map"))) {
-		notifier.throwException("Expected JS Map");
+		notifier.throwException(
+		    "Expected JS Map (got " +
+		    (jsMap.isNull()
+		         ? std::string("null")
+		         : (jsMap.isUndefined()
+		                ? std::string("undefined")
+		                : jsMap.typeOf().as<std::string>())) +
+		    " for target type '" + notifier.getClassName(mapClassId) + "')");
 		return nullptr;
 	}
 
@@ -371,7 +397,8 @@ inline AObject *jsMapToAObject(ANotifier &notifier, const val &jsMap,
 
 		if (keyObj == DefaultClass::nullObject && !keyNullable) {
 			notifier.throwException(
-			    "Map key cannot be null (key type is non-nullable)");
+			    "Map key cannot be null (key type is non-nullable: '" +
+			    notifier.getClassName(keyClassId) + "')");
 			notifier.release(newMap);
 			return nullptr;
 		}
@@ -385,7 +412,8 @@ inline AObject *jsMapToAObject(ANotifier &notifier, const val &jsMap,
 
 		if (valObj == DefaultClass::nullObject && !valueNullable) {
 			notifier.throwException(
-			    "Map value cannot be null (value type is non-nullable)");
+			    "Map value cannot be null (value type is non-nullable: '" +
+			    notifier.getClassName(valueClassId) + "')");
 			notifier.release(keyObj);
 			notifier.release(newMap);
 			return nullptr;
@@ -432,7 +460,14 @@ inline AObject *jsObjectToAObject(ANotifier &notifier, const val &jsObj,
                                   ClassId classId) {
 	if (jsObj.isNull() || jsObj.isUndefined() ||
 	    jsObj.typeOf().as<std::string>() != "object") {
-		notifier.throwException("Expected JS Object");
+		notifier.throwException(
+		    "Expected JS Object (got " +
+		    (jsObj.isNull()
+		         ? std::string("null")
+		         : (jsObj.isUndefined()
+		                ? std::string("undefined")
+		                : jsObj.typeOf().as<std::string>())) +
+		    " for target type '" + notifier.getClassName(classId) + "')");
 		return nullptr;
 	}
 
@@ -455,7 +490,9 @@ inline AObject *jsObjectToAObject(ANotifier &notifier, const val &jsObj,
 			} else {
 				notifier.throwException(
 				    "JS Object missing required non-nullable field: " +
-				    memberStr);
+				    memberStr + " (in class '" +
+				    notifier.getClassName(classId) + "', expected '" +
+				    notifier.getClassName(memberClassId) + "')");
 				notifier.release(newObj);
 				return nullptr;
 			}
@@ -470,7 +507,9 @@ inline AObject *jsObjectToAObject(ANotifier &notifier, const val &jsObj,
 			if (val == DefaultClass::nullObject && !isNullable) {
 				notifier.throwException(
 				    "JS Object field cannot be null (field is non-nullable): " +
-				    std::string(memberName));
+				    std::string(memberName) + " (in class '" +
+				    notifier.getClassName(classId) + "', expected '" +
+				    notifier.getClassName(memberClassId) + "')");
 				notifier.release(newObj);
 				return nullptr;
 			}
@@ -493,7 +532,9 @@ inline AObject *jsObjectToJson(ANotifier &notifier, const val &jsObj) {
 	val jsonStringVal = JSON.call<val>("stringify", jsObj);
 
 	if (jsonStringVal.isUndefined()) {
-		notifier.throwException("Cannot stringify JS Object to JSON");
+		notifier.throwException(
+		    "Cannot stringify JS Object to JSON (got JS type '" +
+		    jsObj.typeOf().as<std::string>() + "')");
 		return nullptr;
 	}
 
@@ -521,13 +562,15 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		case DefaultClass::intClassId: {
 			if (!value.isNumber()) {
 				notifier.throwException(
-				    "Expected Int (number) in array element");
+				    "Expected Int (number) in array element (got JS type '" +
+				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
 			double v = value.as<double>();
 			if (floor(v) != v) {
 				notifier.throwException(
-				    "Expected Int but got Float in array element");
+				    "Expected Int but got Float in array element (value: " +
+				    std::to_string(v) + ")");
 				return nullptr;
 			}
 			return notifier.createInt((int64_t)v);
@@ -535,21 +578,26 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		case DefaultClass::floatClassId: {
 			if (!value.isNumber()) {
 				notifier.throwException(
-				    "Expected Float (number) in array element");
+				    "Expected Float (number) in array element (got JS type '" +
+				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
 			return notifier.createFloat(value.as<double>());
 		}
 		case DefaultClass::stringClassId: {
 			if (!value.isString()) {
-				notifier.throwException("Expected String in array element");
+				notifier.throwException(
+				    "Expected String in array element (got JS type '" +
+				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
 			return notifier.createString(value.as<std::string>());
 		}
 		case DefaultClass::boolClassId: {
 			if (!(value.isTrue() || value.isFalse())) {
-				notifier.throwException("Expected Bool in array element");
+				notifier.throwException(
+				    "Expected Bool in array element (got JS type '" +
+				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
 			return notifier.createBool(value.as<bool>());
@@ -558,18 +606,24 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 			return jsObjectToJson(notifier, value);
 		}
 		case DefaultClass::nullClassId: {
-			notifier.throwException("Expected null in array element");
+			notifier.throwException(
+			    "Expected null in array element (got JS type '" +
+			    value.typeOf().as<std::string>() + "')");
 			return nullptr;
 		}
 		case DefaultClass::functionClassId:
 		case DefaultClass::anyClassId: {
-			notifier.throwException("Unsupported Js Object to '" +
-			                        notifier.getClassName(elemClassId) + "'");
+			notifier.throwException(
+			    "Unsupported Js Object to '" +
+			    notifier.getClassName(elemClassId) + "' (got JS type '" +
+			    value.typeOf().as<std::string>() + "')");
 			return nullptr;
 		}
 		case DefaultClass::bytesClassId: {
 			if (!value.instanceof(val::global("Uint8Array"))) {
-				notifier.throwException("Expected Uint8Array");
+				notifier.throwException(
+				    "Expected Uint8Array (got JS type '" +
+				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
 
@@ -589,7 +643,9 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		default: {
 			auto clazz = notifier.vm->data.classes[elemClassId];
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
-				notifier.throwException("Unsupported JS return type");
+				notifier.throwException("Unsupported JS return type (Enum: '" +
+				                        notifier.getClassName(elemClassId) +
+				                        "')");
 				return nullptr;
 			}
 
@@ -649,8 +705,10 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 					// return nullptr;
 				}
 			}
-			notifier.throwException("Unsupported Js Object to '" +
-			                        notifier.getClassName(elemClassId) + "'");
+			notifier.throwException(
+			    "Unsupported Js Object to '" +
+			    notifier.getClassName(elemClassId) + "' (got JS type '" +
+			    value.typeOf().as<std::string>() + "')");
 			return nullptr;
 		}
 	}
@@ -671,7 +729,8 @@ inline AObject *returnJsObjectToAObject(ANotifier &notifier, val value) {
 		}
 
 		notifier.throwException(
-		    "JS function returned undefined (missing return?)");
+		    "JS function returned undefined (missing return?, expected '" +
+		    notifier.getClassName(classId) + "')");
 		return nullptr;
 	}
 
@@ -686,14 +745,18 @@ inline AObject *returnJsObjectToAObject(ANotifier &notifier, val value) {
 			return DefaultClass::nullObject;
 		}
 
-		notifier.throwException("Expected non-null value");
+		notifier.throwException("Expected non-null value (expected '" +
+		                        notifier.getClassName(classId) +
+		                        "', got null)");
 		return nullptr;
 	}
 
 	switch (classId) {
 
 		case DefaultClass::voidClassId: {
-			notifier.throwException("Void function should not return a value");
+			notifier.throwException(
+			    "Void function should not return a value (got JS type '" +
+			    value.typeOf().as<std::string>() + "')");
 			return nullptr;
 		}
 

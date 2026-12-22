@@ -1,0 +1,73 @@
+class RegProduct(val id: Int, val name: String, val price: Int, val inStock: Bool)
+
+class RegSummary(val label: String, val total: Int)
+
+fun makeProduct(id: Int, name: String, price: Int, inStock: Bool): RegProduct {
+    return RegProduct(id, name, price, inStock)
+}
+
+fun formatLabel(name: String, price: Int): String {
+    return name + ":" + price
+}
+
+fun testPropertyAccessAndHofRegression() {
+    val p1 = RegProduct(1, "Bàn phím", 500, true)
+    val p2 = RegProduct(2, "Chuột", 200, true)
+    val p3 = RegProduct(3, "Màn hình", 3000, false)
+    val items: Array<RegProduct> = [p1, p2, p3]
+
+    // Property access trực tiếp: truyền hàm
+    assert(formatLabel(p1.name, p1.price) == "Bàn phím:500")
+
+    // Property access trực tiếp: named argument
+    assert(formatLabel(price = p2.price, name = p2.name) == "Chuột:200")
+
+    // Property access trực tiếp: constructor
+    val summary = RegSummary(p1.name, p1.price + p2.price)
+    assert(summary.label == "Bàn phím")
+    assert(summary.total == 700)
+
+    // Property access trực tiếp: phần tử mảng
+    assert(items[1].name == "Chuột")
+    assert(formatLabel(items[2].name, items[2].price) == "Màn hình:3000")
+
+    // Property access trực tiếp: kết quả trả về của hàm
+    assert(makeProduct(4, "Tai nghe", 400, true).name == "Tai nghe")
+    assert(makeProduct(5, "Cáp", 100, true).price == 100)
+
+    // Higher-order functions trên Array<Class>: filter, map, find, sumOf, joinToString, for-in
+    val available = items.filter({ item: RegProduct -> item.inStock })
+    assert(available.size() == 2)
+
+    val names = available.map({ item: RegProduct -> item.name })
+    assert(names.size() == 2)
+    assert(names[0] == "Bàn phím")
+    assert(names[1] == "Chuột")
+
+    val found: RegProduct? = items.find({ item: RegProduct -> item.id == 2 })
+    assert(found != null)
+    assert(found!.name == "Chuột")
+
+    val totalPrice = available.sumOf({ item: RegProduct -> item.price })
+    assert(totalPrice == 700)
+
+    val joined = names.joinToString(", ")
+    assert(joined == "Bàn phím, Chuột")
+
+    var loopSum = 0
+    for (item in items) {
+        loopSum += item.price
+    }
+    assert(loopSum == 3700)
+
+    // String.compareTo
+    assert("alpha".compareTo("alpha") == 0)
+    assert("alpha".compareTo("beta") < 0)
+    assert("beta".compareTo("alpha") > 0)
+    assert("alpha".compareTo("ALPHA", true) == 0)
+    assert(p1.name.compareTo(p2.name) < 0)
+
+    println("Passed ${__FUNC__}")
+}
+
+testPropertyAccessAndHofRegression()

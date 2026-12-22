@@ -80,7 +80,8 @@ AObject *add(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			if (element->type != DefaultClass::intClassId) {
-				notifier.throwException("Set.add: element must be Int");
+				notifier.throwException("Set.add: element must be Int, got " +
+				                        notifier.getClassName(element->type));
 				return nullptr;
 			}
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
@@ -92,7 +93,8 @@ AObject *add(NativeFuncInData) {
 
 		case DefaultClass::floatClassId: {
 			if (element->type != DefaultClass::floatClassId) {
-				notifier.throwException("Set.add: element must be Float");
+				notifier.throwException("Set.add: element must be Float, got " +
+				                        notifier.getClassName(element->type));
 				return nullptr;
 			}
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
@@ -104,7 +106,8 @@ AObject *add(NativeFuncInData) {
 
 		case DefaultClass::stringClassId: {
 			if (element->type != DefaultClass::stringClassId) {
-				notifier.throwException("Set.add: element must be String");
+				notifier.throwException("Set.add: element must be String, got " +
+				                        notifier.getClassName(element->type));
 				return nullptr;
 			}
 			auto set = static_cast<StringHashSet *>(unorderedSetData->data);
@@ -138,7 +141,8 @@ AObject *contains(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			if (element->type != DefaultClass::intClassId) {
-				notifier.throwException("Set.contains: element must be Int");
+				notifier.throwException("Set.contains: element must be Int, got " +
+				                        notifier.getClassName(element->type));
 				return nullptr;
 			}
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
@@ -148,7 +152,8 @@ AObject *contains(NativeFuncInData) {
 
 		case DefaultClass::floatClassId: {
 			if (element->type != DefaultClass::floatClassId) {
-				notifier.throwException("Set.contains: element must be Float");
+				notifier.throwException("Set.contains: element must be Float, got " +
+				                        notifier.getClassName(element->type));
 				return nullptr;
 			}
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
@@ -158,7 +163,8 @@ AObject *contains(NativeFuncInData) {
 
 		case DefaultClass::stringClassId: {
 			if (element->type != DefaultClass::stringClassId) {
-				notifier.throwException("Set.contains: element must be String");
+				notifier.throwException("Set.contains: element must be String, got " +
+				                        notifier.getClassName(element->type));
 				return nullptr;
 			}
 			auto set = static_cast<StringHashSet *>(unorderedSetData->data);

@@ -391,7 +391,7 @@ void throwLateInitException(ANotifier *notifier, AObject *obj,
 		if (index != memberIndex)
 			continue;
 		notifier->throwException("Member '" + std::string(name) + "' at class '" +
-		                         className + "' is uninitialized ");
+		                         className + "' is uninitialized");
 		return;
 	}
 	notifier->throwException("Member " + std::to_string(memberIndex) +
@@ -2186,7 +2186,9 @@ resumeCallFrame:;
 							break;
 						}
 						default: {
-							notifier->throwException("Cannot clone");
+							notifier->throwException(
+							    "Cannot clone object of type '" +
+							    notifier->getClassName(value->type) + "'");
 							goto resumeCallFrame;
 						}
 					}

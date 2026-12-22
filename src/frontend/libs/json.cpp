@@ -92,8 +92,13 @@ AObject *stringify(NativeFuncInData) {
     auto j_ptr = args[0]->json;
     int64_t indent = static_cast<int>(args[1]->i);
 
-    std::string result = j_ptr->dump(indent);
-    return notifier.createString(result);
+    try {
+        std::string result = j_ptr->dump(static_cast<int>(indent));
+        return notifier.createString(result);
+    } catch (const std::exception &e) {
+        notifier.throwException(std::string("JSON Stringify Error: ") + e.what());
+        return nullptr;
+    }
 }
 
 AObject *is_object(NativeFuncInData) {
@@ -454,12 +459,24 @@ AObject* jsonObjectToAObject(ANotifier& notifier, const nlohmann::json& j_obj, C
             if (isNullable) {
                 newObj->member->data[memberPos] = notifier.createNull();
             } else {
-                notifier.throwException("JSON missing required non-nullable field: " + std::string(memberName));
+                std::string className = clazz->getName(notifier.vm->data);
+                std::string expectedType =
+                    notifier.vm->data.classes[memberClassId]->getName(notifier.vm->data);
+                std::string reason =
+                    hasField
+                        ? "JSON field '" + std::string(memberName) +
+                              "' is null but non-nullable"
+                        : "JSON missing required non-nullable field '" +
+                              std::string(memberName) + "'";
+                notifier.throwException(
+                    reason + " in class '" + className +
+                    "' (expected type: " + expectedType + ")");
                 return nullptr;
             }
         } else {
             AObject* val = jsonValueToAObject(notifier, j_obj.at(memberName), memberClassId, isNullable);
             if (!val) return nullptr;
+            val->retain();
             newObj->member->data[memberPos] = val;
         }
     }
@@ -472,7 +489,7 @@ AObject* jsonArrayToAObject(ANotifier& notifier, const nlohmann::json& j_arr, Cl
         return nullptr;
     }
 
-    auto newArr = notifier.createArray(arrayClassId);
+    auto newArr = notifier.createArray(arrayClassId, elemClassId);
     for (size_t idx = 0; idx < j_arr.size(); ++idx) {
         AObject* val = jsonValueToAObject(notifier, j_arr[idx], elemClassId, elemNullable);
         
@@ -486,7 +503,9 @@ AObject* jsonArrayToAObject(ANotifier& notifier, const nlohmann::json& j_arr, Cl
 AObject *json_to_class(NativeFuncInData) {
     auto j_ptr = args[0]->json;
     ClassId classId = notifier.callFrame->func->returnId;
-    return jsonObjectToAObject(notifier, *j_ptr, classId);
+    bool returnNullable =
+        (notifier.callFrame->func->functionFlags & FunctionFlags::FUNC_RETURN_NULLABLE) != 0;
+    return jsonValueToAObject(notifier, *j_ptr, classId, returnNullable);
 }
 
 AObject *to_array_class(NativeFuncInData) {
@@ -502,20 +521,26 @@ AObject *to_array_class(NativeFuncInData) {
 
 AObject *decode_from_string(NativeFuncInData) {
     const std::string &str = args[0]->str->data;
-    nlohmann::json j = nlohmann::json::parse(str, nullptr, false);
-    if (j.is_discarded()) {
-        notifier.throwException("Invalid JSON format");
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(str);
+    } catch (const nlohmann::json::exception &e) {
+        notifier.throwException(std::string("JSON Parse Error: ") + e.what());
         return nullptr;
     }
     ClassId classId = notifier.callFrame->func->returnId;
-    return jsonObjectToAObject(notifier, j, classId);
+    bool returnNullable =
+        (notifier.callFrame->func->functionFlags & FunctionFlags::FUNC_RETURN_NULLABLE) != 0;
+    return jsonValueToAObject(notifier, j, classId, returnNullable);
 }
 
 AObject *decode_array_from_string(NativeFuncInData) {
     const std::string &str = args[0]->str->data;
-    nlohmann::json j = nlohmann::json::parse(str, nullptr, false);
-    if (j.is_discarded()) {
-        notifier.throwException("Invalid JSON format");
+    nlohmann::json j;
+    try {
+        j = nlohmann::json::parse(str);
+    } catch (const nlohmann::json::exception &e) {
+        notifier.throwException(std::string("JSON Parse Error: ") + e.what());
         return nullptr;
     }
     ClassId arrayClassId = notifier.callFrame->func->returnId;
@@ -529,7 +554,12 @@ AObject *decode_array_from_string(NativeFuncInData) {
 
 AObject *to_string(NativeFuncInData) {
     auto j_ptr = args[0]->json;
-    return notifier.createString(j_ptr->dump(-1));
+    try {
+        return notifier.createString(j_ptr->dump(-1));
+    } catch (const std::exception &e) {
+        notifier.throwException(std::string("JSON Stringify Error: ") + e.what());
+        return nullptr;
+    }
 }
 
 static nlohmann::json aObjectToJsonValue(ANotifier &notifier, AObject *obj) {
@@ -639,9 +669,27 @@ static nlohmann::json aObjectToJsonValue(ANotifier &notifier, AObject *obj) {
 AObject *encode_any_to_string(NativeFuncInData) {
     auto obj = args[0];
     int64_t indent = (argSize >= 2 && args[1]->type == DefaultClass::intClassId) ? args[1]->i : -1;
-    nlohmann::json j = aObjectToJsonValue(notifier, obj);
-    std::string dumped = (indent >= 0) ? j.dump(static_cast<int>(indent)) : j.dump(-1);
-    return notifier.createString(dumped);
+    try {
+        nlohmann::json j = aObjectToJsonValue(notifier, obj);
+        std::string dumped = (indent >= 0) ? j.dump(static_cast<int>(indent)) : j.dump(-1);
+        return notifier.createString(dumped);
+    } catch (const std::exception &e) {
+        notifier.throwException(std::string("JSON Encode Error: ") + e.what());
+        return nullptr;
+    }
+}
+
+AObject *from_object(NativeFuncInData) {
+    try {
+        auto j_ptr = new nlohmann::json(aObjectToJsonValue(notifier, args[0]));
+        auto newObj = notifier.createObject(Autolang::DefaultClass::jsonClassId);
+        newObj->json = j_ptr;
+        notifier.addManagedMemory(128);
+        return newObj;
+    } catch (const std::exception &e) {
+        notifier.throwException(std::string("JSON Convert Error: ") + e.what());
+        return nullptr;
+    }
 }
 
 AObject *remove_field(NativeFuncInData) {
@@ -883,41 +931,44 @@ void init(ACompiler &compiler) {
     @native("json_to_array_class")
     fun <T> Json.decodeArrayTo(): Array<T>
 
-    @native("json_encode_to_string")
-    static fun <T> Json.encodeToString(value: Array<T>): String
+    @native("json_from_object")
+    static fun Json.fromObject(value: Any): Json
 
     @native("json_encode_to_string")
-    static fun <K, V> Json.encodeToString(value: Map<K, V>): String
+    static fun <T> Json.encodeToString(value: Array<T>, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun <T> Json.encodeToString(value: Set<T>): String
+    static fun <K, V> Json.encodeToString(value: Map<K, V>, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun Json.encodeToString(value: String): String
+    static fun <T> Json.encodeToString(value: Set<T>, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun Json.encodeToString(value: Int): String
+    static fun Json.encodeToString(value: String, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun Json.encodeToString(value: Float): String
+    static fun Json.encodeToString(value: Int, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun Json.encodeToString(value: Bool): String
+    static fun Json.encodeToString(value: Float, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun Json.encodeToString(value: Json): String
+    static fun Json.encodeToString(value: Bool, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    static fun Json.encodeToString(value: Any): String
+    static fun Json.encodeToString(value: Json, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    fun <T> encodeToString(value: Array<T>): String
+    static fun Json.encodeToString(value: Any, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    fun <K, V> encodeToString(value: Map<K, V>): String
+    fun <T> encodeToString(value: Array<T>, indent: Int = -1): String
 
     @native("json_encode_to_string")
-    fun encodeToString(value: Any): String
+    fun <K, V> encodeToString(value: Map<K, V>, indent: Int = -1): String
+
+    @native("json_encode_to_string")
+    fun encodeToString(value: Any, indent: Int = -1): String
 
     fun Json.getString(key: String): String = this.get(key).asString()
     fun Json.getInt(key: String): Int = this.get(key).asInt()
@@ -1026,6 +1077,7 @@ void init(ACompiler &compiler) {
             {"json_is_int", &json::is_int},
             {"json_is_float", &json::is_float},
             {"json_clone", &json::clone},
+            {"json_from_object", &json::from_object},
             {"json_encode_to_string", &json::encode_any_to_string},
         }));
 }

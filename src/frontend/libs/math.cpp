@@ -23,7 +23,8 @@ static std::mt19937_64 &getRng() {
 
 int64_t integer_pow(int64_t base, int64_t exp) {
 	if (exp < 0)
-		throw std::runtime_error("Exponent must be non-negative");
+		throw std::runtime_error("Exponent must be non-negative: got " +
+		                         std::to_string(exp) + " (expected >= 0)");
 	int64_t result = 1;
 	while (exp > 0) {
 		if (exp & 1)
@@ -53,7 +54,9 @@ AObject *random(NativeFuncInData) {
 			int64_t max = obj2->i;
 
 			if (min > max) {
-				notifier.throwException("min > max");
+				notifier.throwException("min > max: min=" +
+				                        std::to_string(min) +
+				                        ", max=" + std::to_string(max));
 				return nullptr;
 			}
 
@@ -75,7 +78,9 @@ AObject *random(NativeFuncInData) {
 			                 : obj2->f;
 
 			if (min > max) {
-				notifier.throwException("min > max");
+				notifier.throwException("min > max: min=" +
+				                        std::to_string(min) +
+				                        ", max=" + std::to_string(max));
 				return nullptr;
 			}
 
@@ -83,11 +88,15 @@ AObject *random(NativeFuncInData) {
 			return notifier.createFloat(dist(rng));
 		}
 
-		notifier.throwException("Wrong type");
+		notifier.throwException(
+		    "Wrong type: expected (Int, Int) or (Float, Float), got (" +
+		    notifier.getClassName(obj1->type) + ", " +
+		    notifier.getClassName(obj2->type) + ")");
 		return nullptr;
 	}
 
-	notifier.throwException("Wrong number of arguments");
+	notifier.throwException("Wrong number of arguments: expected 0 or 2, got " +
+	                        std::to_string(argSize));
 	return nullptr;
 }
 
@@ -99,7 +108,8 @@ AObject *abs(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createFloat(std::abs(obj->f));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj->type));
 			return nullptr;
 		}
 	}
@@ -113,7 +123,8 @@ AObject *round(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createFloat(std::round(obj1->f));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -128,7 +139,8 @@ AObject *round_to_int(NativeFuncInData) {
 			return notifier.createInt(
 			    static_cast<int64_t>(std::round(obj1->f)));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -143,7 +155,8 @@ AObject *floor(NativeFuncInData) {
 			return notifier.createInt(
 			    static_cast<int64_t>(std::floor(obj1->f)));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -157,7 +170,8 @@ AObject *ceil(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createInt(static_cast<int64_t>(std::ceil(obj1->f)));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -171,7 +185,8 @@ AObject *trunc(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createInt(static_cast<int64_t>(std::trunc(obj->f)));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj->type));
 			return nullptr;
 		}
 	}
@@ -185,7 +200,8 @@ AObject *sin(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createFloat(std::sin(obj1->f));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -199,7 +215,8 @@ AObject *cos(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createFloat(std::cos(obj1->f));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -213,7 +230,8 @@ AObject *tan(NativeFuncInData) {
 		case Autolang::DefaultClass::floatClassId:
 			return notifier.createFloat(std::tan(obj1->f));
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException("Wrong type: expected Int or Float, got " +
+			                        notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -239,7 +257,9 @@ AObject *pow(NativeFuncInData) {
 				case Autolang::DefaultClass::floatClassId:
 					return notifier.createFloat(std::pow(obj1->i, obj2->f));
 				default: {
-					notifier.throwException("Wrong type");
+					notifier.throwException(
+					    "Wrong type: expected Int or Float for exponent, got " +
+					    notifier.getClassName(obj2->type));
 					return nullptr;
 				}
 			}
@@ -250,12 +270,16 @@ AObject *pow(NativeFuncInData) {
 				case Autolang::DefaultClass::floatClassId:
 					return notifier.createFloat(std::pow(obj1->f, obj2->f));
 				default: {
-					notifier.throwException("Wrong type");
+					notifier.throwException(
+					    "Wrong type: expected Int or Float for exponent, got " +
+					    notifier.getClassName(obj2->type));
 					return nullptr;
 				}
 			}
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException(
+			    "Wrong type: expected Int or Float for base, got " +
+			    notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -273,7 +297,9 @@ AObject *fmod(NativeFuncInData) {
 				case Autolang::DefaultClass::floatClassId:
 					return notifier.createFloat(std::fmod(obj1->i, obj2->f));
 				default: {
-					notifier.throwException("Wrong type");
+					notifier.throwException(
+					    "Wrong type: expected Int or Float for second argument, got " +
+					    notifier.getClassName(obj2->type));
 					return nullptr;
 				}
 			}
@@ -284,12 +310,16 @@ AObject *fmod(NativeFuncInData) {
 				case Autolang::DefaultClass::floatClassId:
 					return notifier.createFloat(std::fmod(obj1->f, obj2->f));
 				default: {
-					notifier.throwException("Wrong type");
+					notifier.throwException(
+					    "Wrong type: expected Int or Float for second argument, got " +
+					    notifier.getClassName(obj2->type));
 					return nullptr;
 				}
 			}
 		default: {
-			notifier.throwException("Wrong type");
+			notifier.throwException(
+			    "Wrong type: expected Int or Float for first argument, got " +
+			    notifier.getClassName(obj1->type));
 			return nullptr;
 		}
 	}
@@ -300,7 +330,8 @@ AObject *sqrt(NativeFuncInData) {
 	double val =
 	    (obj->type == Autolang::DefaultClass::intClassId) ? obj->i : obj->f;
 	if (val < 0) {
-		notifier.throwException("Square root of negative number");
+		notifier.throwException("Square root of negative number: got " +
+		                        std::to_string(val) + " (expected >= 0)");
 		return nullptr;
 	}
 	return notifier.createFloat(std::sqrt(val));
@@ -318,7 +349,8 @@ AObject *log(NativeFuncInData) {
 	double val =
 	    (obj->type == Autolang::DefaultClass::intClassId) ? obj->i : obj->f;
 	if (val <= 0) {
-		notifier.throwException("Logarithm of non-positive number");
+		notifier.throwException("Logarithm of non-positive number: got " +
+		                        std::to_string(val) + " (expected > 0)");
 		return nullptr;
 	}
 	return notifier.createFloat(std::log(val));
@@ -464,7 +496,10 @@ AObject *log_base(NativeFuncInData) {
 	double x = (args[0]->type == Autolang::DefaultClass::intClassId) ? args[0]->i : args[0]->f;
 	double base = (args[1]->type == Autolang::DefaultClass::intClassId) ? args[1]->i : args[1]->f;
 	if (x <= 0.0 || base <= 0.0 || base == 1.0) {
-		notifier.throwException("Invalid arguments for log with base");
+		notifier.throwException(
+		    "Invalid arguments for log with base: value=" + std::to_string(x) +
+		    ", base=" + std::to_string(base) +
+		    " (expected value > 0, base > 0, and base != 1)");
 		return nullptr;
 	}
 	return notifier.createFloat(std::log(x) / std::log(base));

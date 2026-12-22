@@ -4,6 +4,7 @@
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "frontend/parser/node/Node.hpp"
+#include "shared/ClassFlags.hpp"
 #include "shared/DefaultClass.hpp"
 #include "shared/FunctionFlags.hpp"
 
@@ -25,6 +26,33 @@ inline bool canImplicitConvert(in_func, ClassId targetClassId, HasClassIdNode *v
 	}
 
 	auto targetClass = compile.classes[targetClassId];
+
+	// @json class <-> Json bidirectional implicit conversion
+	if (!value->isNullable()) {
+		if (value->classId == DefaultClass::jsonClassId &&
+		    (targetClass->classFlags & ClassFlags::CLASS_IS_JSON)) {
+			auto itJsonToClass = context.lexerStringMap.find("jsonToClass");
+			if (itJsonToClass != context.lexerStringMap.end()) {
+				LexerStringId jsonToClassId = itJsonToClass->second;
+				auto git = context.genericFunctionMap.find(jsonToClassId);
+				if (git != context.genericFunctionMap.end() && !git->second.empty()) {
+					return true;
+				}
+			}
+		} else if (targetClassId == DefaultClass::jsonClassId &&
+		           value->classId != DefaultClass::nullClassId &&
+		           value->classId < compile.classes.size() &&
+		           compile.classes[value->classId] &&
+		           (compile.classes[value->classId]->classFlags & ClassFlags::CLASS_IS_JSON)) {
+			auto jsonClassInfo = context.classInfo[DefaultClass::jsonClassId];
+			auto itFromObj = context.lexerStringMap.find("fromObject");
+			if (jsonClassInfo && itFromObj != context.lexerStringMap.end() &&
+			    jsonClassInfo->staticFunc.find(itFromObj->second) != jsonClassInfo->staticFunc.end()) {
+				return true;
+			}
+		}
+	}
+
 	auto itName = context.lexerStringMap.find(targetClass->getName(compile));
 	if (itName == context.lexerStringMap.end()) {
 		return false;
@@ -147,6 +175,68 @@ inline HasClassIdNode *tryImplicitConversion(in_func, ClassId targetClassId,
 	}
 
 	auto targetClass = compile.classes[targetClassId];
+
+	// @json class <-> Json bidirectional implicit conversion
+	if (!value->isNullable()) {
+		if (value->classId == DefaultClass::jsonClassId &&
+		    (targetClass->classFlags & ClassFlags::CLASS_IS_JSON)) {
+			auto itJsonToClass = context.lexerStringMap.find("jsonToClass");
+			auto itTargetName = context.lexerStringMap.find(targetClass->getName(compile));
+			if (itJsonToClass != context.lexerStringMap.end() &&
+			    itTargetName != context.lexerStringMap.end()) {
+				LexerStringId jsonToClassId = itJsonToClass->second;
+				auto git = context.genericFunctionMap.find(jsonToClassId);
+				if (git != context.genericFunctionMap.end() && !git->second.empty()) {
+					auto typeDecl = context.classDeclarationAllocator.push();
+					typeDecl->mode = ParserContext::mode;
+					typeDecl->line = line;
+					typeDecl->baseClassLexerStringId = itTargetName->second;
+					typeDecl->classId = targetClassId;
+					typeDecl->isGeneric = false;
+					typeDecl->isGenericDeclaration = false;
+					typeDecl->nullable = false;
+
+					auto inferredDecl = context.classDeclarationAllocator.push();
+					inferredDecl->mode = ParserContext::mode;
+					inferredDecl->line = line;
+					inferredDecl->baseClassLexerStringId = jsonToClassId;
+					inferredDecl->isGeneric = true;
+					inferredDecl->isGenericDeclaration = false;
+					inferredDecl->inputClassId.push_back(typeDecl);
+
+					std::string specializedName = inferredDecl->getName(in_data);
+					LexerStringId specializedNameId =
+					    context.createLexerStringIfNotExists(specializedName);
+
+					auto callNode = context.callNodePool.push(
+					    line, 0, contextCallClassId, nullptr, specializedNameId,
+					    std::vector<HasClassIdNode *>{value}, false, false, false);
+					callNode->inputGenericArguments = inferredDecl;
+					callNode->resolve(in_data);
+					auto opt = callNode->optimize(in_data);
+					return static_cast<HasClassIdNode *>(opt);
+				}
+			}
+		} else if (targetClassId == DefaultClass::jsonClassId &&
+		           value->classId != DefaultClass::nullClassId &&
+		           value->classId < compile.classes.size() &&
+		           compile.classes[value->classId] &&
+		           (compile.classes[value->classId]->classFlags & ClassFlags::CLASS_IS_JSON)) {
+			auto jsonClassInfo = context.classInfo[DefaultClass::jsonClassId];
+			auto itFromObj = context.lexerStringMap.find("fromObject");
+			if (jsonClassInfo && itFromObj != context.lexerStringMap.end() &&
+			    jsonClassInfo->staticFunc.find(itFromObj->second) != jsonClassInfo->staticFunc.end()) {
+				auto jsonClassAccess =
+				    context.classAccessPool.push(line, DefaultClass::jsonClassId);
+				auto callNode = context.callNodePool.push(
+				    line, 0, contextCallClassId, jsonClassAccess, itFromObj->second,
+				    std::vector<HasClassIdNode *>{value}, true, false, false);
+				callNode->resolve(in_data);
+				return static_cast<HasClassIdNode *>(callNode->optimize(in_data));
+			}
+		}
+	}
+
 	auto itName = context.lexerStringMap.find(targetClass->getName(compile));
 	if (itName == context.lexerStringMap.end()) {
 		return nullptr;

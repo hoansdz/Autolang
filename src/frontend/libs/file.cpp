@@ -4,6 +4,7 @@
 #include "file.hpp"
 #include "frontend/ACompiler.hpp"
 #include "shared/DefaultOperator.hpp"
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -88,7 +89,12 @@ AObject *constructor(NativeFuncInData) {
 	int64_t modeInt = args[1]->i;
 
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 
@@ -101,11 +107,14 @@ AObject *constructor(NativeFuncInData) {
 	bool requiresWrite = (modeInt == 1 || modeInt == 2 || modeInt == 3 || modeInt == 4 || modeInt == 5);
 
 	if (requiresRead && !notifier.vm->allowFileRead) {
-		notifier.throwException("SecurityError: File read operation is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File read operation is not allowed. Path: " + path);
 		return nullptr;
 	}
 	if (requiresWrite && !notifier.vm->allowFileWrite) {
-		notifier.throwException("SecurityError: File write operation is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File write operation is not allowed. Path: " +
+		    path);
 		return nullptr;
 	}
 
@@ -130,13 +139,17 @@ AObject *constructor(NativeFuncInData) {
 			cMode = "a+b";
 			break;
 		default:
-			notifier.throwException("Invalid FileMode");
+			notifier.throwException("Invalid FileMode: " +
+			                        std::to_string(modeInt) +
+			                        " (valid values: -1, 0..5)");
 			return nullptr;
 	}
 
 	FILE *fp = fopen(path.c_str(), cMode);
 	if (!fp) {
-		notifier.throwException("Cannot open file: " + path);
+		notifier.throwException("Cannot open file: " + path + " (mode: " +
+		                        cMode + ", reason: " + std::strerror(errno) +
+		                        ")");
 		return nullptr;
 	}
 
@@ -157,12 +170,18 @@ AObject *static_read_text(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	FILE *fp = fopen(path.c_str(), "rb");
 	if (!fp) {
-		notifier.throwException("Cannot open file: " + path);
+		notifier.throwException("Cannot open file: " + path + " (" +
+		                        std::strerror(errno) + ")");
 		return nullptr;
 	}
 	FSEEK(fp, 0, SEEK_END);
@@ -185,13 +204,19 @@ AObject *static_write_text(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	const std::string &text = args[1]->str->data;
 	FILE *fp = fopen(path.c_str(), "wb");
 	if (!fp) {
-		notifier.throwException("Cannot open file for writing: " + path);
+		notifier.throwException("Cannot open file for writing: " + path + " (" +
+		                        std::strerror(errno) + ")");
 		return nullptr;
 	}
 	if (!text.empty()) {
@@ -209,13 +234,19 @@ AObject *static_append_text(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	const std::string &text = args[1]->str->data;
 	FILE *fp = fopen(path.c_str(), "ab");
 	if (!fp) {
-		notifier.throwException("Cannot open file for appending: " + path);
+		notifier.throwException("Cannot open file for appending: " + path +
+		                        " (" + std::strerror(errno) + ")");
 		return nullptr;
 	}
 	if (!text.empty()) {
@@ -233,12 +264,18 @@ AObject *static_read_lines(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	FILE *fp = fopen(path.c_str(), "rb");
 	if (!fp) {
-		notifier.throwException("Cannot open file: " + path);
+		notifier.throwException("Cannot open file: " + path + " (" +
+		                        std::strerror(errno) + ")");
 		return nullptr;
 	}
 	ClassId classId = notifier.callFrame->func->returnId;
@@ -272,7 +309,7 @@ AObject *read_text(NativeFuncInData) {
 	}
 	auto handle = static_cast<AFileHandle *>(args[0]->data->data);
 	if (handle->isClosed) {
-		notifier.throwException("File is closed");
+		notifier.throwException("File is closed: " + handle->path);
 		return nullptr;
 	}
 	if (!handle->fp) {
@@ -300,12 +337,18 @@ AObject *static_read_bytes(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	FILE *fp = fopen(path.c_str(), "rb");
 	if (!fp) {
-		notifier.throwException("Cannot open file: " + path);
+		notifier.throwException("Cannot open file: " + path + " (" +
+		                        std::strerror(errno) + ")");
 		return nullptr;
 	}
 	FSEEK(fp, 0, SEEK_END);
@@ -327,7 +370,7 @@ AObject *read_bytes(NativeFuncInData) {
 	}
 	auto handle = static_cast<AFileHandle *>(args[0]->data->data);
 	if (handle->isClosed) {
-		notifier.throwException("File is closed");
+		notifier.throwException("File is closed: " + handle->path);
 		return nullptr;
 	}
 	if (!handle->fp) {
@@ -352,13 +395,19 @@ AObject *static_write_bytes(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	ABytes *b = args[1]->bytes;
 	FILE *fp = fopen(path.c_str(), "wb");
 	if (!fp) {
-		notifier.throwException("Cannot open file for writing: " + path);
+		notifier.throwException("Cannot open file for writing: " + path + " (" +
+		                        std::strerror(errno) + ")");
 		return nullptr;
 	}
 	if (b && b->size > 0) {
@@ -375,7 +424,7 @@ AObject *write_bytes(NativeFuncInData) {
 	}
 	auto handle = static_cast<AFileHandle *>(args[0]->data->data);
 	if (handle->isClosed) {
-		notifier.throwException("File is closed");
+		notifier.throwException("File is closed: " + handle->path);
 		return nullptr;
 	}
 	if (!handle->fp) {
@@ -398,7 +447,14 @@ AObject *copy_to(NativeFuncInData) {
 	std::string src = resolveFilePath(rawSrc, notifier);
 	std::string dst = resolveFilePath(rawDst, notifier);
 	if (!checkFilePathSecurity(src, notifier) || !checkFilePathSecurity(dst, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		const std::string &badPath =
+		    !checkFilePathSecurity(src, notifier) ? src : dst;
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + badPath +
+		    (badPath.length() > 512
+		         ? " (length " + std::to_string(badPath.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	bool overwrite = (argSize >= 3 && args[2]->type == DefaultClass::boolClassId) ? args[2]->b : false;
@@ -407,7 +463,8 @@ AObject *copy_to(NativeFuncInData) {
 	auto options = overwrite ? std::filesystem::copy_options::overwrite_existing : std::filesystem::copy_options::none;
 	std::filesystem::copy_file(src, dst, options, ec);
 	if (ec) {
-		notifier.throwException("Failed to copy file: " + ec.message());
+		notifier.throwException("Failed to copy file: " + ec.message() +
+		                        " (from '" + src + "' to '" + dst + "')");
 		return nullptr;
 	}
 	return args[1];
@@ -423,7 +480,14 @@ AObject *copy_recursively(NativeFuncInData) {
 	std::string src = resolveFilePath(rawSrc, notifier);
 	std::string dst = resolveFilePath(rawDst, notifier);
 	if (!checkFilePathSecurity(src, notifier) || !checkFilePathSecurity(dst, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		const std::string &badPath =
+		    !checkFilePathSecurity(src, notifier) ? src : dst;
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + badPath +
+		    (badPath.length() > 512
+		         ? " (length " + std::to_string(badPath.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	bool overwrite = (argSize >= 3 && args[2]->type == DefaultClass::boolClassId) ? args[2]->b : false;
@@ -433,7 +497,8 @@ AObject *copy_recursively(NativeFuncInData) {
 	if (overwrite) options |= std::filesystem::copy_options::overwrite_existing;
 	std::filesystem::copy(src, dst, options, ec);
 	if (ec) {
-		notifier.throwException("Failed to copy recursively: " + ec.message());
+		notifier.throwException("Failed to copy recursively: " + ec.message() +
+		                        " (from '" + src + "' to '" + dst + "')");
 		return nullptr;
 	}
 	return notifier.createBool(true);
@@ -452,12 +517,18 @@ AObject *for_each_line(NativeFuncInData) {
 	if (!fp) {
 		std::string path = resolveFilePath(handle->path, notifier);
 		if (!checkFilePathSecurity(path, notifier)) {
-			notifier.throwException("SecurityError: File path is not allowed.");
+			notifier.throwException(
+			    "SecurityError: File path is not allowed. Path: " + path +
+			    (path.length() > 512
+			         ? " (length " + std::to_string(path.length()) +
+			               " exceeds limit 512)"
+			         : ""));
 			return nullptr;
 		}
 		fp = fopen(path.c_str(), "rb");
 		if (!fp) {
-			notifier.throwException("Cannot open file: " + path);
+			notifier.throwException("Cannot open file: " + path + " (" +
+			                        std::strerror(errno) + ")");
 			return nullptr;
 		}
 		closeFp = true;
@@ -509,7 +580,7 @@ AObject *write(NativeFuncInData) {
 	}
 	auto handle = static_cast<AFileHandle *>(args[0]->data->data);
 	if (!handle->fp || handle->isClosed) {
-		notifier.throwException("File is closed");
+		notifier.throwException("File is closed: " + handle->path);
 		return nullptr;
 	}
 
@@ -548,7 +619,12 @@ AObject *exists(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	STAT_STRUCT stat_buf;
@@ -564,7 +640,12 @@ AObject *delete_file(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	bool success = (std::remove(path.c_str()) == 0);
@@ -606,14 +687,20 @@ AObject *get_absolute_path(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	std::error_code ec;
 	std::string absPath =
 	    std::filesystem::absolute(std::filesystem::path(path), ec).string();
 	if (ec) {
-		notifier.throwException("Invalid path: " + path);
+		notifier.throwException("Invalid path: " + path + " (" + ec.message() +
+		                        ")");
 		return nullptr;
 	}
 	return notifier.createString(absPath);
@@ -627,7 +714,12 @@ AObject *is_directory(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	STAT_STRUCT stat_buf;
@@ -648,7 +740,12 @@ AObject *is_file(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	STAT_STRUCT stat_buf;
@@ -669,7 +766,12 @@ AObject *get_all_files(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	ClassId arrayClassId = notifier.callFrame->func->returnId;
@@ -684,7 +786,7 @@ AObject *get_all_files(NativeFuncInData) {
 			if (ec) {
 				notifier.throwException(
 				    "Filesystem error while reading directory: " +
-				    ec.message());
+				    ec.message() + " ('" + path + "')");
 				return nullptr;
 			}
 			notifier.arrayAdd(newArr,
@@ -692,7 +794,8 @@ AObject *get_all_files(NativeFuncInData) {
 		}
 	} else {
 		if (ec) {
-			notifier.throwException("Filesystem error: " + ec.message());
+			notifier.throwException("Filesystem error: " + ec.message() +
+			                        " ('" + path + "')");
 		} else {
 			notifier.throwException("Path is not a valid directory: " + path);
 		}
@@ -735,7 +838,12 @@ AObject *get_size(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	STAT_STRUCT stat_buf;
@@ -745,7 +853,8 @@ AObject *get_size(NativeFuncInData) {
 	}
 
 	notifier.throwException(
-	    "Cannot get file size (might be a directory or not exist): " + path);
+	    "Cannot get file size (might be a directory or not exist): " + path +
+	    " (" + std::strerror(errno) + ")");
 	return nullptr;
 }
 
@@ -774,7 +883,12 @@ AObject *get_last_modified(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	STAT_STRUCT stat_buf;
@@ -783,7 +897,8 @@ AObject *get_last_modified(NativeFuncInData) {
 		return notifier.createInt(static_cast<int64_t>(stat_buf.st_mtime));
 	}
 
-	notifier.throwException("Cannot get last modified time for: " + path);
+	notifier.throwException("Cannot get last modified time for: " + path +
+	                        " (" + std::strerror(errno) + ")");
 	return nullptr;
 }
 
@@ -795,7 +910,12 @@ AObject *create_new_file(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	std::error_code ec;
@@ -818,7 +938,12 @@ AObject *make_dir(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	std::error_code ec;
@@ -834,7 +959,12 @@ AObject *delete_recursively(NativeFuncInData) {
 	const std::string &rawPath = extractPath(args[0]);
 	std::string path = resolveFilePath(rawPath, notifier);
 	if (!checkFilePathSecurity(path, notifier)) {
-		notifier.throwException("SecurityError: File path is not allowed.");
+		notifier.throwException(
+		    "SecurityError: File path is not allowed. Path: " + path +
+		    (path.length() > 512
+		         ? " (length " + std::to_string(path.length()) +
+		               " exceeds limit 512)"
+		         : ""));
 		return nullptr;
 	}
 	std::error_code ec;

@@ -61,7 +61,7 @@ inline AObject *string_constructor(NativeFuncInData) {
 			return notifier.createString(new AString(newStr, newSize));
 		}
 		default: {
-			notifier.throwException("Cannot create String");
+			notifier.throwException("Cannot create String with " + std::to_string(argSize) + " arguments (expected 0, 1, or 2)");
 			return nullptr;
 		}
 	}
@@ -74,7 +74,7 @@ inline AObject *str_get(NativeFuncInData) {
 	int64_t len = static_cast<int64_t>(str->charCount());
 
 	if (len == 0) {
-		notifier.throwException("Empty string");
+		notifier.throwException("Empty string (cannot access index " + std::to_string(pos) + ")");
 		return nullptr;
 	}
 
@@ -82,7 +82,7 @@ inline AObject *str_get(NativeFuncInData) {
 		pos += len;
 
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range");
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len - 1) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 
@@ -468,7 +468,7 @@ inline AObject *str_substr(NativeFuncInData) {
 	int64_t len = static_cast<int64_t>(str->charCount());
 
 	if (argSize < 2 || argSize > 3) {
-		notifier.throwException("substr expects 1 or 2 arguments");
+		notifier.throwException("substr expects 1 or 2 arguments, got " + std::to_string(argSize > 0 ? argSize - 1 : 0));
 		return nullptr;
 	}
 
@@ -478,7 +478,7 @@ inline AObject *str_substr(NativeFuncInData) {
 		from += len;
 
 	if (from < 0 || from > len) {
-		notifier.throwException("Index out of range");
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 
@@ -492,7 +492,7 @@ inline AObject *str_substr(NativeFuncInData) {
 	int64_t length = args[2]->i;
 
 	if (length < 0) {
-		notifier.throwException("Length cannot be negative");
+		notifier.throwException("Length cannot be negative: " + std::to_string(length));
 		return nullptr;
 	}
 
@@ -704,7 +704,7 @@ inline AObject *str_to_bool(NativeFuncInData) {
 		if (str->data[0] == '1') return DefaultClass::trueObject;
 		if (str->data[0] == '0') return DefaultClass::falseObject;
 	}
-	notifier.throwException("Cannot parse '" + std::string(str->data, str->size) + "' to 'Bool'");
+	notifier.throwException("Cannot parse '" + std::string(str->data, str->size) + "' to 'Bool' (expected 'true', 'false', '1', or '0')");
 	return nullptr;
 }
 
@@ -735,7 +735,7 @@ inline AObject *str_to_bool_or_null(NativeFuncInData) {
 inline AObject *str_to_char(NativeFuncInData) {
 	AString *str = args[0]->str;
 	if (str->size == 0) {
-		notifier.throwException("Cannot convert empty String to 'Char'");
+		notifier.throwException("Cannot convert empty String to 'Char' (length: 0)");
 		return nullptr;
 	}
 	size_t idx = 0;
@@ -1057,7 +1057,7 @@ inline AObject *str_step(NativeFuncInData) {
 	const std::string &s = args[0]->str->data;
 	int64_t stp = args[1]->i;
 	if (stp <= 0) {
-		notifier.throwException("Step must be positive, was " + std::to_string(stp));
+		notifier.throwException("Step must be positive, was " + std::to_string(stp) + " (expected > 0)");
 		return nullptr;
 	}
 	std::string res;
@@ -1729,7 +1729,7 @@ inline AObject *str_remove_range(NativeFuncInData) {
 	int64_t end = args[2]->i;
 	int64_t charLen = static_cast<int64_t>(str->charCount());
 	if (start < 0 || end < start || end > charLen) {
-		notifier.throwException("Index out of range");
+		notifier.throwException("Index out of range: start=" + std::to_string(start) + ", end=" + std::to_string(end) + " (valid range: 0.." + std::to_string(charLen) + ", length: " + std::to_string(charLen) + ")");
 		return nullptr;
 	}
 	size_t byteStart = str->byteOffsetOf(static_cast<size_t>(start));
@@ -1745,7 +1745,7 @@ inline AObject *str_replace_range(NativeFuncInData) {
 	const std::string &repl = args[3]->str->data;
 	int64_t charLen = static_cast<int64_t>(str->charCount());
 	if (start < 0 || end < start || end > charLen) {
-		notifier.throwException("Index out of range");
+		notifier.throwException("Index out of range: start=" + std::to_string(start) + ", end=" + std::to_string(end) + " (valid range: 0.." + std::to_string(charLen) + ", length: " + std::to_string(charLen) + ")");
 		return nullptr;
 	}
 	size_t byteStart = str->byteOffsetOf(static_cast<size_t>(start));
@@ -2348,7 +2348,7 @@ inline AObject *string_builder_get(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i));
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	return notifier.createChar(static_cast<uint8_t>(curContent->str->data[pos]));
@@ -2361,7 +2361,7 @@ inline AObject *string_builder_set(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i));
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string s(curContent->str->data, curContent->str->size);
@@ -2397,7 +2397,7 @@ inline AObject *string_builder_insert(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos > len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i));
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string valStr;
@@ -2433,7 +2433,7 @@ inline AObject *string_builder_delete_at(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i));
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string s(curContent->str->data, curContent->str->size);
@@ -2451,7 +2451,7 @@ inline AObject *string_builder_replace(NativeFuncInData) {
 	if (start < 0) start = 0;
 	if (end > len) end = len;
 	if (start > len || start > end) {
-		notifier.throwException("Index out of range");
+		notifier.throwException("Index out of range: start=" + std::to_string(start) + ", end=" + std::to_string(end) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string repStr = (argSize > 3 && args[3]) ? to_string(notifier, args[3]) : "";
@@ -2475,7 +2475,7 @@ inline AObject *string_builder_set_length(NativeFuncInData) {
 	auto curContent = self->member->data[0];
 	int64_t newLen = args[1]->i;
 	if (newLen < 0) {
-		notifier.throwException("Length cannot be negative");
+		notifier.throwException("Length cannot be negative: " + std::to_string(newLen));
 		return nullptr;
 	}
 	std::string s(curContent->str->data, curContent->str->size);
@@ -2495,7 +2495,7 @@ inline AObject *string_builder_substring(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (start < 0) start += len;
 	if (start < 0 || start > len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i));
+		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	int64_t end = len;
@@ -2503,7 +2503,7 @@ inline AObject *string_builder_substring(NativeFuncInData) {
 		end = args[2]->i;
 		if (end < 0) end += len;
 		if (end < start || end > len) {
-			notifier.throwException("Index out of range: " + std::to_string(args[2]->i));
+			notifier.throwException("Index out of range: " + std::to_string(args[2]->i) + " (start=" + std::to_string(start) + ", valid range: " + std::to_string(start) + ".." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 			return nullptr;
 		}
 	}
@@ -2814,7 +2814,7 @@ inline AObject *str_group_by(NativeFuncInData) {
 
 inline AObject *str_join(NativeFuncInData) {
 	if (argSize < 2 || !args[1] || !(args[1]->flags & AObject::Flags::OBJ_IS_ARRAY)) {
-		notifier.throwException("String.join: expected an Array");
+		notifier.throwException("String.join: expected an Array, got " + (argSize >= 2 && args[1] ? notifier.getClassName(args[1]->type) : std::string("none")));
 		return nullptr;
 	}
 	AObject *callArgs[2] = {args[1], args[0]};
@@ -2823,7 +2823,7 @@ inline AObject *str_join(NativeFuncInData) {
 
 inline AObject *str_count_str(NativeFuncInData) {
 	if (argSize < 2 || !args[1] || args[1]->type != DefaultClass::stringClassId) {
-		notifier.throwException("String.count: expected a String");
+		notifier.throwException("String.count: expected a String, got " + (argSize >= 2 && args[1] ? notifier.getClassName(args[1]->type) : std::string("none")));
 		return nullptr;
 	}
 	const std::string &s = args[0]->str->data;
@@ -2862,7 +2862,7 @@ inline AObject *str_capitalize(NativeFuncInData) {
 inline AObject *str_char_code(NativeFuncInData) {
 	AString *str = args[0]->str;
 	if (str->size == 0) {
-		notifier.throwException("ord: empty string");
+		notifier.throwException("ord: empty string (length: 0)");
 		return nullptr;
 	}
 	size_t idx = 0;

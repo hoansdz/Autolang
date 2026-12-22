@@ -11,7 +11,7 @@ Executing AI-generated Python or JavaScript exposes dynamic runtimes with ambien
 Autolang bridges this gap through two architectural pillars:
 
 - **Surface Match with Kotlin:** Adopts syntax patterns language models are already familiar with (`val`, `var`, `if/else`, `when`, `?.`, `arrayOf()`). LLMs generate valid orchestration code on the first attempt (maximizing Pass@1) without requiring specialized prompting or fine-tuning.
-- **Intentional Scope:** Deliberately omits human-scale architectural constructs (interfaces, reflection, deep inheritance, coroutines). Restricting the grammar strictly to workflow control flow eliminates failure surfaces, prevents over-engineering, and minimizes syntax drift.
+- **Intentional Scope:** Deliberately omits human-scale architectural constructs (interfaces, runtime reflection inside scripts, deep inheritance, coroutines). Compiler-side static reflection APIs (`getLibraries`, `getClasses`, `getFunctions`, `checkScript`, `typeOf`, `scopeAt`) remain available to the host. Restricting the script grammar strictly to workflow control flow eliminates failure surfaces, prevents over-engineering, and minimizes syntax drift.
 
 ---
 
@@ -54,6 +54,7 @@ With Autolang:
 - Opcode execution limits to prevent infinite loops
 - First-class null safety (`?.`, `??`, `!`)
 - Declarative host bindings via `@native` and `@js_object` annotations
+- `@json` annotation (contextual keyword after `@`; variable name `json` remains valid) for concrete classes with compile-time field validation and automatic bidirectional `@json class <-> Json` conversion (`Json.fromObject` / `jsonToClass<T>`) when `@import("std/json")` is active
 
 ---
 
@@ -145,3 +146,10 @@ npm install autolang-compiler
 
 Comprehensive documentation, architectural specifications, and interactive playground:
 https://autolang.vercel.app/docs
+
+Repository AI coding references:
+- `docs/ai/AUTOLANG_AGENT_GUIDE.md` - Verified idioms and stdlib usage patterns
+- `docs/ai/AUTOLANG_QUICK_REFERENCE.md` - Condensed syntax and API reference
+- `docs/ai/FEATURE_MATRIX.md` - Feature support matrix
+- `docs/ai/KNOWN_LIMITATIONS.md` - Verified limitations and workarounds
+- `docs/ai/AUTOLANG_AUDIT_REPORT.md` - Compiler, runtime, and stdlib audit report

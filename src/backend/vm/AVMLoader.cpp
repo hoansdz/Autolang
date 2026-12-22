@@ -109,9 +109,12 @@ void AVM::restart() {
 
 std::pair<uint32_t, const char *> AVM::searchMainLine(Function *func,
                                                       uint32_t opcodeIndex) {
-	int i = 1;
+	if (data.allMainFunctionOpcodeLines.empty()) {
+		return {0, func && func->path ? func->path : ""};
+	}
+	size_t i = 1;
 	while (i < data.allMainFunctionOpcodeLines.size() &&
-	       data.allMainFunctionOpcodeLines[i].opcodeIndex < opcodeIndex) {
+	       data.allMainFunctionOpcodeLines[i].opcodeIndex <= opcodeIndex) {
 		// std::cerr << data.allMainFunctionOpcodeLines[i].opcodeIndex << " "
 		//           << data.allMainFunctionOpcodeLines[i].path << ":"
 		//           << data.allMainFunctionOpcodeLines[i].line << "\n";

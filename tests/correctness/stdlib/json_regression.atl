@@ -1,0 +1,114 @@
+@import("std/json")
+
+class JsonAddr {
+    lateinit val city: String
+    lateinit val zip: Int
+}
+
+class JsonOrderItem {
+    lateinit val id: Int
+    lateinit val name: String
+    lateinit val price: Int
+    lateinit val createdAt: Int
+    lateinit val note: String?
+    lateinit val address: JsonAddr
+}
+
+fun consumeJsonPayload(payload: String): Int {
+    return payload.length()
+}
+
+fun testJsonRegression() {
+    // 1. decodeArrayFromString<Class> trực tiếp không cần tái tạo object + nested object + Unicode/tiếng Việt + epoch ms + nullable + unknown field
+    val rawOrders = "[{\"id\":1,\"name\":\"Cà phê sữa đá\",\"price\":35000,\"createdAt\":1735689600123,\"note\":\"Ít đường\",\"unknownField\":\"ignored\",\"address\":{\"city\":\"Hồ Chí Minh\",\"zip\":70000}},{\"id\":2,\"name\":\"Phở bò tái\",\"price\":65000,\"createdAt\":1735776000456,\"note\":null,\"extra\":999,\"address\":{\"city\":\"Hà Nội\",\"zip\":10000}}]"
+    val orders: Array<JsonOrderItem> = Json.decodeArrayFromString<JsonOrderItem>(rawOrders)
+    assert(orders.size() == 2)
+    assert(orders[0].id == 1)
+    assert(orders[0].name == "Cà phê sữa đá")
+    assert(orders[0].price == 35000)
+    assert(orders[0].createdAt == 1735689600123)
+    assert(orders[0].note == "Ít đường")
+    assert(orders[0].address.city == "Hồ Chí Minh")
+    assert(orders[0].address.zip == 70000)
+    assert(orders[1].id == 2)
+    assert(orders[1].name == "Phở bò tái")
+    assert(orders[1].note == null)
+    assert(orders[1].address.city == "Hà Nội")
+
+    // 2. encodeToString truyền thẳng vào hàm & round-trip
+    val encodedLen = consumeJsonPayload(Json.encodeToString(orders))
+    assert(encodedLen > 0)
+
+    val roundTripJson = Json.encodeToString(orders)
+    val decodedAgain = Json.decodeArrayFromString<JsonOrderItem>(roundTripJson)
+    assert(decodedAgain.size() == 2)
+    assert(decodedAgain[0].name == "Cà phê sữa đá")
+    assert(decodedAgain[0].createdAt == 1735689600123)
+    assert(decodedAgain[0].address.city == "Hồ Chí Minh")
+    assert(decodedAgain[1].note == null)
+
+    // 3. encodeToString với tham số indent mặc định và tường minh
+    val compact = Json.encodeToString(orders[0])
+    assert(compact.indexOf("\n") == -1)
+    val pretty = Json.encodeToString(orders[0], 2)
+    assert(pretty.indexOf("\n") != -1)
+    assert(pretty.indexOf("  \"name\":") != -1 || pretty.indexOf("  \"id\":") != -1)
+
+    val topLevelPretty = encodeToString(orders[1], 4)
+    assert(topLevelPretty.indexOf("\n") != -1)
+
+    // 4. decodeFromString với primitive và Array<Int> ở gốc
+    val rootInt: Int = Json.decodeFromString<Int>("42")
+    assert(rootInt == 42)
+    val rootFloat: Float = Json.decodeFromString<Float>("3.25")
+    assert(rootFloat == 3.25)
+    val rootBool: Bool = Json.decodeFromString<Bool>("true")
+    assert(rootBool == true)
+    val rootStr: String = Json.decodeFromString<String>("\"Xin chào\"")
+    assert(rootStr == "Xin chào")
+    val rootIntArr: Array<Int> = Json.decodeFromString<Array<Int>>("[10, 20, 30]")
+    assert(rootIntArr.size() == 3)
+    assert(rootIntArr[0] == 10)
+    assert(rootIntArr[2] == 30)
+
+    // 5. Invalid JSON giữ chi tiết lỗi cú pháp từ nlohmann::json::parse
+    var gotParseErr = false
+    try {
+        val bad: Int = Json.decodeFromString<Int>("{invalid_json")
+        assert(bad == 0)
+    } catch (e) {
+        gotParseErr = true
+        val msg = e.message
+        assert(msg.indexOf("JSON Parse Error:") != -1)
+        assert(msg != "Invalid JSON format")
+    }
+    assert(gotParseErr)
+
+    var gotArrParseErr = false
+    try {
+        val badArr = Json.decodeArrayFromString<JsonOrderItem>("[{broken")
+        assert(badArr.size() == 0)
+    } catch (e) {
+        gotArrParseErr = true
+        assert(e.message.indexOf("JSON Parse Error:") != -1)
+    }
+    assert(gotArrParseErr)
+
+    // 6. Thiếu trường bắt buộc (non-nullable) ném lỗi ghi rõ class, tên trường và kiểu mong đợi
+    var gotMissingFieldErr = false
+    try {
+        val missing = Json.decodeFromString<JsonAddr>("{\"city\":\"Đà Nẵng\"}")
+        assert(missing.zip == 0)
+    } catch (e) {
+        gotMissingFieldErr = true
+        val msg = e.message
+        assert(msg.indexOf("JsonAddr") != -1)
+        assert(msg.indexOf("zip") != -1)
+        assert(msg.indexOf("Int") != -1)
+    }
+    assert(gotMissingFieldErr)
+
+    println("Passed ${__FUNC__}")
+}
+
+testJsonRegression()

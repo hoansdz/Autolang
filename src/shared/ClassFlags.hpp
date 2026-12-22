@@ -17,6 +17,7 @@ enum ClassFlags : uint32_t {
 	CLASS_PY_OBJECT = 1u << 5,
 #endif
 	CLASS_HOST_OBJECT = 1u << 6,
+	CLASS_IS_JSON = 1u << 7,
 };
 
 }

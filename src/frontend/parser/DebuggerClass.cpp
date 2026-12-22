@@ -59,6 +59,9 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 		classFlags |= ClassFlags::CLASS_HOST_OBJECT;
 		classFlags |= ClassFlags::CLASS_NO_CONSTRUCTOR;
 	}
+	if (context.annotationFlags & AnnotationFlags::AN_JSON) {
+		classFlags |= ClassFlags::CLASS_IS_JSON;
+	}
 	std::string currentDescription;
 	if (context.annotationFlags & AnnotationFlags::AN_DESCRIPTION) {
 		auto &descToken =
@@ -371,6 +374,11 @@ void loadConstructor(in_func, size_t &i) {
 		throw ParserError(firstLine,
 		                  "@no_extends is only supported on classes", ""
 		                  "Remove @no_extends from constructor declaration");
+	}
+	if (context.annotationFlags & AnnotationFlags::AN_JSON) {
+		throw ParserError(firstLine,
+		                  "@json is only supported on classes", ""
+		                  "Remove @json from constructor declaration");
 	}
 	if (context.annotationFlags & AnnotationFlags::AN_NATIVE) {
 		throw ParserError(firstLine,

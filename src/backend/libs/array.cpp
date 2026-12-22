@@ -65,7 +65,8 @@ AObject *add(NativeFuncInData) {
 			newMax = maxCapacity;
 		}
 		if (newMax == oldMax) {
-			notifier.throwException("Array.add: maximum capacity exceeded3");
+			notifier.throwException("Array.add: maximum capacity exceeded (" +
+			                        std::to_string(maxCapacity) + ")");
 			return nullptr;
 		}
 		int64_t delta = static_cast<int64_t>((newMax - oldMax) * 8);
@@ -108,14 +109,16 @@ AObject *remove(NativeFuncInData) {
 	auto array = obj->array;
 
 	if (args[1]->type != Autolang::DefaultClass::intClassId) {
-		notifier.throwException("Array.remove: index must be Int");
+		notifier.throwException("Array.remove: index must be Int, got " +
+		                        notifier.getClassName(args[1]->type));
 		return nullptr;
 	}
 	int index = static_cast<int64_t>(args[1]->i);
 
 	if (index < 0 || index >= array->size) {
 		notifier.throwException("Array.remove: index out of range: " +
-		                        std::to_string(index));
+		                        std::to_string(index) + " (size: " +
+		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 
@@ -164,13 +167,16 @@ AObject *reserve(NativeFuncInData) {
 	    static_cast<int64_t>(std::numeric_limits<uint32_t>::max());
 
 	if (capacity < 0) {
-		notifier.throwException("Array.reserve: capacity must be non-negative");
+		notifier.throwException(
+		    "Array.reserve: capacity must be non-negative, got " +
+		    std::to_string(capacity));
 		return nullptr;
 	}
 
 	if (capacity > maxCapacity) {
 		notifier.throwException(
-		    "Array.reserve: capacity exceeds maximum supported size (" +
+		    "Array.reserve: capacity " + std::to_string(capacity) +
+		    " exceeds maximum supported size (" +
 		    std::to_string(maxCapacity) + ")");
 		return nullptr;
 	}
@@ -196,7 +202,9 @@ AObject *insert(NativeFuncInData) {
 	AObject *value = args[2];
 
 	if (index < 0 || index > array->size) {
-		notifier.throwException("Array.insert: index out of range");
+		notifier.throwException("Array.insert: index out of range: " +
+		                        std::to_string(index) + " (valid range: 0.." +
+		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 
@@ -927,14 +935,16 @@ AObject *get(NativeFuncInData) {
 	auto array = obj->array;
 
 	if (args[1]->type != Autolang::DefaultClass::intClassId) {
-		notifier.throwException("Array.get: index must be Int");
+		notifier.throwException("Array.get: index must be Int, got " +
+		                        notifier.getClassName(args[1]->type));
 		return nullptr;
 	}
 	int index = static_cast<int64_t>(args[1]->i);
 
 	if (index < 0 || index >= array->size) {
 		notifier.throwException("Array.get: index out of range: " +
-		                        std::to_string(index));
+		                        std::to_string(index) + " (size: " +
+		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 
@@ -962,14 +972,16 @@ AObject *set(NativeFuncInData) {
 	auto array = obj->array;
 
 	if (args[1]->type != Autolang::DefaultClass::intClassId) {
-		notifier.throwException("Array.set: index must be Int");
+		notifier.throwException("Array.set: index must be Int, got " +
+		                        notifier.getClassName(args[1]->type));
 		return nullptr;
 	}
 	int index = static_cast<int64_t>(args[1]->i);
 
 	if (index < 0 || index >= array->size) {
 		notifier.throwException("Array.set: index out of range: " +
-		                        std::to_string(index));
+		                        std::to_string(index) + " (size: " +
+		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 
@@ -3521,12 +3533,15 @@ AObject *remove_at(NativeFuncInData) {
 	auto obj = args[0];
 	auto array = obj->array;
 	if (args[1]->type != DefaultClass::intClassId) {
-		notifier.throwException("Array.removeAt: index must be Int");
+		notifier.throwException("Array.removeAt: index must be Int, got " +
+		                        notifier.getClassName(args[1]->type));
 		return nullptr;
 	}
 	int64_t index = args[1]->i;
 	if (index < 0 || static_cast<size_t>(index) >= array->size) {
-		notifier.throwException("Array.removeAt: index out of range: " + std::to_string(index));
+		notifier.throwException("Array.removeAt: index out of range: " +
+		                        std::to_string(index) + " (size: " +
+		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 	AObject *removedItem = getItem(notifier, array, static_cast<size_t>(index));
@@ -3567,7 +3582,10 @@ AObject *add_all(NativeFuncInData) {
 	if (argSize == 2) {
 		auto otherArr = args[1];
 		if (!otherArr || !(otherArr->flags & AObject::Flags::OBJ_IS_ARRAY)) {
-			notifier.throwException("Array.addAll: expected Array argument");
+			notifier.throwException(
+			    "Array.addAll: expected Array argument, got " +
+			    (otherArr ? notifier.getClassName(otherArr->type)
+			              : std::string("null")));
 			return nullptr;
 		}
 		auto otherArray = otherArr->array;
@@ -3581,12 +3599,18 @@ AObject *add_all(NativeFuncInData) {
 	} else if (argSize >= 3) {
 		int64_t index = args[1]->i;
 		if (index < 0 || static_cast<size_t>(index) > array->size) {
-			notifier.throwException("Array.addAll: index out of range");
+			notifier.throwException("Array.addAll: index out of range: " +
+			                        std::to_string(index) +
+			                        " (valid range: 0.." +
+			                        std::to_string(array->size) + ")");
 			return nullptr;
 		}
 		auto otherArr = args[2];
 		if (!otherArr || !(otherArr->flags & AObject::Flags::OBJ_IS_ARRAY)) {
-			notifier.throwException("Array.addAll: expected Array argument");
+			notifier.throwException(
+			    "Array.addAll: expected Array argument, got " +
+			    (otherArr ? notifier.getClassName(otherArr->type)
+			              : std::string("null")));
 			return nullptr;
 		}
 		auto otherArray = otherArr->array;
@@ -3899,11 +3923,15 @@ AObject *windowed(NativeFuncInData) {
 	bool partialWindows = (argSize >= 4 && args[3]->type == DefaultClass::boolClassId) ? args[3]->b : false;
 
 	if (size <= 0) {
-		notifier.throwException("Array.windowed: size must be greater than 0");
+		notifier.throwException(
+		    "Array.windowed: size must be greater than 0, got " +
+		    std::to_string(size));
 		return nullptr;
 	}
 	if (step <= 0) {
-		notifier.throwException("Array.windowed: step must be greater than 0");
+		notifier.throwException(
+		    "Array.windowed: step must be greater than 0, got " +
+		    std::to_string(step));
 		return nullptr;
 	}
 
@@ -4362,7 +4390,9 @@ AObject *chunked_transform(NativeFuncInData) {
 	ClassId elemClassId = getArrayGenericKey(notifier, returnId);
 	auto result = notifier.createArray(returnId, elemClassId);
 	if (chunkSize <= 0) {
-		notifier.throwException("Array.chunked: size must be greater than 0");
+		notifier.throwException(
+		    "Array.chunked: size must be greater than 0, got " +
+		    std::to_string(chunkSize));
 		return nullptr;
 	}
 	int64_t sz = static_cast<int64_t>(array->size);
@@ -4393,11 +4423,15 @@ AObject *windowed_transform(NativeFuncInData) {
 	auto transform = args[argSize - 1];
 
 	if (size <= 0) {
-		notifier.throwException("Array.windowed: size must be greater than 0");
+		notifier.throwException(
+		    "Array.windowed: size must be greater than 0, got " +
+		    std::to_string(size));
 		return nullptr;
 	}
 	if (step <= 0) {
-		notifier.throwException("Array.windowed: step must be greater than 0");
+		notifier.throwException(
+		    "Array.windowed: step must be greater than 0, got " +
+		    std::to_string(step));
 		return nullptr;
 	}
 

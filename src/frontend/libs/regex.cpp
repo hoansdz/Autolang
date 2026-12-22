@@ -42,7 +42,7 @@ AObject *constructor(NativeFuncInData) {
 		return notifier.createNativeData(classId, handle, destroyRegex);
 	} catch (const std::regex_error &e) {
 		notifier.throwException(std::string("Invalid Regex Pattern: ") +
-		                        e.what());
+		                        e.what() + " (pattern: '" + pattern + "')");
 		return nullptr;
 	}
 }
@@ -50,7 +50,9 @@ AObject *constructor(NativeFuncInData) {
 #define GET_VALID_REGEX_OR_RETURN_NULL(handle_ptr, re_var)                     \
 	auto handle = static_cast<ARegexHandle *>(handle_ptr);                     \
 	if (!handle) {                                                             \
-		notifier.throwException("Regex instance is null or uninitialized");    \
+		notifier.throwException(                                               \
+		    "Regex instance is null or uninitialized (in Regex." +             \
+		    std::string(__func__) + ")");                                      \
 		return nullptr;                                                        \
 	}                                                                          \
 	std::regex &re_var = handle->re;
@@ -58,7 +60,8 @@ AObject *constructor(NativeFuncInData) {
 AObject *get_pattern(NativeFuncInData) {
 	auto handle = static_cast<ARegexHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Regex instance is null or uninitialized");
+		notifier.throwException(
+		    "Regex instance is null or uninitialized (in Regex.getPattern)");
 		return nullptr;
 	}
 	return notifier.createString(handle->pattern);
@@ -215,7 +218,8 @@ AObject *create_regex_direct(NativeFuncInData) {
 		notifier.addManagedMemory(128);
 		return notifier.createNativeData(classId, handle, destroyRegex);
 	} catch (const std::regex_error &e) {
-		notifier.throwException(std::string("Invalid Regex Pattern: ") + e.what());
+		notifier.throwException(std::string("Invalid Regex Pattern: ") +
+		                        e.what() + " (pattern: '" + pattern + "')");
 		return nullptr;
 	}
 }
@@ -226,7 +230,9 @@ AObject *static_is_match(NativeFuncInData) {
 	try {
 		return notifier.createBool(std::regex_search(text, std::regex(pattern)));
 	} catch (const std::regex_error &e) {
-		notifier.throwException(std::string("Invalid Regex Pattern: ") + e.what());
+		notifier.throwException(std::string("Invalid Regex Pattern: ") +
+		                        e.what() + " (pattern: '" + pattern +
+		                        "', in Regex.isMatch)");
 		return nullptr;
 	}
 }
@@ -239,7 +245,9 @@ AObject *static_replace(NativeFuncInData) {
 		std::string result = std::regex_replace(text, std::regex(pattern), replacement);
 		return notifier.createString(result);
 	} catch (const std::regex_error &e) {
-		notifier.throwException(std::string("Invalid Regex Pattern: ") + e.what());
+		notifier.throwException(std::string("Invalid Regex Pattern: ") +
+		                        e.what() + " (pattern: '" + pattern +
+		                        "', in Regex.replace)");
 		return nullptr;
 	}
 }

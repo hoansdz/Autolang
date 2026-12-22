@@ -327,7 +327,10 @@ AObject *divide(NativeFuncInData) {
 	    notifier.vm->data.classes[obj2->type]->getName(notifier.vm->data));
 	return nullptr;
 divideByZero:;
-	notifier.throwException("Cannot divide by zero");
+	notifier.throwException(
+	    "Cannot divide by zero in / operation between " +
+	    notifier.vm->data.classes[obj1->type]->getName(notifier.vm->data) + " and " +
+	    notifier.vm->data.classes[obj2->type]->getName(notifier.vm->data));
 	return nullptr;
 }
 
@@ -410,7 +413,10 @@ AObject *mod(NativeFuncInData) {
 	    notifier.vm->data.classes[obj2->type]->getName(notifier.vm->data));
 	return nullptr;
 divideByZero:;
-	notifier.throwException("Cannot divide by zero");
+	notifier.throwException(
+	    "Cannot divide by zero in % operation between " +
+	    notifier.vm->data.classes[obj1->type]->getName(notifier.vm->data) + " and " +
+	    notifier.vm->data.classes[obj2->type]->getName(notifier.vm->data));
 	return nullptr;
 }
 

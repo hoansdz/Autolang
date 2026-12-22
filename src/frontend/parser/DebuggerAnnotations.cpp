@@ -176,6 +176,18 @@ void loadAnnotations(in_func, size_t &i) {
 			--i;
 			break;
 		}
+		case Lexer::TokenType::JSON: {
+			context.annotationFlags |= AnnotationFlags::AN_JSON;
+			if (!nextToken(&token, context.tokens, i)) {
+				--i;
+				throw ParserError(
+				    context.tokens[i].line,
+				    "@json must be followed by a class", "Correct "
+				    "syntax is '@json class A { }'");
+			}
+			--i;
+			break;
+		}
 		case Lexer::TokenType::IMPORT: {
 			if (!nextTokenSameLine(&token, context.tokens, i, firstLine) ||
 			    !expect(token, Lexer::TokenType::LPAREN)) {

@@ -17,7 +17,8 @@ namespace bytes {
 AObject *alloc_bytes(NativeFuncInData) {
 	int64_t size = args[0]->i;
 	if (size < 0) {
-		notifier.throwException("Bytes size cannot be negative");
+		notifier.throwException("Bytes size cannot be negative: got " +
+		                        std::to_string(size) + " (expected >= 0)");
 		return nullptr;
 	}
 	return notifier.createBytes(size);
@@ -64,7 +65,13 @@ AObject *get(NativeFuncInData) {
 	int64_t index = args[1]->i;
 
 	if (index < 0 || index >= b->size) {
-		notifier.throwException("Bytes Index out of bounds");
+		notifier.throwException("Bytes Index out of bounds: index=" +
+		                        std::to_string(index) + ", size=" +
+		                        std::to_string(b->size) +
+		                        (b->size > 0
+		                             ? " (valid range: 0.." +
+		                                   std::to_string(b->size - 1) + ")"
+		                             : " (bytes is empty)"));
 		return nullptr;
 	}
 
@@ -77,7 +84,13 @@ AObject *set(NativeFuncInData) {
 	uint8_t value = static_cast<uint8_t>(args[2]->i);
 
 	if (index < 0 || index >= b->size) {
-		notifier.throwException("Bytes Index out of bounds");
+		notifier.throwException("Bytes Index out of bounds: index=" +
+		                        std::to_string(index) + ", size=" +
+		                        std::to_string(b->size) +
+		                        (b->size > 0
+		                             ? " (valid range: 0.." +
+		                                   std::to_string(b->size - 1) + ")"
+		                             : " (bytes is empty)"));
 		return nullptr;
 	}
 
@@ -122,11 +135,17 @@ AObject *copy_from(NativeFuncInData) {
 	int64_t length = args[4]->i;
 
 	if (srcOffset < 0 || srcOffset + length > src->size) {
-		notifier.throwException("Source bounds out of range");
+		notifier.throwException("Source bounds out of range: srcOffset=" +
+		                        std::to_string(srcOffset) + ", length=" +
+		                        std::to_string(length) + ", srcSize=" +
+		                        std::to_string(src->size));
 		return nullptr;
 	}
 	if (destOffset < 0 || destOffset + length > dest->size) {
-		notifier.throwException("Destination bounds out of range");
+		notifier.throwException("Destination bounds out of range: destOffset=" +
+		                        std::to_string(destOffset) + ", length=" +
+		                        std::to_string(length) + ", destSize=" +
+		                        std::to_string(dest->size));
 		return nullptr;
 	}
 	if (length > 0) {
@@ -279,7 +298,10 @@ AObject *read_int64_le(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 
@@ -296,7 +318,10 @@ AObject *write_int64_le(NativeFuncInData) {
 	int64_t value = args[2]->i;
 
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 
@@ -311,7 +336,10 @@ AObject *read_float_le(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 
@@ -450,7 +478,10 @@ AObject *read_int32_be(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 
 	if (offset < 0 || offset + 4 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=4, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 
@@ -465,7 +496,10 @@ AObject *write_int32_be(NativeFuncInData) {
 	int64_t value = args[2]->i;
 
 	if (offset < 0 || offset + 4 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=4, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 
@@ -482,7 +516,10 @@ AObject *xor_with(NativeFuncInData) {
 	int64_t length = args[2]->i;
 
 	if (length < 0 || length > dest->size || length > src->size) {
-		notifier.throwException("XOR length out of bounds");
+		notifier.throwException("XOR length out of bounds: length=" +
+		                        std::to_string(length) + ", destSize=" +
+		                        std::to_string(dest->size) + ", srcSize=" +
+		                        std::to_string(src->size));
 		return nullptr;
 	}
 
@@ -496,7 +533,8 @@ AObject *copy_of(NativeFuncInData) {
 	ABytes *b = args[0]->bytes;
 	int64_t newSize = (argSize >= 2 && args[1]->type == DefaultClass::intClassId) ? args[1]->i : b->size;
 	if (newSize < 0) {
-		notifier.throwException("Negative size for copyOf");
+		notifier.throwException("Negative size for copyOf: got " +
+		                        std::to_string(newSize) + " (expected >= 0)");
 		return nullptr;
 	}
 	AObject *newObj = notifier.createBytes(newSize);
@@ -516,7 +554,11 @@ AObject *copy_of_range(NativeFuncInData) {
 	int64_t from = args[1]->i;
 	int64_t to = args[2]->i;
 	if (from < 0 || from > to || to > b->size) {
-		notifier.throwException("Index out of bounds in copyOfRange");
+		notifier.throwException("Index out of bounds in copyOfRange: from=" +
+		                        std::to_string(from) + ", to=" +
+		                        std::to_string(to) + ", size=" +
+		                        std::to_string(b->size) +
+		                        " (expected 0 <= from <= to <= size)");
 		return nullptr;
 	}
 	int64_t newSize = to - from;
@@ -613,7 +655,10 @@ AObject *read_int16_le(NativeFuncInData) {
 	ABytes *b = args[0]->bytes;
 	int64_t offset = args[1]->i;
 	if (offset < 0 || offset + 2 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=2, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	int16_t result = static_cast<int16_t>(b->data[offset] | (b->data[offset + 1] << 8));
@@ -625,7 +670,10 @@ AObject *write_int16_le(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 	int64_t value = args[2]->i;
 	if (offset < 0 || offset + 2 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=2, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	b->data[offset] = value & 0xFF;
@@ -637,7 +685,10 @@ AObject *read_int16_be(NativeFuncInData) {
 	ABytes *b = args[0]->bytes;
 	int64_t offset = args[1]->i;
 	if (offset < 0 || offset + 2 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=2, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	int16_t result = static_cast<int16_t>((b->data[offset] << 8) | b->data[offset + 1]);
@@ -649,7 +700,10 @@ AObject *write_int16_be(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 	int64_t value = args[2]->i;
 	if (offset < 0 || offset + 2 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=2, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	b->data[offset] = (value >> 8) & 0xFF;
@@ -661,7 +715,10 @@ AObject *read_int32_le(NativeFuncInData) {
 	ABytes *b = args[0]->bytes;
 	int64_t offset = args[1]->i;
 	if (offset < 0 || offset + 4 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=4, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	int32_t result = static_cast<int32_t>(b->data[offset] | (b->data[offset + 1] << 8) |
@@ -674,7 +731,10 @@ AObject *write_int32_le(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 	int64_t value = args[2]->i;
 	if (offset < 0 || offset + 4 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=4, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	b->data[offset] = value & 0xFF;
@@ -688,7 +748,10 @@ AObject *read_int64_be(NativeFuncInData) {
 	ABytes *b = args[0]->bytes;
 	int64_t offset = args[1]->i;
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	int64_t result = 0;
@@ -703,7 +766,10 @@ AObject *write_int64_be(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 	int64_t value = args[2]->i;
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	for (int i = 0; i < 8; ++i) {
@@ -716,7 +782,10 @@ AObject *read_float_be(NativeFuncInData) {
 	ABytes *b = args[0]->bytes;
 	int64_t offset = args[1]->i;
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Read out of bounds");
+		notifier.throwException("Read out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	uint64_t rawValue = 0;
@@ -733,7 +802,10 @@ AObject *write_float_le(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 	double val = (args[2]->type == DefaultClass::floatClassId) ? args[2]->f : static_cast<double>(args[2]->i);
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	uint64_t rawValue;
@@ -749,7 +821,10 @@ AObject *write_float_be(NativeFuncInData) {
 	int64_t offset = args[1]->i;
 	double val = (args[2]->type == DefaultClass::floatClassId) ? args[2]->f : static_cast<double>(args[2]->i);
 	if (offset < 0 || offset + 8 > b->size) {
-		notifier.throwException("Write out of bounds");
+		notifier.throwException("Write out of bounds: offset=" +
+		                        std::to_string(offset) +
+		                        ", required=8, size=" +
+		                        std::to_string(b->size));
 		return nullptr;
 	}
 	uint64_t rawValue;
@@ -771,7 +846,10 @@ AObject *from_array(NativeFuncInData) {
 		for (size_t i = 0; i < arr->size; ++i) {
 			int64_t val = arr->intData[i];
 			if (val < -128 || val > 255) {
-				notifier.throwException("Byte value out of range: " + std::to_string(val));
+				notifier.throwException("Byte value out of range: " +
+				                        std::to_string(val) + " at index " +
+				                        std::to_string(i) +
+				                        " (valid range: -128..255)");
 				return nullptr;
 			}
 			obj->bytes->data[i] = static_cast<uint8_t>(val);
@@ -781,7 +859,10 @@ AObject *from_array(NativeFuncInData) {
 			if (arr->objData[i]) {
 				int64_t val = arr->objData[i]->i;
 				if (val < -128 || val > 255) {
-					notifier.throwException("Byte value out of range: " + std::to_string(val));
+					notifier.throwException("Byte value out of range: " +
+				                        std::to_string(val) + " at index " +
+				                        std::to_string(i) +
+				                        " (valid range: -128..255)");
 					return nullptr;
 				}
 				obj->bytes->data[i] = static_cast<uint8_t>(val);

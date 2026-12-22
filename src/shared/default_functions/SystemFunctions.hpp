@@ -24,11 +24,15 @@ inline AObject *assert_(NativeFuncInData) {
 		    args[1]->str) {
 			notifier.throwException(std::string(args[1]->str->data));
 		} else {
-			notifier.throwException("Assertion failed");
+			notifier.throwException(
+			    args[1] ? ("Assertion failed (expected String message, got " +
+			               notifier.getClassName(args[1]->type) + ")")
+			            : "Assertion failed (message was null)");
 		}
 	} else {
 		notifier.throwException(std::string("At ") + args[1]->str->data + ":" +
-		                        std::to_string(args[2]->i) + ": Wrong");
+		                        std::to_string(args[2]->i) +
+		                        ": Wrong (assertion failed)");
 	}
 	return nullptr;
 }
@@ -90,7 +94,11 @@ inline AObject *require_(NativeFuncInData) {
 		if (argSize > 1 && args[1] && args[1]->type == DefaultClass::stringClassId && args[1]->str) {
 			notifier.throwException(std::string(args[1]->str->data));
 		} else {
-			notifier.throwException("Requirement failed.");
+			notifier.throwException(
+			    (argSize > 1 && args[1])
+			        ? ("Requirement failed. (expected String message, got " +
+			           notifier.getClassName(args[1]->type) + ")")
+			        : "Requirement failed.");
 		}
 		return nullptr;
 	}
@@ -102,7 +110,11 @@ inline AObject *check_(NativeFuncInData) {
 		if (argSize > 1 && args[1] && args[1]->type == DefaultClass::stringClassId && args[1]->str) {
 			notifier.throwException(std::string(args[1]->str->data));
 		} else {
-			notifier.throwException("Check failed.");
+			notifier.throwException(
+			    (argSize > 1 && args[1])
+			        ? ("Check failed. (expected String message, got " +
+			           notifier.getClassName(args[1]->type) + ")")
+			        : "Check failed.");
 		}
 		return nullptr;
 	}
@@ -113,7 +125,11 @@ inline AObject *error_(NativeFuncInData) {
 	if (argSize > 0 && args[0] && args[0]->type == DefaultClass::stringClassId && args[0]->str) {
 		notifier.throwException(std::string(args[0]->str->data));
 	} else {
-		notifier.throwException("Error");
+		notifier.throwException(
+		    (argSize > 0 && args[0])
+		        ? ("Error (expected String message, got " +
+		           notifier.getClassName(args[0]->type) + ")")
+		        : "Error");
 	}
 	return nullptr;
 }
@@ -195,7 +211,8 @@ inline AObject *require_not_null(NativeFuncInData) {
 		if (argSize > 1 && args[1] && args[1]->type == DefaultClass::stringClassId && args[1]->str) {
 			notifier.throwException(std::string(args[1]->str->data));
 		} else {
-			notifier.throwException("Required value was null.");
+			notifier.throwException(
+			    "Required value was null. (in requireNotNull)");
 		}
 		return nullptr;
 	}
@@ -207,7 +224,8 @@ inline AObject *check_not_null(NativeFuncInData) {
 		if (argSize > 1 && args[1] && args[1]->type == DefaultClass::stringClassId && args[1]->str) {
 			notifier.throwException(std::string(args[1]->str->data));
 		} else {
-			notifier.throwException("Required value was null.");
+			notifier.throwException(
+			    "Required value was null. (in checkNotNull)");
 		}
 		return nullptr;
 	}

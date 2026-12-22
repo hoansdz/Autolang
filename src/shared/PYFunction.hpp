@@ -182,7 +182,8 @@ inline py::object aobjectToPy(ANotifier &notifier, AObject *obj) {
 
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
 				notifier.throwException(
-				    "Unsupported cast AObject (Enum) to Python Object");
+				    "Unsupported cast AObject (Enum) to Python Object (type: '" +
+				    notifier.getClassName(obj->type) + "')");
 				return py::none();
 			}
 
@@ -201,7 +202,10 @@ inline AObject *pyArrayToAObject(ANotifier &notifier, const py::object &pyArray,
                                  bool elemNullable) {
 	if (!py::isinstance<py::list>(pyArray) &&
 	    !py::isinstance<py::tuple>(pyArray)) {
-		notifier.throwException("Expected Python List or Tuple");
+		notifier.throwException(
+		    "Expected Python List or Tuple (got '" +
+		    py::type::of(pyArray).attr("__name__").cast<std::string>() +
+		    "' for target type '" + notifier.getClassName(arrayClassId) + "')");
 		return nullptr;
 	}
 
@@ -220,7 +224,9 @@ inline AObject *pyArrayToAObject(ANotifier &notifier, const py::object &pyArray,
 
 		if (elem == DefaultClass::nullObject && !elemNullable) {
 			notifier.throwException(
-			    "Array element cannot be null (element type is non-nullable)");
+			    "Array element cannot be null (element type is non-nullable: '" +
+			    notifier.getClassName(elemClassId) + "' at index " +
+			    std::to_string(i) + ")");
 			notifier.release(newArr);
 			return nullptr;
 		}
@@ -235,7 +241,10 @@ inline AObject *pySetToAObject(ANotifier &notifier, const py::object &pySet,
                                ClassId setClassId, ClassId elemClassId,
                                bool elemNullable) {
 	if (!py::isinstance<py::set>(pySet)) {
-		notifier.throwException("Expected Python Set");
+		notifier.throwException(
+		    "Expected Python Set (got '" +
+		    py::type::of(pySet).attr("__name__").cast<std::string>() +
+		    "' for target type '" + notifier.getClassName(setClassId) + "')");
 		return nullptr;
 	}
 
@@ -256,7 +265,8 @@ inline AObject *pySetToAObject(ANotifier &notifier, const py::object &pySet,
 
 		if (elem == DefaultClass::nullObject && !elemNullable) {
 			notifier.throwException(
-			    "Set element cannot be null (element type is non-nullable)");
+			    "Set element cannot be null (element type is non-nullable: '" +
+			    notifier.getClassName(elemClassId) + "')");
 			notifier.release(newSet);
 			return nullptr;
 		}
@@ -297,7 +307,10 @@ inline AObject *pyMapToAObject(ANotifier &notifier, const py::object &pyMapObj,
                                bool keyNullable, ClassId valueClassId,
                                bool valueNullable) {
 	if (!py::isinstance<py::dict>(pyMapObj)) {
-		notifier.throwException("Expected Python Dict");
+		notifier.throwException(
+		    "Expected Python Dict (got '" +
+		    py::type::of(pyMapObj).attr("__name__").cast<std::string>() +
+		    "' for target type '" + notifier.getClassName(mapClassId) + "')");
 		return nullptr;
 	}
 
@@ -320,7 +333,8 @@ inline AObject *pyMapToAObject(ANotifier &notifier, const py::object &pyMapObj,
 
 		if (keyObj == DefaultClass::nullObject && !keyNullable) {
 			notifier.throwException(
-			    "Map key cannot be null (key type is non-nullable)");
+			    "Map key cannot be null (key type is non-nullable: '" +
+			    notifier.getClassName(keyClassId) + "')");
 			notifier.release(newMap);
 			return nullptr;
 		}
@@ -334,7 +348,8 @@ inline AObject *pyMapToAObject(ANotifier &notifier, const py::object &pyMapObj,
 
 		if (valObj == DefaultClass::nullObject && !valueNullable) {
 			notifier.throwException(
-			    "Map value cannot be null (value type is non-nullable)");
+			    "Map value cannot be null (value type is non-nullable: '" +
+			    notifier.getClassName(valueClassId) + "')");
 			notifier.release(keyObj);
 			notifier.release(newMap);
 			return nullptr;
@@ -378,7 +393,10 @@ inline AObject *pyMapToAObject(ANotifier &notifier, const py::object &pyMapObj,
 inline AObject *pyObjectToAObject(ANotifier &notifier, const py::object &pyObj,
                                   ClassId classId) {
 	if (pyObj.is_none()) {
-		notifier.throwException("Expected Python Object (dict or instance)");
+		notifier.throwException(
+		    "Expected Python Object (dict or instance) (got None for target "
+		    "type '" +
+		    notifier.getClassName(classId) + "')");
 		return nullptr;
 	}
 
@@ -414,7 +432,9 @@ inline AObject *pyObjectToAObject(ANotifier &notifier, const py::object &pyObj,
 			} else {
 				notifier.throwException(
 				    "Python Object missing required non-nullable field: " +
-				    std::string(memberName));
+				    std::string(memberName) + " (in class '" +
+				    notifier.getClassName(classId) + "', expected '" +
+				    notifier.getClassName(memberClassId) + "')");
 				notifier.release(newObj);
 				return nullptr;
 			}
@@ -429,7 +449,9 @@ inline AObject *pyObjectToAObject(ANotifier &notifier, const py::object &pyObj,
 			if (val == DefaultClass::nullObject && !isNullable) {
 				notifier.throwException(
 				    "Python Object field cannot be null (field is non-nullable): " +
-				    std::string(memberName));
+				    std::string(memberName) + " (in class '" +
+				    notifier.getClassName(classId) + "', expected '" +
+				    notifier.getClassName(memberClassId) + "')");
 				notifier.release(newObj);
 				return nullptr;
 			}
@@ -478,7 +500,10 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 	switch (elemClassId) {
 		case DefaultClass::intClassId: {
 			if (!py::isinstance<py::int_>(value)) {
-				notifier.throwException("Expected Int in Python object");
+				notifier.throwException(
+				    "Expected Int in Python object (got '" +
+				    py::type::of(value).attr("__name__").cast<std::string>() +
+				    "')");
 				return nullptr;
 			}
 			return notifier.createInt(value.cast<int64_t>());
@@ -486,21 +511,30 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 		case DefaultClass::floatClassId: {
 			if (!py::isinstance<py::float_>(value) &&
 			    !py::isinstance<py::int_>(value)) {
-				notifier.throwException("Expected Float in Python object");
+				notifier.throwException(
+				    "Expected Float in Python object (got '" +
+				    py::type::of(value).attr("__name__").cast<std::string>() +
+				    "')");
 				return nullptr;
 			}
 			return notifier.createFloat(value.cast<double>());
 		}
 		case DefaultClass::stringClassId: {
 			if (!py::isinstance<py::str>(value)) {
-				notifier.throwException("Expected String in Python object");
+				notifier.throwException(
+				    "Expected String in Python object (got '" +
+				    py::type::of(value).attr("__name__").cast<std::string>() +
+				    "')");
 				return nullptr;
 			}
 			return notifier.createString(value.cast<std::string>());
 		}
 		case DefaultClass::boolClassId: {
 			if (!py::isinstance<py::bool_>(value)) {
-				notifier.throwException("Expected Bool in Python object");
+				notifier.throwException(
+				    "Expected Bool in Python object (got '" +
+				    py::type::of(value).attr("__name__").cast<std::string>() +
+				    "')");
 				return nullptr;
 			}
 			return notifier.createBool(value.cast<bool>());
@@ -511,7 +545,10 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 		case DefaultClass::bytesClassId: {
 			if (!py::isinstance<py::bytes>(value) &&
 			    !py::isinstance<py::bytearray>(value)) {
-				notifier.throwException("Expected bytes or bytearray");
+				notifier.throwException(
+				    "Expected bytes or bytearray (got '" +
+				    py::type::of(value).attr("__name__").cast<std::string>() +
+				    "')");
 				return nullptr;
 			}
 			std::string_view byteView = value.cast<std::string_view>();
@@ -525,20 +562,27 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 			return bytesObj;
 		}
 		case DefaultClass::nullClassId: {
-			notifier.throwException("Expected None");
+			notifier.throwException(
+			    "Expected None (got '" +
+			    py::type::of(value).attr("__name__").cast<std::string>() +
+			    "')");
 			return nullptr;
 		}
 		case DefaultClass::anyClassId:
 		case DefaultClass::functionClassId: {
-			notifier.throwException("Unsupported Python object type to " +
-			                        notifier.getClassName(elemClassId));
+			notifier.throwException(
+			    "Unsupported Python object type to " +
+			    notifier.getClassName(elemClassId) + " (got '" +
+			    py::type::of(value).attr("__name__").cast<std::string>() +
+			    "')");
 			return nullptr;
 		}
 		default: {
 			auto clazz = notifier.vm->data.classes[elemClassId];
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
 				notifier.throwException(
-				    "Unsupported Python return type (Enum)");
+				    "Unsupported Python return type (Enum: '" +
+				    notifier.getClassName(elemClassId) + "')");
 				return nullptr;
 			}
 
@@ -593,8 +637,11 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 					return pyObjectToAObject(notifier, value, elemClassId);
 				}
 			}
-			notifier.throwException("Unsupported Python Object to '" +
-			                        notifier.getClassName(elemClassId) + "'");
+			notifier.throwException(
+			    "Unsupported Python Object to '" +
+			    notifier.getClassName(elemClassId) + "' (got '" +
+			    py::type::of(value).attr("__name__").cast<std::string>() +
+			    "')");
 			return nullptr;
 		}
 	}
@@ -612,13 +659,17 @@ inline AObject *returnPyObjectToAObject(ANotifier &notifier,
 		if (flags & FunctionFlags::FUNC_RETURN_NULLABLE) {
 			return DefaultClass::nullObject;
 		}
-		notifier.throwException("Expected non-null value (got None)");
+		notifier.throwException("Expected non-null value (got None, expected '" +
+		                        notifier.getClassName(classId) + "')");
 		return nullptr;
 	}
 
 	switch (classId) {
 		case DefaultClass::voidClassId: {
-			notifier.throwException("Void function should not return a value");
+			notifier.throwException(
+			    "Void function should not return a value (got '" +
+			    py::type::of(value).attr("__name__").cast<std::string>() +
+			    "')");
 			return nullptr;
 		}
 		default: {

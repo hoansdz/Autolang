@@ -1,0 +1,7 @@
+@json
+class Box<T> {
+    var value: T
+    constructor(v: T) {
+        this.value = v
+    }
+}

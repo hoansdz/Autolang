@@ -142,7 +142,7 @@ inline AObject *to_int(NativeFuncInData) {
 				radix = static_cast<int>(args[1]->i);
 			}
 			if (radix < 2 || radix > 36) {
-				notifier.throwException("Invalid radix: " + std::to_string(radix));
+				notifier.throwException("Invalid radix: " + std::to_string(radix) + " (expected 2..36)");
 				return nullptr;
 			}
 			if (obj->str->size == 0) {
@@ -152,7 +152,7 @@ inline AObject *to_int(NativeFuncInData) {
 			char *end = nullptr;
 			int64_t val = std::strtoll(obj->str->data, &end, radix);
 			if (end == obj->str->data || *end != '\0') {
-				notifier.throwException("NumberFormatException: For input string: \"" + std::string(obj->str->data) + "\"");
+				notifier.throwException("NumberFormatException: For input string: \"" + std::string(obj->str->data) + "\" (radix: " + std::to_string(radix) + ")");
 				return nullptr;
 			}
 			return notifier.createInt(val);
@@ -359,7 +359,7 @@ inline AObject *int_pow(NativeFuncInData) {
 	int64_t base = args[0]->i;
 	int64_t exp = args[1]->i;
 	if (exp < 0) {
-		notifier.throwException("Exponent must be non-negative");
+		notifier.throwException("Exponent must be non-negative, got " + std::to_string(exp));
 		return nullptr;
 	}
 	int64_t result = 1;
@@ -393,7 +393,7 @@ inline AObject *int_inv(NativeFuncInData) {
 
 inline AObject *int_to_binary_string(NativeFuncInData) {
 	if (argSize == 0 || !args[0] || args[0]->type != DefaultClass::intClassId) {
-		notifier.throwException("Expected Int argument for toBinaryString");
+		notifier.throwException("Expected Int argument for toBinaryString, got " + (argSize >= 1 && args[0] ? notifier.getClassName(args[0]->type) : std::string("none")));
 		return nullptr;
 	}
 	uint64_t val = static_cast<uint64_t>(args[0]->i);
@@ -559,7 +559,7 @@ inline AObject *int_digit_to_int(NativeFuncInData) {
 	if (v >= 48 && v <= 57) {
 		return notifier.createInt(v - 48);
 	}
-	notifier.throwException("IllegalArgumentException: Char is not a decimal digit");
+	notifier.throwException("IllegalArgumentException: Char is not a decimal digit: '" + AString::codePointToUtf8(static_cast<AChar>(v)) + "' (code: " + std::to_string(v) + ")");
 	return nullptr;
 }
 
@@ -641,7 +641,7 @@ inline AObject *char_digit_to_int(NativeFuncInData) {
 	if (c >= 48 && c <= 57) {
 		return notifier.createInt(c - 48);
 	}
-	notifier.throwException("IllegalArgumentException: Char is not a decimal digit");
+	notifier.throwException("IllegalArgumentException: Char is not a decimal digit: '" + AString::codePointToUtf8(c) + "' (code: " + std::to_string(static_cast<int64_t>(c)) + ")");
 	return nullptr;
 }
 

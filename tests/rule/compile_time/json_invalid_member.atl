@@ -1,0 +1,8 @@
+class PlainInner {
+    var x: Int = 1
+}
+
+@json
+class InvalidJsonOuter {
+    var inner: PlainInner = PlainInner()
+}

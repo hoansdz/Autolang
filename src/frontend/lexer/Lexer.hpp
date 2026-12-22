@@ -146,6 +146,7 @@ enum TokenType : uint8_t {
 	IMPLICIT,
 	DESCRIPTION,
 	TO,
+	JSON,
 
 	// ===== Special =====
 	NON_NULL,

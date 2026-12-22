@@ -84,6 +84,7 @@ static const ankerl::unordered_dense::map<std::string, TokenType, TransparentStr
     {"operator", TokenType::OPERATOR},
     {"implicit", TokenType::IMPLICIT},
     {"description", TokenType::DESCRIPTION},
+    {"json", TokenType::JSON},
     {"until", TokenType::DOT_DOT_LT},
 };
 
@@ -497,6 +498,7 @@ void pushIdentifier(Context &context, uint32_t &i) {
 			break;
 		}
 		case TokenType::DESCRIPTION:
+		case TokenType::JSON:
 		case TokenType::GO_OBJECT:
 		case TokenType::HOST_OBJECT: {
 			if (context.tokens.empty() ||

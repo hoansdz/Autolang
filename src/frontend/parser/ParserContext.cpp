@@ -550,13 +550,21 @@ void ParserContext::refresh(CompiledProgram &compile) {
 
 static std::string escapeJsonString(const std::string& str) {
 	std::string result;
-	for (char c : str) {
+	for (unsigned char c : str) {
 		if (c == '"') result += "\\\"";
 		else if (c == '\\') result += "\\\\";
+		else if (c == '\b') result += "\\b";
+		else if (c == '\f') result += "\\f";
 		else if (c == '\n') result += "\\n";
 		else if (c == '\r') result += "\\r";
 		else if (c == '\t') result += "\\t";
-		else result += c;
+		else if (c < 0x20) {
+			static const char hex[] = "0123456789abcdef";
+			result += "\\u00";
+			result += hex[(c >> 4) & 0xF];
+			result += hex[c & 0xF];
+		}
+		else result += static_cast<char>(c);
 	}
 	return result;
 }
@@ -600,6 +608,11 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 		std::cout << "    \"type\": \"ParserError\",\n";
 		std::cout << "    \"file\": \"" << escapeJsonString(mode ? mode->path : "") << "\",\n";
 		std::cout << "    \"line\": " << line << ",\n";
+		std::cout << "    \"col\": " << sCol << ",\n";
+		std::cout << "    \"endLine\": " << eLine << ",\n";
+		std::cout << "    \"endCol\": " << eCol << ",\n";
+		std::cout << "    \"code\": \"" << escapeJsonString(errCode) << "\",\n";
+		std::cout << "    \"severity\": \"error\",\n";
 		std::cout << "    \"message\": \"" << escapeJsonString(msg) << "\",\n";
 		std::cout << "    \"hint\": \"" << escapeJsonString(hint) << "\"\n";
 		std::cout << "  }\n";

@@ -8,9 +8,11 @@
 #include "frontend/libs/stdlib.hpp"
 #include "frontend/libs/time.hpp"
 #include "frontend/libs/vm.hpp"
+#include "shared/ClassFlags.hpp"
 #include "shared/DefaultFunction.hpp"
 #include "shared/Profiler.hpp"
 #include "shared/Utils.hpp"
+#include <functional>
 
 #ifndef NO_INCLUDE_LIBS_FILE
 #include "frontend/libs/file.hpp"
@@ -679,6 +681,102 @@ void ACompiler::generateBytecodes() {
 			buildClassVtable(in_data, newClass->classId);
 		}
 		context.vtablesBuilt = true;
+
+		printDebug("Validate @json classes");
+		std::function<void(ClassId, const std::string &, const std::string &, uint32_t, HashSet<ClassId> &)>
+		    validateJsonSerializableType = [&](ClassId typeClassId, const std::string &fieldName,
+		                                       const std::string &ownerClassName, uint32_t line,
+		                                       HashSet<ClassId> &visiting) {
+			if (typeClassId >= compile.classes.size() || !compile.classes[typeClassId]) {
+				throw ParserError(
+				    line,
+				    "@json class '" + ownerClassName + "' field '" + fieldName +
+				        "' has unresolved type",
+				    "Ensure the field type is declared and JSON-serializable (Int, Float, Bool, String, Json, @json class, Array<T>, Map<String, T>, Set<T>).");
+			}
+			switch (typeClassId) {
+				case DefaultClass::intClassId:
+				case DefaultClass::floatClassId:
+				case DefaultClass::boolClassId:
+				case DefaultClass::stringClassId:
+				case DefaultClass::jsonClassId:
+					return;
+				default:
+					break;
+			}
+			auto typeClass = compile.classes[typeClassId];
+			if (typeClass->classFlags & ClassFlags::CLASS_IS_JSON) {
+				if (visiting.count(typeClassId)) {
+					return;
+				}
+				visiting.insert(typeClassId);
+				auto nestedInfo = context.classInfo[typeClassId];
+				if (nestedInfo && nestedInfo->genericData) {
+					throw ParserError(
+					    line,
+					    "@json class '" + ownerClassName + "' field '" + fieldName +
+					        "' uses generic @json class '" + typeClass->getName(compile) + "'",
+					    "Only concrete (non-generic) @json classes are currently supported.");
+				}
+				return;
+			}
+			if (typeClass->genericBaseClassId == DefaultClass::arrayClassId ||
+			    typeClass->genericBaseClassId == DefaultClass::setClassId) {
+				if (typeClass->genericType.size == 1 &&
+				    typeClass->genericType.offset < compile.allGenericType.size()) {
+					ClassId elemClassId = compile.allGenericType[typeClass->genericType.offset];
+					validateJsonSerializableType(elemClassId, fieldName, ownerClassName, line, visiting);
+					return;
+				}
+			}
+			if (typeClass->genericBaseClassId == DefaultClass::mapClassId) {
+				if (typeClass->genericType.size == 2 &&
+				    typeClass->genericType.offset + 1 < compile.allGenericType.size()) {
+					ClassId keyClassId = compile.allGenericType[typeClass->genericType.offset];
+					bool keyNullable = compile.allGenericTypeNullable[typeClass->genericType.offset];
+					if (keyClassId != DefaultClass::stringClassId || keyNullable) {
+						std::string keyName = (keyClassId < compile.classes.size() && compile.classes[keyClassId])
+						                          ? compile.classes[keyClassId]->getName(compile)
+						                          : "unknown";
+						if (keyNullable) keyName += "?";
+						throw ParserError(
+						    line,
+						    "@json class '" + ownerClassName + "' field '" + fieldName +
+						        "' has Map key type '" + keyName + "'; JSON object keys must be non-nullable String",
+						    "Change the Map key type to 'String'.");
+					}
+					ClassId valClassId = compile.allGenericType[typeClass->genericType.offset + 1];
+					validateJsonSerializableType(valClassId, fieldName, ownerClassName, line, visiting);
+					return;
+				}
+			}
+			throw ParserError(
+			    line,
+			    "@json class '" + ownerClassName + "' field '" + fieldName +
+			        "' has non-JSON-serializable type '" + typeClass->getName(compile) + "'",
+			    "Use Int, Float, Bool, String, Json, another @json class, or Array<T>, Map<String, T>, Set<T> containing valid JSON types.");
+		};
+		for (size_t i = 0; i < context.newClasses.getSize(); ++i) {
+			auto *newClass = context.newClasses[i];
+			auto clazz = compile.classes[newClass->classId];
+			if (!clazz || !(clazz->classFlags & ClassFlags::CLASS_IS_JSON))
+				continue;
+			auto classInfo = context.classInfo[newClass->classId];
+			std::string className = clazz->getName(compile);
+			if (classInfo->genericData) {
+				throw ParserError(
+				    newClass->line,
+				    "@json is not supported on generic class '" + className + "'",
+				    "Remove generic type parameters from the @json class or remove the @json annotation.");
+			}
+			for (auto *member : classInfo->member) {
+				if (!member) continue;
+				HashSet<ClassId> visiting;
+				visiting.insert(newClass->classId);
+				std::string fieldName(member->name);
+				validateJsonSerializableType(member->classId, fieldName, className, member->line, visiting);
+			}
+		}
 
 		printDebug("Validate generic declaration condition");
 		for (auto &[declaration, vec] : context.checkValidateExtends) {

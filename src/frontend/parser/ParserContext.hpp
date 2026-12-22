@@ -128,6 +128,7 @@ enum AnnotationFlags : uint32_t {
 	AN_IMPLICIT = 1u << 9,
 	AN_DESCRIPTION = 1u << 10,
 	AN_HOST_OBJECT = 1u << 11,
+	AN_JSON = 1u << 12,
 };
 
 struct LibraryData;

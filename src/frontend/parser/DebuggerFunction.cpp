@@ -195,6 +195,11 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 		                  "@no_extends is only supported on classes", ""
 		                  "Remove @no_extends from function declaration");
 	}
+	if (context.annotationFlags & AnnotationFlags::AN_JSON) {
+		throw ParserError(firstLine,
+		                  "@json is only supported on classes", ""
+		                  "Remove @json from function declaration");
+	}
 	if (context.annotationFlags & AnnotationFlags::AN_NATIVE) {
 		functionFlags |= FunctionFlags::FUNC_HAS_BODY;
 		functionFlags |= FunctionFlags::FUNC_IS_NATIVE;

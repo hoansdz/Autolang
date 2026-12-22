@@ -1,0 +1,82 @@
+@import("std/json")
+
+@json
+class AtJsonAddr {
+    lateinit val city: String
+    lateinit val zip: Int
+}
+
+@json
+class AtJsonBase {
+    lateinit val id: Int
+    lateinit val tag: String?
+}
+
+@json
+class AtJsonUser extends AtJsonBase {
+    lateinit val name: String
+    lateinit val nickname: String?
+    lateinit val address: AtJsonAddr
+    constructor() {
+        super()
+    }
+}
+
+fun consumeRawJson(payload: Json): String {
+    return payload.getString("name")
+}
+
+fun testAtJsonRegression() {
+    // 1. Bien ten json van hop le (tu khoa ngu canh)
+    val json = "{\"id\":101,\"name\":\"Nguyen Van A\",\"address\":{\"city\":\"Ha Noi\",\"zip\":10000}}"
+    assert(json.indexOf("Nguyen Van A") != -1)
+
+    // 2. Chuyen doi tu Json sang @json class (ke thua + long nhau + truong nullable thieu tu dat null)
+    val parsedJson: Json = Json.parse(json)
+    val user: AtJsonUser = parsedJson
+    assert(user.id == 101)
+    assert(user.tag == null)
+    assert(user.name == "Nguyen Van A")
+    assert(user.nickname == null)
+    assert(user.address.city == "Ha Noi")
+    assert(user.address.zip == 10000)
+
+    // 3. Chuyen doi tu @json class sang Json
+    val backToJson: Json = user
+    assert(backToJson.getInt("id") == 101)
+    assert(backToJson.getString("name") == "Nguyen Van A")
+    assert(backToJson.get("address").getString("city") == "Ha Noi")
+    assert(backToJson.get("address").getInt("zip") == 10000)
+
+    // 4. Truyen @json class truc tiep vao ham nhan Json
+    assert(consumeRawJson(user) == "Nguyen Van A")
+
+    // 5. Thieu truong bat buoc nem ngoai le ghi ro ten truong, class va kieu mong doi
+    var gotMissingErr = false
+    try {
+        val badJson: Json = Json.parse("{\"city\":\"Da Nang\"}")
+        val badAddr: AtJsonAddr = badJson
+        assert(badAddr.zip == 0)
+    } catch (e) {
+        gotMissingErr = true
+        val msg = e.message
+        assert(msg.indexOf("AtJsonAddr") != -1)
+        assert(msg.indexOf("zip") != -1)
+        assert(msg.indexOf("Int") != -1)
+    }
+    assert(gotMissingErr)
+
+    // 6. Round-trip qua chuoi JSON cho @json class long nhau va ke thua
+    val rawEncoded = backToJson.stringify(-1)
+    val decodedUser: AtJsonUser = Json.decodeFromString<AtJsonUser>(rawEncoded)
+    assert(decodedUser.id == 101)
+    assert(decodedUser.tag == null)
+    assert(decodedUser.name == "Nguyen Van A")
+    assert(decodedUser.nickname == null)
+    assert(decodedUser.address.city == "Ha Noi")
+    assert(decodedUser.address.zip == 10000)
+
+    println("Passed ${__FUNC__}")
+}
+
+testAtJsonRegression()

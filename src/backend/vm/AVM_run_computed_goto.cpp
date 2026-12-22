@@ -2146,7 +2146,7 @@ resumeCallFrame:;
 					continue;
 				notifier->throwException("Member '" + std::string(name) +
 				                         "' at class '" + className +
-				                         "' is uninitialized ");
+				                         "' is uninitialized");
 				goto resumeCallFrame;
 			}
 		}
@@ -2175,7 +2175,7 @@ resumeCallFrame:;
 					continue;
 				notifier->throwException("Member '" + std::string(name) +
 				                         "' at class '" + className +
-				                         "' is uninitialized ");
+				                         "' is uninitialized");
 				goto resumeCallFrame;
 			}
 		}
@@ -2230,7 +2230,7 @@ resumeCallFrame:;
 				data.manager.release(parent);
 				notifier->throwException("Member '" + std::string(name) +
 				                         "' at class '" + className +
-				                         "' is uninitialized ");
+				                         "' is uninitialized");
 				goto resumeCallFrame;
 			}
 		}

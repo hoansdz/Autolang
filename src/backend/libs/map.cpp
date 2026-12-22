@@ -343,7 +343,8 @@ AObject *get(NativeFuncInData) {
 
 		case DefaultClass::intClassId: {
 			if (args[1]->type != DefaultClass::intClassId) {
-				notifier.throwException("Map.get: key must be Int");
+				notifier.throwException("Map.get: key must be Int, got " +
+				                        notifier.getClassName(args[1]->type));
 				return nullptr;
 			}
 
@@ -366,7 +367,8 @@ AObject *get(NativeFuncInData) {
 
 		case DefaultClass::floatClassId: {
 			if (args[1]->type != DefaultClass::floatClassId) {
-				notifier.throwException("Map.get: key must be Float");
+				notifier.throwException("Map.get: key must be Float, got " +
+				                        notifier.getClassName(args[1]->type));
 				return nullptr;
 			}
 
@@ -388,7 +390,8 @@ AObject *get(NativeFuncInData) {
 
 		case DefaultClass::stringClassId: {
 			if (args[1]->type != DefaultClass::stringClassId) {
-				notifier.throwException("Map.get: key must be String");
+				notifier.throwException("Map.get: key must be String, got " +
+				                        notifier.getClassName(args[1]->type));
 				return nullptr;
 			}
 
@@ -434,7 +437,8 @@ AObject *get_or_default(NativeFuncInData) {
 
 		case DefaultClass::intClassId: {
 			if (args[1]->type != DefaultClass::intClassId) {
-				notifier.throwException("Map.get: key must be Int");
+				notifier.throwException("Map.get: key must be Int, got " +
+				                        notifier.getClassName(args[1]->type));
 				return nullptr;
 			}
 
@@ -453,7 +457,8 @@ AObject *get_or_default(NativeFuncInData) {
 
 		case DefaultClass::floatClassId: {
 			if (args[1]->type != DefaultClass::floatClassId) {
-				notifier.throwException("Map.get: key must be Float");
+				notifier.throwException("Map.get: key must be Float, got " +
+				                        notifier.getClassName(args[1]->type));
 				return nullptr;
 			}
 
@@ -472,7 +477,8 @@ AObject *get_or_default(NativeFuncInData) {
 
 		case DefaultClass::stringClassId: {
 			if (args[1]->type != DefaultClass::stringClassId) {
-				notifier.throwException("Map.get: key must be String");
+				notifier.throwException("Map.get: key must be String, got " +
+				                        notifier.getClassName(args[1]->type));
 				return nullptr;
 			}
 
@@ -517,7 +523,8 @@ AObject *set(NativeFuncInData) {
 
 		case DefaultClass::intClassId: {
 			if (key->type != DefaultClass::intClassId) {
-				notifier.throwException("Map.set: key must be Int");
+				notifier.throwException("Map.set: key must be Int, got " +
+				                        notifier.getClassName(key->type));
 				return nullptr;
 			}
 
@@ -538,7 +545,8 @@ AObject *set(NativeFuncInData) {
 
 		case DefaultClass::floatClassId: {
 			if (key->type != DefaultClass::floatClassId) {
-				notifier.throwException("Map.set: key must be Float");
+				notifier.throwException("Map.set: key must be Float, got " +
+				                        notifier.getClassName(key->type));
 				return nullptr;
 			}
 
@@ -559,7 +567,8 @@ AObject *set(NativeFuncInData) {
 
 		case DefaultClass::stringClassId: {
 			if (key->type != DefaultClass::stringClassId) {
-				notifier.throwException("Map.set: key must be String");
+				notifier.throwException("Map.set: key must be String, got " +
+				                        notifier.getClassName(key->type));
 				return nullptr;
 			}
 

@@ -269,6 +269,10 @@ Run local benchmarks:
   - [Security Architecture & Threat Model](https://autolang.vercel.app/docs/security-model)
   - [Detailed Benchmarks](https://autolang.vercel.app/docs/benchmarks)
   - [FAQ](https://autolang.vercel.app/docs/faq)
+- **Repository Reference Docs**:
+  - [AI Agent Guide](docs/ai/AUTOLANG_AGENT_GUIDE.md) · [Quick Reference](docs/ai/AUTOLANG_QUICK_REFERENCE.md) · [Feature Matrix](docs/ai/FEATURE_MATRIX.md) · [Known Limitations](docs/ai/KNOWN_LIMITATIONS.md)
+  - [Audit Report](docs/ai/AUTOLANG_AUDIT_REPORT.md) · [WebOS Migration Notes](docs/ai/WEBOS_MIGRATION_NOTES.md)
+  - [Language Reference](docs/language/syntax.md) · [Standard Library](docs/stdlib/index.md) · [Runtime & Native Bindings](docs/runtime/native-bindings.md)
 
 ---
 

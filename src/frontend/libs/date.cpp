@@ -63,12 +63,17 @@ AObject *constructor_ts(NativeFuncInData) {
 #define GET_VALID_TM_OR_RETURN_NULL(handle_ptr, tm_var)                        \
 	auto handle = static_cast<ADateHandle *>(handle_ptr);                      \
 	if (!handle) {                                                             \
-		notifier.throwException("Date instance is null or uninitialized");     \
+		notifier.throwException("Date instance is null or uninitialized (in "  \
+		                        "Date." +                                      \
+		                        std::string(__func__) + ")");                  \
 		return nullptr;                                                        \
 	}                                                                          \
 	std::tm tm_var;                                                            \
 	if (!getTm(handle->timestamp_ms, tm_var)) {                                \
-		notifier.throwException("Invalid or out-of-range timestamp");          \
+		notifier.throwException("Invalid or out-of-range timestamp: " +        \
+		                        std::to_string(handle->timestamp_ms) +         \
+		                        " ms (in Date." + std::string(__func__) +      \
+		                        ")");                                          \
 		return nullptr;                                                        \
 	}
 
@@ -105,7 +110,8 @@ AObject *get_seconds(NativeFuncInData) {
 AObject *get_time(NativeFuncInData) {
 	auto handle = static_cast<ADateHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Date instance is null or uninitialized");
+		notifier.throwException(
+		    "Date instance is null or uninitialized (in Date.getTime)");
 		return nullptr;
 	}
 	return notifier.createInt(handle->timestamp_ms);
@@ -122,7 +128,9 @@ AObject *format(NativeFuncInData) {
 	ss << std::put_time(&tm, pattern);
 
 	if (ss.fail()) {
-		notifier.throwException("Failed to format date with provided pattern");
+		notifier.throwException(
+		    std::string("Failed to format date with provided pattern: '") +
+		    pattern + "' (in Date.format)");
 		return nullptr;
 	}
 
@@ -150,13 +158,16 @@ AObject *date_parse(NativeFuncInData) {
 	std::istringstream ss(dateStr);
 	ss >> std::get_time(&tm, pattern);
 	if (ss.fail()) {
-		notifier.throwException("Failed to parse date string: " + dateStr);
+		notifier.throwException("Failed to parse date string: " + dateStr +
+		                        " (pattern: '" + pattern + "', in Date.parse)");
 		return nullptr;
 	}
 
 	std::time_t t = std::mktime(&tm);
 	if (t == -1) {
-		notifier.throwException("Failed to convert date to timestamp: " + dateStr);
+		notifier.throwException("Failed to convert date to timestamp: " +
+		                        dateStr + " (pattern: '" + pattern +
+		                        "', in Date.parse)");
 		return nullptr;
 	}
 
@@ -172,7 +183,7 @@ AObject *current_time_millis(NativeFuncInData) {
 AObject *add_days(NativeFuncInData) {
 	auto handle = static_cast<ADateHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Date instance is null");
+		notifier.throwException("Date instance is null (in Date.addDays)");
 		return nullptr;
 	}
 	int64_t days = args[1]->i;
@@ -183,7 +194,7 @@ AObject *add_days(NativeFuncInData) {
 AObject *add_hours(NativeFuncInData) {
 	auto handle = static_cast<ADateHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Date instance is null");
+		notifier.throwException("Date instance is null (in Date.addHours)");
 		return nullptr;
 	}
 	int64_t hours = args[1]->i;
@@ -194,7 +205,7 @@ AObject *add_hours(NativeFuncInData) {
 AObject *add_minutes(NativeFuncInData) {
 	auto handle = static_cast<ADateHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Date instance is null");
+		notifier.throwException("Date instance is null (in Date.addMinutes)");
 		return nullptr;
 	}
 	int64_t minutes = args[1]->i;
@@ -205,7 +216,7 @@ AObject *add_minutes(NativeFuncInData) {
 AObject *add_seconds(NativeFuncInData) {
 	auto handle = static_cast<ADateHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Date instance is null");
+		notifier.throwException("Date instance is null (in Date.addSeconds)");
 		return nullptr;
 	}
 	int64_t seconds = args[1]->i;
@@ -225,7 +236,10 @@ AObject *diff(NativeFuncInData) {
 	auto h1 = static_cast<ADateHandle *>(args[0]->data->data);
 	auto h2 = static_cast<ADateHandle *>(args[1]->data->data);
 	if (!h1 || !h2) {
-		notifier.throwException("Date instance is null or uninitialized");
+		notifier.throwException(
+		    std::string("Date instance is null or uninitialized (") +
+		    (!h1 && !h2 ? "this and other" : (!h1 ? "this" : "other")) +
+		    " in Date.diff)");
 		return nullptr;
 	}
 	return notifier.createInt(h1->timestamp_ms - h2->timestamp_ms);
@@ -235,7 +249,10 @@ AObject *is_before(NativeFuncInData) {
 	auto h1 = static_cast<ADateHandle *>(args[0]->data->data);
 	auto h2 = static_cast<ADateHandle *>(args[1]->data->data);
 	if (!h1 || !h2) {
-		notifier.throwException("Date instance is null or uninitialized");
+		notifier.throwException(
+		    std::string("Date instance is null or uninitialized (") +
+		    (!h1 && !h2 ? "this and other" : (!h1 ? "this" : "other")) +
+		    " in Date.isBefore)");
 		return nullptr;
 	}
 	return notifier.createBool(h1->timestamp_ms < h2->timestamp_ms);
@@ -245,7 +262,10 @@ AObject *is_after(NativeFuncInData) {
 	auto h1 = static_cast<ADateHandle *>(args[0]->data->data);
 	auto h2 = static_cast<ADateHandle *>(args[1]->data->data);
 	if (!h1 || !h2) {
-		notifier.throwException("Date instance is null or uninitialized");
+		notifier.throwException(
+		    std::string("Date instance is null or uninitialized (") +
+		    (!h1 && !h2 ? "this and other" : (!h1 ? "this" : "other")) +
+		    " in Date.isAfter)");
 		return nullptr;
 	}
 	return notifier.createBool(h1->timestamp_ms > h2->timestamp_ms);
@@ -254,7 +274,8 @@ AObject *is_after(NativeFuncInData) {
 AObject *copy(NativeFuncInData) {
 	auto handle = static_cast<ADateHandle *>(args[0]->data->data);
 	if (!handle) {
-		notifier.throwException("Date instance is null or uninitialized");
+		notifier.throwException(
+		    "Date instance is null or uninitialized (in Date.copy)");
 		return nullptr;
 	}
 	ClassId classId = args[0]->type;

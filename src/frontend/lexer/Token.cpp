@@ -62,6 +62,7 @@ static const HashMap<std::string, TokenType> CAST = {
     {"operator", TokenType::OPERATOR},
     {"implicit", TokenType::IMPLICIT},
     {"description", TokenType::DESCRIPTION},
+    {"json", TokenType::JSON},
     {"until", TokenType::DOT_DOT_LT},
 
     {"/*", TokenType::START_COMMENT},
