@@ -54,3 +54,19 @@ Tài liệu này định nghĩa các nguyên tắc bắt buộc khi bảo trì, 
    - Sau khi hoàn thành bất kỳ thay đổi nào, phải thực hiện biên dịch lại với cấu hình Release: `cmake --build build --config Release`.
 2. **Kiểm thử tự động**:
    - Bắt buộc chạy toàn bộ bộ kiểm thử của dự án: `.\build\autolang.exe`. Toàn bộ các trường hợp kiểm thử phải vượt qua thành công trước khi kết thúc công việc.
+
+---
+
+## 6. Chống viết mã chắp vá và bắt buộc tái sử dụng hàm hiện có
+1. **Tái sử dụng nguồn chân lý duy nhất (Single Source of Truth)**:
+   - Không tự sao chép lại bảng từ khóa, danh sách kiểu, hoặc helper đã tồn tại (ví dụ phải dùng `Lexer::KEYWORDS` / `Lexer::isKeyword()` thay vì tạo tập từ khóa mới; dùng `Lexer::byteOffsetToCol()` và `classifyErrorCode()` sẵn có).
+   - Khi cần kiểm tra logic lặp lại ở nhiều nơi (ví dụ chuyển đổi cột Unicode code point sang vị trí byte), phải tách thành một hàm tiện ích dùng chung.
+2. **Cấm lạm dụng cấu trúc chậm và chuỗi khóa tạm**:
+   - Tuyệt đối không dùng `std::unordered_map` / `std::unordered_set` trong mã mới của compiler hoặc engine phân tích; bắt buộc dùng `HashMap` / `HashSet` (`ankerl::unordered_dense`) đã tích hợp sẵn.
+   - Không ghép chuỗi bằng `+` và `std::to_string(...)` làm key cho bảng băm hoặc deduplicate trong vòng lặp; bắt buộc dùng `struct` key với hàm băm trực tiếp trên trường số và `std::string_view`.
+   - Không dùng chuỗi `"p:" + name`, `"m:" + name` để khử trùng lặp; tách thành các tập `HashSet<std::string_view>` riêng biệt hoặc dùng `enum class`.
+3. **Tránh chuỗi `if / else if` so sánh chuỗi trong lõi phân tích**:
+   - Phân loại nội bộ (như loại tham chiếu, loại symbol, mức độ lỗi) phải dùng `enum class` kích thước nhỏ (`uint8_t`), chỉ chuyển sang chuỗi ở ranh giới xuất dữ liệu JSON/hiển thị.
+   - Sử dụng chỉ mục theo dòng hoặc theo định danh (`HashMap<uint32_t, std::vector<size_t>>`) thay vì quét tuyến tính toàn bộ danh sách AST/symbol trên mỗi truy vấn.
+4. **Hàm kiểm tra chuẩn trước khi hoàn tất**:
+   - Trước khi báo hoàn thành, kiểm tra nhanh file mới thêm không còn `std::unordered_map`, `std::unordered_set`, ghép chuỗi khóa tạm hoặc vòng lặp trùng lặp không cần thiết.

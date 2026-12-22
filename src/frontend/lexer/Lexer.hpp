@@ -244,6 +244,7 @@ struct Context {
 inline bool isEndOfLine(Context &context, uint32_t i) { return i >= context.lineSize; }
 bool nextLine(Context &context, const char *lines, uint32_t &i);
 bool isOperator(char chr);
+bool isKeyword(std::string_view name);
 void loadFile(ParserContext *mainContext, LibraryData *library);
 void load(ParserContext *mainContext, LibraryData *library,
           std::vector<Offset> *importOffset);

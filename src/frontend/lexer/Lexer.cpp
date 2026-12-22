@@ -658,6 +658,10 @@ bool isOperator(char chr) {
 	}
 }
 
+bool isKeyword(std::string_view name) {
+	return KEYWORDS.find(name) != KEYWORDS.end();
+}
+
 uint32_t pushLexerString(Context &context, std::string_view str) {
 	auto it = context.mainContext->lexerStringMap.find(str);
 	if (it == context.mainContext->lexerStringMap.end()) {

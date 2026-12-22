@@ -6488,6 +6488,434 @@ assert(diffBoxed.size() == 2 && diffBoxed[0] == 10 && diffBoxed[1] == 30, "boxed
 	{
 		totalCount++;
 		bool ok = true;
+		Autolang::ACompiler comp;
+
+		// 1. Scope shadowing: global `x` vs local `x` in two functions must have distinct symbolIds & references
+		{
+			std::string code =
+				"val x: Int = 1\n"
+				"fun foo(x: Int): Int {\n"
+				"    return x + 1\n"
+				"}\n"
+				"fun bar(): Int {\n"
+				"    val x: Int = 2\n"
+				"    return x * 3\n"
+				"}\n"
+				"println(x)\n";
+			auto snap = comp.analyze("shadow.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 1 failed: analyze(shadow.atl) failed\n";
+			} else {
+				auto refsGlobalX = comp.findReferences("shadow.atl", 9, 9, true);
+				auto refsFooParamX = comp.findReferences("shadow.atl", 3, 12, true);
+				auto refsBarLocalX = comp.findReferences("shadow.atl", 7, 12, true);
+				if (refsGlobalX.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Ext test 1 failed: global x refs expected 2, got " << refsGlobalX.size() << "\n";
+				}
+				if (refsFooParamX.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Ext test 1 failed: foo param x refs expected 2, got " << refsFooParamX.size() << "\n";
+				}
+				if (refsBarLocalX.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Ext test 1 failed: bar local x refs expected 2, got " << refsBarLocalX.size() << "\n";
+				}
+				if (!refsGlobalX.empty() && !refsFooParamX.empty() && !refsBarLocalX.empty()) {
+					if (refsGlobalX[0].symbolId == refsFooParamX[0].symbolId ||
+					    refsGlobalX[0].symbolId == refsBarLocalX[0].symbolId ||
+					    refsFooParamX[0].symbolId == refsBarLocalX[0].symbolId) {
+						ok = false;
+						std::cerr << "LI-Ext test 1 failed: shadowed variables share the same symbolId\n";
+					}
+				}
+			}
+		}
+
+		// 2. Function overloads: definition & references distinguish 1-arg vs 2-arg overloads
+		{
+			std::string code =
+				"fun compute(a: Int): Int {\n"
+				"    return a * 2\n"
+				"}\n"
+				"fun compute(a: Int, b: Int): Int {\n"
+				"    return a + b\n"
+				"}\n"
+				"val r1 = compute(5)\n"
+				"val r2 = compute(5, 6)\n";
+			auto snap = comp.analyze("overload.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 2 failed: analyze(overload.atl) failed\n";
+			} else {
+				auto def1 = comp.getDefinitionAtPosition("overload.atl", 7, 12);
+				auto def2 = comp.getDefinitionAtPosition("overload.atl", 8, 12);
+				if (!def1.has_value() || !def2.has_value() || def1->symbolId == def2->symbolId) {
+					ok = false;
+					std::cerr << "LI-Ext test 2 failed: overloads did not resolve to distinct symbols\n";
+				} else {
+					if (!def1->selectionRange.has_value() || def1->selectionRange->line != 1 ||
+					    !def2->selectionRange.has_value() || def2->selectionRange->line != 4) {
+						ok = false;
+						std::cerr << "LI-Ext test 2 failed: overload definitions pointed to wrong lines\n";
+					}
+				}
+				auto refs1 = comp.findReferences("overload.atl", 7, 12, true);
+				auto refs2 = comp.findReferences("overload.atl", 8, 12, true);
+				if (refs1.size() != 2 || refs2.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Ext test 2 failed: overload refs expected 2/2, got "
+					          << refs1.size() << "/" << refs2.size() << "\n";
+				}
+			}
+		}
+
+		// 3. Array element type, property access type, method call definition, inheritance
+		{
+			std::string code =
+				"class Animal {\n"
+				"    var species: String = \"unknown\"\n"
+				"    constructor() {}\n"
+				"    fun describe(): String {\n"
+				"        return species\n"
+				"    }\n"
+				"}\n"
+				"class Dog extends Animal {\n"
+				"    var name: String = \"Rex\"\n"
+				"    constructor() {\n"
+				"        super()\n"
+				"    }\n"
+				"}\n"
+				"val items = [10, 20, 30]\n"
+				"val first = items[0]\n"
+				"val d = Dog()\n"
+				"println(d.name)\n"
+				"val desc = d.describe()\n";
+			auto snap = comp.analyze("oop.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 3 failed: analyze(oop.atl) failed\n";
+				if (snap) {
+					for (const auto &d : snap->diagnostics) {
+						std::cerr << "  diag " << d.line << ":" << d.col << " " << d.message << "\n";
+					}
+				}
+			} else {
+				auto tItems = comp.getTypeAtPosition("oop.atl", 15, 16);
+				if (!tItems.has_value() || tItems->name != "Array") {
+					ok = false;
+					std::cerr << "LI-Ext test 3 failed: items expected Array, got "
+					          << (tItems.has_value() ? tItems->name : "null") << "\n";
+				}
+				auto tElem = comp.getTypeAtPosition("oop.atl", 15, 20);
+				if (!tElem.has_value() || tElem->name != "Int") {
+					ok = false;
+					std::cerr << "LI-Ext test 3 failed: items[0] expected Int, got "
+					          << (tElem.has_value() ? tElem->name : "null") << "\n";
+				}
+				auto tDog = comp.getTypeAtPosition("oop.atl", 17, 9);
+				if (!tDog.has_value() || tDog->name != "Dog") {
+					ok = false;
+					std::cerr << "LI-Ext test 3 failed: d expected Dog, got "
+					          << (tDog.has_value() ? tDog->name : "null") << "\n";
+				}
+				auto tName = comp.getTypeAtPosition("oop.atl", 17, 12);
+				if (!tName.has_value() || tName->name != "String") {
+					ok = false;
+					std::cerr << "LI-Ext test 3 failed: d.name expected String, got "
+					          << (tName.has_value() ? tName->name : "null") << "\n";
+				}
+				auto defMethod = comp.getDefinitionAtPosition("oop.atl", 18, 15);
+				if (!defMethod.has_value() || defMethod->name != "describe" || defMethod->isBuiltin) {
+					ok = false;
+					std::cerr << "LI-Ext test 3 failed: inherited method definition wrong\n";
+				}
+			}
+		}
+
+		// 4. Rename validation: invalid identifier, empty name, top-level duplicate collision
+		{
+			std::string code =
+				"val alpha = 1\n"
+				"val beta = 2\n"
+				"class Box {\n"
+				"    var value: Int = 0\n"
+				"}\n"
+				"println(alpha + beta)\n";
+			auto snap = comp.analyze("rename.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 4 failed: analyze(rename.atl) failed\n";
+			} else {
+				auto rInvalid = comp.getRenameEdits("rename.atl", 6, 10, "123bad");
+				auto rEmpty = comp.getRenameEdits("rename.atl", 6, 10, "");
+				auto rCollision = comp.getRenameEdits("rename.atl", 6, 10, "beta");
+				if (rInvalid.ok || rEmpty.ok || rCollision.ok) {
+					ok = false;
+					std::cerr << "LI-Ext test 4 failed: expected rename rejections (invalid="
+					          << rInvalid.ok << ", empty=" << rEmpty.ok
+					          << ", collision=" << rCollision.ok << ")\n";
+				}
+				auto rValid = comp.getRenameEdits("rename.atl", 6, 10, "gamma");
+				if (!rValid.ok || rValid.edits.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Ext test 4 failed: valid rename expected 2 edits, got ok="
+					          << rValid.ok << " count=" << rValid.edits.size() << "\n";
+				}
+			}
+		}
+
+		// 5. Scope completion filtering & Signature Help activeParameter=0/1/2 + outside call
+		{
+			std::string code =
+				"fun formatUser(name: String, age: Int, active: Bool): String {\n"
+				"    return name\n"
+				"}\n"
+				"val userCount = 10\n"
+				"val userLabel = \"ok\"\n"
+				"val s = formatUser(\"A\", 20, true)\n";
+			auto snap = comp.analyze("complete.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 5 failed: analyze(complete.atl) failed\n";
+			} else {
+				auto items = comp.getCompletions("complete.atl", 6, 9);
+				bool hasUserCount = false, hasUserLabel = false;
+				for (const auto &ci : items) {
+					if (ci.label == "userCount") hasUserCount = true;
+					if (ci.label == "userLabel") hasUserLabel = true;
+				}
+				if (!hasUserCount || !hasUserLabel) {
+					ok = false;
+					std::cerr << "LI-Ext test 5 failed: scope completions missing globals\n";
+				}
+				auto sig0 = comp.getSignatureHelp("complete.atl", 6, 20);
+				auto sig1 = comp.getSignatureHelp("complete.atl", 6, 25);
+				auto sig2 = comp.getSignatureHelp("complete.atl", 6, 29);
+				auto sigOut = comp.getSignatureHelp("complete.atl", 6, 5);
+				if (sig0.signatures.empty() || sig0.activeParameter != 0 ||
+				    sig1.activeParameter != 1 || sig2.activeParameter != 2 ||
+				    !sigOut.signatures.empty()) {
+					ok = false;
+					std::cerr << "LI-Ext test 5 failed: signatureHelp activeParam mismatch ("
+					          << sig0.activeParameter << "," << sig1.activeParameter << ","
+					          << sig2.activeParameter << ", out=" << sigOut.signatures.size() << ")\n";
+				}
+			}
+		}
+
+		// 6. Incomplete source must not crash, and re-analyze clears stale symbols
+		{
+			auto snapBad = comp.analyze("broken.atl", "fun incomplete(a: Int {\n    val y = a +\n");
+			if (!snapBad || snapBad->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 6 failed: incomplete source should report ok=false\n";
+			}
+
+			// Re-analyze same path with completely different symbols
+			auto snapNew = comp.analyze("broken.atl", "val freshSymbol = 42\nprintln(freshSymbol)\n");
+			if (!snapNew || !snapNew->ok) {
+				ok = false;
+				std::cerr << "LI-Ext test 6 failed: re-analyze valid source failed\n";
+			} else {
+				bool foundOld = false, foundNew = false;
+				for (const auto &g : snapNew->symbols.globals) {
+					if (g.name == "y") foundOld = true;
+					if (g.name == "freshSymbol") foundNew = true;
+				}
+				if (foundOld || !foundNew) {
+					ok = false;
+					std::cerr << "LI-Ext test 6 failed: stale symbol or missing fresh symbol\n";
+				}
+			}
+		}
+
+		// 7. Multiple independent compiler instances must not cross-contaminate snapshots
+		{
+			Autolang::ACompiler compA;
+			Autolang::ACompiler compB;
+			compA.analyze("a.atl", "val onlyInA = 1\n");
+			compB.analyze("b.atl", "val onlyInB = 2\n");
+			auto defA = compA.getDefinitionAtPosition("a.atl", 1, 6);
+			auto defB = compB.getDefinitionAtPosition("b.atl", 1, 6);
+			if (!defA.has_value() || defA->name != "onlyInA" ||
+			    !defB.has_value() || defB->name != "onlyInB") {
+				ok = false;
+				std::cerr << "LI-Ext test 7 failed: independent compiler instances mixed state\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testLanguageIntelligenceExtended\n";
+		} else {
+			std::cerr << "Failed testLanguageIntelligenceExtended\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+
+		// 1. Signature help: comma inside string literal must NOT bump activeParameter
+		{
+			std::string code =
+				"fun greet(msg: String, count: Int): String {\n"
+				"    return msg\n"
+				"}\n"
+				"val r = greet(\"a, b, c\", 2)\n";
+			auto snap = comp.analyze("sig_edge.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Edge test 1 failed: analyze(sig_edge.atl) failed\n";
+			} else {
+				// Cursor at `2` (col 26): after comma outside string -> activeParameter must be 1
+				auto sig = comp.getSignatureHelp("sig_edge.atl", 4, 26);
+				if (sig.signatures.empty() || sig.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI-Edge test 1 failed: expected activeParameter=1 with commas in string, got "
+					          << sig.activeParameter << "\n";
+				}
+			}
+		}
+
+		// 2. Signature help: nested call `outer(inner(1, 2), )` must resolve `outer` with activeParameter=1
+		{
+			std::string code =
+				"fun inner(a: Int, b: Int): Int { return a + b }\n"
+				"fun outer(x: Int, y: Int): Int { return x * y }\n"
+				"val z = outer(inner(1, 2), 3)\n";
+			auto snap = comp.analyze("sig_nested.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Edge test 2 failed: analyze(sig_nested.atl) failed\n";
+			} else {
+				auto sig = comp.getSignatureHelp("sig_nested.atl", 3, 28);
+				if (sig.signatures.empty() || sig.signatures[0].label.find("outer(") != 0 || sig.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI-Edge test 2 failed: expected outer activeParameter=1, got label="
+					          << (sig.signatures.empty() ? "none" : sig.signatures[0].label)
+					          << " activeParam=" << sig.activeParameter << "\n";
+				}
+			}
+		}
+
+		// 3. Unicode string BEFORE identifier on same line (code-point column alignment)
+		{
+			std::string code =
+				"val label = \"Xin ch\xC3\xA0o \xF0\x9F\x9A\x80\"\n"
+				"val target = 42\n"
+				"val s = \"Xin ch\xC3\xA0o \xF0\x9F\x9A\x80\"; println(target)\n";
+			auto snap = comp.analyze("uni_col.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Edge test 3 failed: analyze(uni_col.atl) failed\n";
+			} else {
+				// Line 3 in code points:
+				// `val s = "Xin chào 🚀"; println(target)`
+				// 1..8=`val s = `, 9..20=`"Xin chào 🚀"`, 21..22=`; `, 23..30=`println(`, 31..36=`target`
+				auto defTarget = comp.getDefinitionAtPosition("uni_col.atl", 3, 33);
+				if (!defTarget.has_value() || defTarget->name != "target") {
+					ok = false;
+					std::cerr << "LI-Edge test 3 failed: definitionAt after unicode string failed, got "
+					          << (defTarget.has_value() ? defTarget->name : "null") << "\n";
+				}
+				auto tTarget = comp.getTypeAtPosition("uni_col.atl", 3, 33);
+				if (!tTarget.has_value() || tTarget->name != "Int") {
+					ok = false;
+					std::cerr << "LI-Edge test 3 failed: typeAt after unicode string expected Int, got "
+					          << (tTarget.has_value() ? tTarget->name : "null") << "\n";
+				}
+			}
+		}
+
+		// 4. Rename class property must NOT touch same-named property in another class, and class collision rejected
+		{
+			std::string code =
+				"class User {\n"
+				"    var name: String = \"\"\n"
+				"}\n"
+				"class Product {\n"
+				"    var name: String = \"\"\n"
+				"}\n"
+				"val u = User()\n"
+				"val p = Product()\n"
+				"u.name = \"A\"\n"
+				"p.name = \"B\"\n";
+			auto snap = comp.analyze("ren_prop.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Edge test 4 failed: analyze(ren_prop.atl) failed\n";
+			} else {
+				auto renProp = comp.getRenameEdits("ren_prop.atl", 9, 4, "fullName");
+				if (!renProp.ok || renProp.edits.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Edge test 4 failed: User.name rename expected 2 edits, got ok="
+					          << renProp.ok << " count=" << renProp.edits.size() << "\n";
+				} else {
+					for (const auto &e : renProp.edits) {
+						if (e.range.line == 5 || e.range.line == 10) {
+							ok = false;
+							std::cerr << "LI-Edge test 4 failed: rename leaked into Product.name on line "
+							          << e.range.line << "\n";
+						}
+					}
+				}
+			}
+		}
+
+		// 5. Nullable type resolution
+		{
+			std::string code =
+				"val maybeName: String? = null\n"
+				"println(maybeName)\n";
+			auto snap = comp.analyze("nullable.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Edge test 5 failed: analyze(nullable.atl) failed\n";
+			} else {
+				auto tNullable = comp.getTypeAtPosition("nullable.atl", 2, 12);
+				if (!tNullable.has_value() || tNullable->name != "String" || !tNullable->nullable) {
+					ok = false;
+					std::cerr << "LI-Edge test 5 failed: expected String?, got "
+					          << (tNullable.has_value() ? (tNullable->name + (tNullable->nullable ? "?" : "")) : "null")
+					          << "\n";
+				}
+			}
+		}
+
+		// 6. Dispose then re-analyze on the same compiler instance must work cleanly
+		{
+			if (comp.lastAnalysis) {
+				comp.lastAnalysis->dispose();
+				comp.lastAnalysis.reset();
+			}
+			auto snapAgain = comp.analyze("after_dispose.atl", "val reborn = 99\nprintln(reborn)\n");
+			if (!snapAgain || !snapAgain->ok) {
+				ok = false;
+				std::cerr << "LI-Edge test 6 failed: re-analyze after dispose failed\n";
+			} else {
+				auto defReborn = comp.getDefinitionAtPosition("after_dispose.atl", 2, 10);
+				if (!defReborn.has_value() || defReborn->name != "reborn") {
+					ok = false;
+					std::cerr << "LI-Edge test 6 failed: definitionAt after dispose+analyze failed\n";
+				}
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testLanguageIntelligenceEdgeCases\n";
+		} else {
+			std::cerr << "Failed testLanguageIntelligenceEdgeCases\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
 
 		// 1. Default getEnableGC() == false and ACompilerConfig enableGC = true
 		{
