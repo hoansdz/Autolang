@@ -1,6 +1,7 @@
 # Ma trận tính năng Autolang (Feature Matrix)
 
-Phiên bản kiểm tra: source commit `043d51c` (`D:\code\AutolangC`), **166/166 test passed** + `test_at_json.atl` + `audit_verify.atl`.
+Phiên bản đã phát hành: NPM `autolang-compiler@0.0.36`, Golang `github.com/hoansdz/autolang-compiler@v0.0.3`.
+Phiên bản kiểm tra nguồn: `D:\code\AutolangC`, **166/166 test passed** + `test_at_json.atl` + `audit_verify.atl`.
 
 ## 1. Hệ thống kiểu & Tính năng ngôn ngữ
 

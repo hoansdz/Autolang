@@ -2335,6 +2335,8 @@ class ReflectionEngine {
 		std::vector<HasClassIdNode *> exprs;
 		collectAllExpressions(compiler, exprs);
 
+		HasClassIdNode *innermostBest = nullptr;
+		uint64_t innermostScore = UINT64_MAX;
 		HasClassIdNode *primaryBest = nullptr;
 		HasClassIdNode *fallbackBest = nullptr;
 
@@ -2348,8 +2350,25 @@ class ReflectionEngine {
 			if (!hasResolvedType(compiler, node)) continue;
 
 			uint32_t nEndLine = (node->endLine > 0) ? node->endLine : node->line;
-			if (nEndLine != line) continue;
 			uint32_t nEndCol = node->endCol;
+
+			// Ưu tiên khớp chính xác bên trong span biểu thức (innermost)
+			if (line >= node->line && line <= nEndLine) {
+				bool inStart = (line > node->line) || (col >= node->col);
+				bool inEnd = (line < nEndLine) || (col <= nEndCol + 1);
+				if (inStart && inEnd) {
+					uint64_t spanLines = static_cast<uint64_t>(nEndLine - node->line);
+					uint64_t spanCols = (spanLines == 0 && nEndCol >= node->col) ? static_cast<uint64_t>(nEndCol - node->col + 1) : static_cast<uint64_t>(nEndCol + 1);
+					uint64_t score = spanLines * 100000ULL + spanCols;
+					if (!innermostBest || score < innermostScore ||
+					    (score == innermostScore && isConcreteResolvedNode(compiler, node) && !isConcreteResolvedNode(compiler, innermostBest))) {
+						innermostBest = node;
+						innermostScore = score;
+					}
+				}
+			}
+
+			if (nEndLine != line) continue;
 
 			if (col >= 2 && nEndCol == col - 1) {
 				if (isBetterOutermost(compiler, node, primaryBest)) {
@@ -2362,7 +2381,7 @@ class ReflectionEngine {
 			}
 		}
 
-		HasClassIdNode *bestNode = primaryBest ? primaryBest : fallbackBest;
+		HasClassIdNode *bestNode = primaryBest ? primaryBest : (innermostBest ? innermostBest : fallbackBest);
 		if (!bestNode) {
 			// Fallback đuôi dòng: nếu col nằm sau biểu thức cuối cùng trên dòng line
 			// (vd cursor ở sau trailing whitespace/brace cuối dòng),

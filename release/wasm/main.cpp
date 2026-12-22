@@ -5,6 +5,7 @@
 #include "backend/vm/ANotifier.hpp"
 #include "shared/ANativeFunctionData.hpp"
 #include <Autolang.hpp>
+#include "frontend/reflection/LanguageIntelligenceJson.hpp"
 #include <cstdio>
 #include <emscripten/bind.h>
 #include <emscripten/emscripten.h>
@@ -816,6 +817,77 @@ class CompilerWrapper {
 	bool isAvailableGlobalVariable(std::string name) {
 		return compiler.isAvailableGlobalVariable(name);
 	}
+
+	// ---- Language Intelligence & Analysis Session (0.0.37) ----
+	std::string analyzeJson(std::string path, std::string code) {
+		auto snap = compiler.analyze(path, code);
+		if (!snap) return "null";
+		return Autolang::LIJson::analysisSummaryToJson(*snap).dump();
+	}
+
+	std::string analyzeProjectJson(std::string entryPath, std::string filesJson) {
+		std::map<std::string, std::string> files;
+		try {
+			auto j = nlohmann::json::parse(filesJson);
+			if (j.is_object()) {
+				for (auto it = j.begin(); it != j.end(); ++it) {
+					if (it.value().is_string()) {
+						files[it.key()] = it.value().get<std::string>();
+					}
+				}
+			}
+		} catch (...) {}
+		auto snap = compiler.analyzeProject(entryPath, files);
+		if (!snap) return "null";
+		return Autolang::LIJson::analysisSummaryToJson(*snap).dump();
+	}
+
+	void disposeAnalysis() {
+		if (compiler.lastAnalysis) {
+			compiler.lastAnalysis->dispose();
+			compiler.lastAnalysis.reset();
+		}
+	}
+
+	std::string getTypeAtPositionJson(std::string file, uint32_t line, uint32_t col) {
+		auto t = compiler.getTypeAtPosition(file, line, col);
+		if (!t.has_value()) return "null";
+		return Autolang::LIJson::typeMetaToJson(*t).dump();
+	}
+
+	std::string getDefinitionAtPositionJson(std::string file, uint32_t line, uint32_t col) {
+		auto d = compiler.getDefinitionAtPosition(file, line, col);
+		if (!d.has_value()) return "null";
+		return Autolang::LIJson::symbolLocationToJson(*d).dump();
+	}
+
+	std::string findReferencesJson(std::string file, uint32_t line, uint32_t col, bool includeDeclaration) {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &ref : compiler.findReferences(file, line, col, includeDeclaration)) {
+			arr.push_back(Autolang::LIJson::referenceToJson(ref));
+		}
+		return arr.dump();
+	}
+
+	std::string prepareRenameJson(std::string file, uint32_t line, uint32_t col) {
+		return Autolang::LIJson::prepareRenameToJson(compiler.prepareRename(file, line, col)).dump();
+	}
+
+	std::string getRenameEditsJson(std::string file, uint32_t line, uint32_t col, std::string newName) {
+		return Autolang::LIJson::renameResultToJson(compiler.getRenameEdits(file, line, col, newName)).dump();
+	}
+
+	std::string getCompletionsJson(std::string file, uint32_t line, uint32_t col) {
+		nlohmann::json arr = nlohmann::json::array();
+		for (const auto &ci : compiler.getCompletions(file, line, col)) {
+			arr.push_back(Autolang::LIJson::completionItemToJson(ci));
+		}
+		return arr.dump();
+	}
+
+	std::string getSignatureHelpJson(std::string file, uint32_t line, uint32_t col) {
+		return Autolang::LIJson::signatureHelpToJson(compiler.getSignatureHelp(file, line, col)).dump();
+	}
 };
 
 EMSCRIPTEN_BINDINGS(autolang_module) {
@@ -884,5 +956,15 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("scopeAtJson", &CompilerWrapper::scopeAtJson)
 	    .function("getLibrariesJson", &CompilerWrapper::getLibrariesJson)
 	    .function("getClassesJson", &CompilerWrapper::getClassesJson)
-	    .function("getFunctionsJson", &CompilerWrapper::getFunctionsJson);
+	    .function("getFunctionsJson", &CompilerWrapper::getFunctionsJson)
+	    .function("analyzeJson", &CompilerWrapper::analyzeJson)
+	    .function("analyzeProjectJson", &CompilerWrapper::analyzeProjectJson)
+	    .function("disposeAnalysis", &CompilerWrapper::disposeAnalysis)
+	    .function("getTypeAtPositionJson", &CompilerWrapper::getTypeAtPositionJson)
+	    .function("getDefinitionAtPositionJson", &CompilerWrapper::getDefinitionAtPositionJson)
+	    .function("findReferencesJson", &CompilerWrapper::findReferencesJson)
+	    .function("prepareRenameJson", &CompilerWrapper::prepareRenameJson)
+	    .function("getRenameEditsJson", &CompilerWrapper::getRenameEditsJson)
+	    .function("getCompletionsJson", &CompilerWrapper::getCompletionsJson)
+	    .function("getSignatureHelpJson", &CompilerWrapper::getSignatureHelpJson);
 }

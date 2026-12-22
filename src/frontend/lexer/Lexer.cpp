@@ -104,6 +104,26 @@ void loadFile(ParserContext *mainContext, LibraryData *library) {
 	file.close();
 }
 
+static uint32_t readUtf8CodePointLen(const char *line, size_t lineSize, uint32_t pos) {
+	if (pos >= lineSize) return 0;
+	unsigned char lead = static_cast<unsigned char>(line[pos]);
+	uint32_t expected = 1;
+	if ((lead & 0xE0) == 0xC0) expected = 2;
+	else if ((lead & 0xF0) == 0xE0) expected = 3;
+	else if ((lead & 0xF8) == 0xF0) expected = 4;
+	else return 1; // Invalid continuation/lead byte: consume 1 byte safely
+
+	if (pos + expected > lineSize) {
+		return static_cast<uint32_t>(lineSize - pos);
+	}
+	for (uint32_t k = 1; k < expected; ++k) {
+		if ((static_cast<unsigned char>(line[pos + k]) & 0xC0) != 0x80) {
+			return k;
+		}
+	}
+	return expected;
+}
+
 void load(ParserContext *mainContext, LibraryData *library,
           std::vector<Offset> *importOffset) {
 	auto &context = library->lexerContext;
@@ -118,16 +138,22 @@ void load(ParserContext *mainContext, LibraryData *library,
 	ParserContext::mode = library;
 	uint32_t i = 0;
 	while (nextLine(context, library->rawData.data(), i)) {
-		try {
-			while (!isEndOfLine(context, i)) {
+		while (!isEndOfLine(context, i)) {
+			uint32_t before = i;
+			try {
 				loadNextTokenNoCloseBracket(context, i);
+			} catch (const LexerError &err) {
+				context.mainContext->logError(err);
+				context.hasError = true;
+				if (i == before && !isEndOfLine(context, i)) {
+					unsigned char u = static_cast<unsigned char>(context.line[i]);
+					if (u >= 0x80) {
+						i += readUtf8CodePointLen(context.line, context.lineSize, i);
+					} else {
+						++i;
+					}
+				}
 			}
-		} catch (const LexerError &err) {
-			context.mainContext->logError(err);
-			while (!isEndOfLine(context, i)) {
-				++i;
-			}
-			context.hasError = true;
 		}
 	}
 	context.tokens.emplace_back(context.linePos + 1, 1, context.linePos + 1, 1, TokenType::END_IMPORT);
@@ -135,18 +161,39 @@ void load(ParserContext *mainContext, LibraryData *library,
 
 bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 	char chr = context.line[i];
-	if (std::isblank(chr) || (unsigned char)chr < 32 ||
-	    (unsigned char)chr >= 127) {
+	unsigned char uchr = static_cast<unsigned char>(chr);
+	if (std::isblank(uchr) || uchr < 32) {
 		++i;
 		return true;
 	}
-	if (std::isalpha((unsigned char)chr) || chr == '_') {
+	if (uchr >= 0x80) {
+		// Consume full UTF-8 code point sequence (do not split multi-byte UTF-8)
+		uint32_t startByte = i;
+		uint32_t cpLen = readUtf8CodePointLen(context.line, context.lineSize, i);
+		std::string badUtf8(context.line + startByte, cpLen);
+		uint32_t startCol = byteOffsetToCol(context.line, startByte);
+		i += cpLen;
+		uint32_t endCol = byteOffsetToCol(context.line, i);
+		throw LexerError(
+		    context.linePos, startCol, context.linePos, endCol,
+		    "Unsupported non-ASCII character: '" + badUtf8 + "'",
+		    "Identifiers and tokens must use ASCII characters outside strings and comments");
+	}
+	if (uchr == 127) {
+		uint32_t startCol = byteOffsetToCol(context.line, i);
+		++i;
+		throw LexerError(
+		    context.linePos, startCol, context.linePos, startCol + 1,
+		    "Unknown character: ASCII value 127",
+		    "Remove or replace invalid character");
+	}
+	if (std::isalpha(uchr) || chr == '_') {
 		context.pos = i;
 		++i;
 		pushIdentifier(context, i);
 		return true;
 	}
-	if (std::isdigit(chr)) {
+	if (std::isdigit(uchr)) {
 		context.pos = i;
 		++i;
 		auto numStr = pushLexerString(context, loadNumber(context, i));

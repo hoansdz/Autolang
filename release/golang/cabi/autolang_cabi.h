@@ -290,6 +290,35 @@ char *al_compiler_type_of_json(AutolangCompiler *compiler, const char *code,
 char *al_compiler_scope_at_json(AutolangCompiler *compiler, const char *code,
                                 uint32_t line, uint32_t col);
 
+/* ---- Language Intelligence & Analysis Session APIs (0.0.37 / v0.0.4) ---- */
+char *al_compiler_analyze_json(AutolangCompiler *compiler, const char *path,
+                               const char *code);
+char *al_compiler_analyze_project_json(AutolangCompiler *compiler,
+                                       const char *entry_path,
+                                       const char *files_json);
+void al_compiler_dispose_analysis(AutolangCompiler *compiler);
+char *al_compiler_get_type_at_position_json(AutolangCompiler *compiler,
+                                            const char *file, uint32_t line,
+                                            uint32_t col);
+char *al_compiler_get_definition_at_position_json(AutolangCompiler *compiler,
+                                                  const char *file,
+                                                  uint32_t line, uint32_t col);
+char *al_compiler_find_references_json(AutolangCompiler *compiler,
+                                       const char *file, uint32_t line,
+                                       uint32_t col, int include_declaration);
+char *al_compiler_prepare_rename_json(AutolangCompiler *compiler,
+                                      const char *file, uint32_t line,
+                                      uint32_t col);
+char *al_compiler_get_rename_edits_json(AutolangCompiler *compiler,
+                                        const char *file, uint32_t line,
+                                        uint32_t col, const char *new_name);
+char *al_compiler_get_completions_json(AutolangCompiler *compiler,
+                                       const char *file, uint32_t line,
+                                       uint32_t col);
+char *al_compiler_get_signature_help_json(AutolangCompiler *compiler,
+                                          const char *file, uint32_t line,
+                                          uint32_t col);
+
 #ifdef __cplusplus
 }
 #endif

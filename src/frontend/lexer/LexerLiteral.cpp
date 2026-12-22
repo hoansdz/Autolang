@@ -420,7 +420,7 @@ back:;
 					auto linePos = context.linePos;
 					chr = context.line[i];
 					if (chr != '{') {
-						if (!std::isalpha(chr) && chr != '_') {
+						if (!std::isalpha(static_cast<unsigned char>(chr)) && chr != '_') {
 							--i;
 							chr = context.line[i];
 							break;
@@ -587,7 +587,11 @@ back:;
 						return;
 					}
 					newStr += '\"';
-					newStr += context.line[i];
+					if (!isEndOfLine(context, i)) {
+						newStr += context.line[i];
+					} else {
+						--i;
+					}
 					continue;
 				}
 			}

@@ -1,6 +1,6 @@
 # Bảng đối chiếu khả năng giữa các binding (API Parity)
 
-Tài liệu này tổng hợp trạng thái thực tế của toàn bộ public API trên các tầng: Autolang Core (C++), C ABI, Golang, WASM và TypeScript/NPM (`0.0.36`).
+Tài liệu này tổng hợp trạng thái thực tế của toàn bộ public API trên các tầng: Autolang Core (C++), C ABI, Golang (đã phát hành `v0.0.3`), WASM và TypeScript/NPM (đã phát hành `0.0.36`). Các API Language Intelligence bổ sung cho `0.0.37` / `v0.0.4` được đánh dấu rõ là đang phát triển.
 
 | Nhóm | Capability | Core C++ | C ABI | Go | WASM | TypeScript | Trạng thái / Ghi chú |
 |---|---|---|---|---|---|---|---|

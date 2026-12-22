@@ -13,6 +13,7 @@
 #include "shared/DefaultClass.hpp"
 #include "shared/FunctionFlags.hpp"
 #include <Autolang.hpp>
+#include "frontend/reflection/LanguageIntelligenceJson.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -1831,6 +1832,118 @@ char *al_compiler_scope_at_json(AutolangCompiler *compiler, const char *code,
 		arr.push_back(varMetaToJson(v));
 	}
 	return dupString(arr.dump());
+}
+
+char *al_compiler_analyze_json(AutolangCompiler *compiler, const char *path,
+                               const char *code) {
+	if (!compiler || !code) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	std::string virtualPath = (path && path[0] != '\0') ? path : "input.al";
+	auto snap = compiler->compiler.analyze(virtualPath, code);
+	if (!snap) return dupString("null");
+	return dupString(Autolang::LIJson::analysisSummaryToJson(*snap).dump());
+}
+
+char *al_compiler_analyze_project_json(AutolangCompiler *compiler,
+                                       const char *entry_path,
+                                       const char *files_json) {
+	if (!compiler || !entry_path || !files_json) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	std::map<std::string, std::string> files;
+	try {
+		auto j = nlohmann::json::parse(files_json);
+		if (j.is_object()) {
+			for (auto it = j.begin(); it != j.end(); ++it) {
+				if (it.value().is_string()) {
+					files[it.key()] = it.value().get<std::string>();
+				}
+			}
+		}
+	} catch (...) {
+		return dupString("null");
+	}
+	auto snap = compiler->compiler.analyzeProject(entry_path, files);
+	if (!snap) return dupString("null");
+	return dupString(Autolang::LIJson::analysisSummaryToJson(*snap).dump());
+}
+
+void al_compiler_dispose_analysis(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	if (compiler->compiler.lastAnalysis) {
+		compiler->compiler.lastAnalysis->dispose();
+		compiler->compiler.lastAnalysis.reset();
+	}
+}
+
+char *al_compiler_get_type_at_position_json(AutolangCompiler *compiler,
+                                            const char *file, uint32_t line,
+                                            uint32_t col) {
+	if (!compiler) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto t = compiler->compiler.getTypeAtPosition(file ? file : "", line, col);
+	if (!t.has_value()) return dupString("null");
+	return dupString(Autolang::LIJson::typeMetaToJson(*t).dump());
+}
+
+char *al_compiler_get_definition_at_position_json(AutolangCompiler *compiler,
+                                                  const char *file,
+                                                  uint32_t line, uint32_t col) {
+	if (!compiler) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto d = compiler->compiler.getDefinitionAtPosition(file ? file : "", line, col);
+	if (!d.has_value()) return dupString("null");
+	return dupString(Autolang::LIJson::symbolLocationToJson(*d).dump());
+}
+
+char *al_compiler_find_references_json(AutolangCompiler *compiler,
+                                       const char *file, uint32_t line,
+                                       uint32_t col, int include_declaration) {
+	if (!compiler) return dupString("[]");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	nlohmann::json arr = nlohmann::json::array();
+	for (const auto &ref : compiler->compiler.findReferences(file ? file : "", line, col, include_declaration != 0)) {
+		arr.push_back(Autolang::LIJson::referenceToJson(ref));
+	}
+	return dupString(arr.dump());
+}
+
+char *al_compiler_prepare_rename_json(AutolangCompiler *compiler,
+                                      const char *file, uint32_t line,
+                                      uint32_t col) {
+	if (!compiler) return dupString("{\"canRename\":false,\"reason\":\"null compiler\"}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(Autolang::LIJson::prepareRenameToJson(compiler->compiler.prepareRename(file ? file : "", line, col)).dump());
+}
+
+char *al_compiler_get_rename_edits_json(AutolangCompiler *compiler,
+                                        const char *file, uint32_t line,
+                                        uint32_t col, const char *new_name) {
+	if (!compiler || !new_name) return dupString("{\"ok\":false,\"edits\":[],\"reason\":\"invalid arguments\"}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(Autolang::LIJson::renameResultToJson(compiler->compiler.getRenameEdits(file ? file : "", line, col, new_name)).dump());
+}
+
+char *al_compiler_get_completions_json(AutolangCompiler *compiler,
+                                       const char *file, uint32_t line,
+                                       uint32_t col) {
+	if (!compiler) return dupString("[]");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	nlohmann::json arr = nlohmann::json::array();
+	for (const auto &ci : compiler->compiler.getCompletions(file ? file : "", line, col)) {
+		arr.push_back(Autolang::LIJson::completionItemToJson(ci));
+	}
+	return dupString(arr.dump());
+}
+
+char *al_compiler_get_signature_help_json(AutolangCompiler *compiler,
+                                          const char *file, uint32_t line,
+                                          uint32_t col) {
+	if (!compiler) return dupString("{\"signatures\":[],\"activeSignature\":0,\"activeParameter\":0}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(Autolang::LIJson::signatureHelpToJson(compiler->compiler.getSignatureHelp(file ? file : "", line, col)).dump());
 }
 
 } // extern "C"

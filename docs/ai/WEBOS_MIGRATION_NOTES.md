@@ -1,13 +1,15 @@
 # WebOS Migration Notes
 
-## Phiên bản dự kiến
+## Phiên bản đã phát hành và dự kiến
 
 | Package | Phiên bản | Trạng thái |
 |---|---|---|
-| NPM `autolang-compiler` | `0.0.36` | Đã nâng cấp mã nguồn local, chờ xác nhận publish |
-| Golang `github.com/hoansdz/autolang-compiler` | `v0.0.4` (hoặc gắn tag `v0.0.3` cho commit cũ `a773096396cb`) | Đã nâng cấp mã nguồn C ABI/Go local, chờ xác nhận release |
+| NPM `autolang-compiler` | `0.0.36` | Đã phát hành trên NPM Registry |
+| Golang `github.com/hoansdz/autolang-compiler` | `v0.0.3` | Đã phát hành |
+| NPM `autolang-compiler` (tiếp theo) | `0.0.37` | Đang phát triển (Language Intelligence & Release Hardening) |
+| Golang `github.com/hoansdz/autolang-compiler` (tiếp theo) | `v0.0.4` | Dự kiến nếu binding/native artifact thay đổi |
 
-## API mới trên WASM / TypeScript
+## API đã phát hành trên WASM / TypeScript (0.0.36)
 
 - `compiler.checkScript(path, code): Promise<ACheckResult>`
 - `compiler.getDiagnostics(): ADiagnostic[]`
@@ -45,6 +47,21 @@
 
 ## Giới hạn còn lại
 
-- `ScriptSymbols` chưa có span vị trí khai báo (`line`/`col`/`endLine`/`endCol`) trên từng node.
-- Stack frame runtime chưa có thông tin số cột (`col`).
+- Trong `0.0.36` / `v0.0.3`: `ScriptSymbols` chưa có span vị trí khai báo; stack frame runtime chưa có `col`.
 - Không cần thay đổi các API cũ (`setOnError`, `setOnWarning`, `GetException`, `CheckScript`, `GetScriptSymbols`) vì toàn bộ giữ tương thích ngược.
+
+## Thay đổi đang phát triển cho `0.0.37` / `v0.0.4`
+
+- **Analysis Session (`analyze` / `analyzeProject` / `disposeAnalysis`)**: Thay vì gọi lặp lại `checkScript`, `getScriptSymbols`, `typeOf`, `scopeAt` (mỗi lần parse lại toàn bộ source), App Studio có thể gọi `analyze(file, source)` 1 lần và truy vấn trên snapshot.
+- **Source Span & Symbol Identity**: `AVarMeta`, `AFunctionMeta`, `AClassMeta` được bổ sung `id`/`symbolId`, `kind`, `module`, `parentId`, `range`, `selectionRange` (1-based, Unicode code point, `endCol` exclusive).
+- **Hover / Type Resolution**: `typeOf()` và `getTypeAtPosition()` đã hỗ trợ khớp bên trong vị trí sử dụng (innermost span).
+- **Go to Definition**: `getDefinitionAtPosition(file, line, col)` trả `ASymbolLocation` (`isBuiltin: true` cho built-in/native).
+- **Find All References & Rename**: `findReferences(file, line, col, { includeDeclaration })`, `prepareRename(file, line, col)`, `getRenameEdits(file, line, col, newName)`.
+- **Completion & Signature Help**: `getCompletions(file, line, col)` và `getSignatureHelp(file, line, col)`.
+- **Output isolation**: Bổ sung `takeOutput()` (TS) và `TakeOutput()` (Go) để lấy output và xóa buffer; `getOutput()` / `GetOutput()` giữ nguyên hành vi tích lũy tương thích ngược.
+- **TypeScript declaration fixes**: `Symbol.dispose` không còn gây lỗi TS2550 với `target: "ES2022", strict: true, skipLibCheck: false`; `AutolangNativeFunc` tách rõ `AutolangNativeFunction` và `AutolangNativeMethod`; `ADiagnostic.severity` chuyển thành union type `"error" | "warning" | "info" | "hint"`.
+- **Web Worker**: Tất cả kết quả API Language Intelligence đều là plain JSON object, truyền trực tiếp qua `postMessage()`.
+- **Fallback phía IDE cần giữ**:
+  - Chuyển đổi cột từ Unicode code point sang UTF-16 code unit nếu dòng có emoji ngoài BMP.
+  - Fallback gợi ý từ khóa/snippet khi mã nguồn đang gõ dở có lỗi cú pháp nghiêm trọng.
+  - Rebuild WASM và Go native libraries trước khi phát hành `0.0.37` / `v0.0.4`.

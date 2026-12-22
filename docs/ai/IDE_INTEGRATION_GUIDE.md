@@ -2,7 +2,9 @@
 
 Tài liệu mô tả cách tích hợp Autolang Compiler vào Monaco Editor, CodeMirror hoặc các trình soạn thảo mã khác.
 
-## Những khả năng đã sẵn sàng từ Compiler
+Phiên bản đã phát hành: NPM `autolang-compiler@0.0.36`, Golang `github.com/hoansdz/autolang-compiler@v0.0.3`.
+
+## Những khả năng đã phát hành (0.0.36 / v0.0.3)
 
 1. **Editor diagnostics & Problems panel**:
    - Dùng `compiler.checkScript(path, source)` để nhận danh sách `ADiagnostic` có `file`, `line`, `col`, `endLine`, `endCol`, `code`, `severity`, `message`.

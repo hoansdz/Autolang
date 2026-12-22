@@ -1,6 +1,6 @@
-# Known Limitations (Autolang Source `043d51c`)
+# Known Limitations (Đã phát hành: NPM `0.0.36`, Golang `v0.0.3`)
 
-Danh sách giới hạn và lỗi thực sự đã được kiểm chứng bằng source code và bài chạy tối thiểu.
+Danh sách giới hạn và lỗi thực sự đã được kiểm chứng bằng source code và bài chạy tối thiểu. Phân biệt rõ tính năng đã phát hành (`0.0.36` / `v0.0.3`) và các cải tiến đang phát triển cho `0.0.37` / `v0.0.4`.
 
 ## 1. Giới hạn ngôn ngữ (BY_DESIGN / NOT_SUPPORTED)
 

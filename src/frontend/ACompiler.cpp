@@ -3,6 +3,7 @@
 
 #include "ACompiler.hpp"
 #include "frontend/reflection/ReflectionEngine.hpp"
+#include "frontend/reflection/LanguageIntelligence.hpp"
 #include "frontend/libs/bytes.hpp"
 #include "frontend/libs/math.hpp"
 #include "frontend/libs/stdlib.hpp"
@@ -300,6 +301,14 @@ void ACompiler::loadMainSource(LibraryData *library) {
 				tok.col -= autoImportLen;
 				if (tok.endCol > autoImportLen) {
 					tok.endCol -= autoImportLen;
+				}
+			}
+		}
+		for (auto &diag : parserContext.diagnostics) {
+			if (diag.line == 1 && diag.file == library->path && diag.col > autoImportLen) {
+				diag.col -= autoImportLen;
+				if (diag.endLine == 1 && diag.endCol > autoImportLen) {
+					diag.endCol -= autoImportLen;
 				}
 			}
 		}
@@ -2490,6 +2499,62 @@ std::optional<TypeMeta> ACompiler::typeOf(const std::string &code, uint32_t line
 
 std::vector<VarMeta> ACompiler::scopeAt(const std::string &code, uint32_t line, uint32_t col) {
 	return ReflectionEngine::scopeAt<NativeReflectionAdapter>(*this, code, line, col);
+}
+
+std::shared_ptr<AnalysisSnapshot> ACompiler::analyze(const std::string &filePath, const std::string &code) {
+	lastAnalysis = LanguageIntelligenceEngine::analyze(*this, filePath, code);
+	return lastAnalysis;
+}
+
+std::shared_ptr<AnalysisSnapshot> ACompiler::analyzeProject(const std::string &entryPath,
+                                                            const std::map<std::string, std::string> &files) {
+	lastAnalysis = LanguageIntelligenceEngine::analyzeProject(*this, entryPath, files);
+	return lastAnalysis;
+}
+
+std::optional<TypeMeta> ACompiler::getTypeAtPosition(const std::string &file, uint32_t line, uint32_t col) const {
+	if (!lastAnalysis || lastAnalysis->disposed) return std::nullopt;
+	return lastAnalysis->typeAt(file, line, col);
+}
+
+std::optional<SymbolLocation> ACompiler::getDefinitionAtPosition(const std::string &file, uint32_t line, uint32_t col) const {
+	if (!lastAnalysis || lastAnalysis->disposed) return std::nullopt;
+	return lastAnalysis->definitionAt(file, line, col);
+}
+
+std::vector<ReferenceItem> ACompiler::findReferences(const std::string &file, uint32_t line, uint32_t col,
+                                                     bool includeDeclaration) const {
+	if (!lastAnalysis || lastAnalysis->disposed) return {};
+	return lastAnalysis->findReferences(file, line, col, includeDeclaration);
+}
+
+PrepareRenameResult ACompiler::prepareRename(const std::string &file, uint32_t line, uint32_t col) const {
+	if (!lastAnalysis || lastAnalysis->disposed) {
+		PrepareRenameResult res;
+		res.reason = "No active analysis snapshot. Call analyze() first.";
+		return res;
+	}
+	return lastAnalysis->prepareRename(file, line, col);
+}
+
+RenameResult ACompiler::getRenameEdits(const std::string &file, uint32_t line, uint32_t col,
+                                       const std::string &newName) const {
+	if (!lastAnalysis || lastAnalysis->disposed) {
+		RenameResult res;
+		res.reason = "No active analysis snapshot. Call analyze() first.";
+		return res;
+	}
+	return lastAnalysis->getRenameEdits(file, line, col, newName);
+}
+
+std::vector<CompletionItem> ACompiler::getCompletions(const std::string &file, uint32_t line, uint32_t col) const {
+	if (!lastAnalysis || lastAnalysis->disposed) return {};
+	return lastAnalysis->getCompletions(file, line, col);
+}
+
+SignatureHelpResult ACompiler::getSignatureHelp(const std::string &file, uint32_t line, uint32_t col) const {
+	if (!lastAnalysis || lastAnalysis->disposed) return {};
+	return lastAnalysis->getSignatureHelp(file, line, col);
 }
 
 #ifdef __PYBIND11__

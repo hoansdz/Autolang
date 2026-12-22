@@ -10,6 +10,19 @@
 
 namespace Autolang {
 
+struct SourcePosition {
+	uint32_t line = 0; // 1-based
+	uint32_t col = 0;  // 1-based, Unicode code point
+};
+
+struct SourceRange {
+	std::string file;
+	uint32_t line = 0;    // 1-based
+	uint32_t col = 0;     // 1-based, Unicode code point
+	uint32_t endLine = 0; // 1-based
+	uint32_t endCol = 0;  // 1-based, exclusive
+};
+
 struct Diagnostic {
 	std::string file;
 	uint32_t line = 0;
@@ -30,12 +43,18 @@ struct TypeMeta {
 };
 
 struct VarMeta {
+	std::string id;
 	std::string name;
+	std::string kind;
+	std::string module;
+	std::string parentId;
 	TypeMeta type;
 	bool isStatic = false;
 	bool isVal = false;
 	bool isLateinit = false;
 	bool hasDefault = false;
+	std::optional<SourceRange> range;
+	std::optional<SourceRange> selectionRange;
 };
 
 struct GenericMeta {
@@ -46,8 +65,12 @@ struct GenericMeta {
 
 struct FunctionMeta {
 	uint32_t id = 0;
+	std::string symbolId;
 	std::string name;
+	std::string kind;
 	std::string library;
+	std::string module;
+	std::string parentId;
 	std::optional<uint32_t> ownerClassId;
 	bool isStatic = false;
 	bool hasTrailingClosure = false;
@@ -58,18 +81,91 @@ struct FunctionMeta {
 	// Text of @description("...") on the function (empty if absent)
 	std::string description;
 	std::vector<GenericMeta> generics;
+	std::optional<SourceRange> range;
+	std::optional<SourceRange> selectionRange;
 };
 
 struct ClassMeta {
 	uint32_t classId = 0;
+	std::string symbolId;
 	std::string name;
+	std::string kind;
 	std::string library;
+	std::string module;
 	std::vector<GenericMeta> generics;
 	std::vector<VarMeta> properties;
 	ankerl::unordered_dense::map<std::string, std::vector<FunctionMeta>> functions;
 	std::vector<std::string> enumEntries;
 	// Text of @description("...") on the class (empty if absent)
 	std::string description;
+	std::optional<SourceRange> range;
+	std::optional<SourceRange> selectionRange;
+};
+
+struct SymbolLocation {
+	std::string symbolId;
+	std::string name;
+	std::string kind;
+	std::string module;
+	std::string type;
+	std::string signature;
+	std::string description;
+	bool isBuiltin = false;
+	std::optional<SourceRange> range;
+	std::optional<SourceRange> selectionRange;
+};
+
+struct ReferenceItem {
+	std::string symbolId;
+	SourceRange range;
+	std::string kind; // "declaration" | "read" | "write" | "call" | "type_reference"
+};
+
+struct TextEdit {
+	SourceRange range;
+	std::string newText;
+};
+
+struct PrepareRenameResult {
+	bool canRename = false;
+	std::string placeholder;
+	std::optional<SourceRange> range;
+	std::string reason;
+};
+
+struct RenameResult {
+	bool ok = false;
+	std::vector<TextEdit> edits;
+	std::string reason;
+};
+
+struct CompletionItem {
+	std::string label;
+	std::string kind; // "variable" | "property" | "method" | "function" | "class" | "enum" | "enum_member" | "keyword"
+	std::string detail;
+	std::string documentation;
+	std::string insertText;
+	bool isStatic = false;
+	bool isVal = false;
+};
+
+struct SignatureParameterInfo {
+	std::string label;
+	std::string type;
+	bool hasDefault = false;
+};
+
+struct SignatureInfo {
+	std::string label;
+	std::string documentation;
+	std::string returnType;
+	std::vector<SignatureParameterInfo> parameters;
+};
+
+struct SignatureHelpResult {
+	std::vector<SignatureInfo> signatures;
+	uint32_t activeSignature = 0;
+	uint32_t activeParameter = 0;
 };
 
 struct CheckResult {

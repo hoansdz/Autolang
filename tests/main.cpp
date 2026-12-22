@@ -1,6 +1,7 @@
 #define AUTOLANG_LIMIT_OPCODE
 // #define NO_INCLUDE_LIBS_HTTP
 #include <Autolang.hpp>
+#include "frontend/reflection/LanguageIntelligence.hpp"
 #include "backend/vm/ANotifier.hpp"
 #include "shared/Profiler.hpp"
 #include <unordered_set>
@@ -6186,6 +6187,301 @@ assert(diffBoxed.size() == 2 && diffBoxed[0] == 10 && diffBoxed[1] == 30, "boxed
 			std::cout << "Passed testAuditFixesRegression\n";
 		} else {
 			std::cerr << "Failed testAuditFixesRegression\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+
+		// 1. CRLF + Vietnamese identifier: must NOT drop UTF-8 bytes and report "Unknown token nL"
+		{
+			std::string src = "val x = 1\r\nval bi\xE1\xBA\xBFnL\xE1\xBB\x97i = 2";
+			auto res = comp.checkScript(src, "unicode_vn.atl");
+			if (res.ok || res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Unicode test 1 failed: expected diagnostic error\n";
+			} else {
+				const auto &d = res.diagnostics[0];
+				if (d.message.find("nL") != std::string::npos) {
+					ok = false;
+					std::cerr << "Unicode test 1 failed: split UTF-8 identifier into '" << d.message << "'\n";
+				}
+				if (d.line != 2 || d.col != 7 || d.endCol != 8) {
+					ok = false;
+					std::cerr << "Unicode test 1 failed: wrong span line=" << d.line
+					          << " col=" << d.col << " endCol=" << d.endCol
+					          << " msg=" << d.message << "\n";
+				}
+				if (d.file != "unicode_vn.atl") {
+					ok = false;
+					std::cerr << "Unicode test 1 failed: wrong file=" << d.file << "\n";
+				}
+			}
+		}
+
+		// 2. Emoji outside BMP (4 UTF-8 bytes = 1 code point)
+		{
+			Autolang::ACompiler emojiComp;
+			std::string src = "val \xF0\x9F\x9A\x80 = 1";
+			auto res = emojiComp.checkScript(src, "emoji.atl");
+			if (res.ok || res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Unicode test 2 failed: expected diagnostic error for emoji\n";
+			} else {
+				const auto &d = res.diagnostics[0];
+				if (d.line != 1 || d.col != 5 || d.endCol != 6) {
+					ok = false;
+					std::cerr << "Unicode test 2 failed: wrong emoji span line=" << d.line
+					          << " col=" << d.col << " endCol=" << d.endCol
+					          << " msg=" << d.message << " file=" << d.file
+					          << " srcLen=" << src.size() << "\n";
+				}
+			}
+		}
+
+		// 3. Combining character (e + U+0301)
+		{
+			std::string src = "val e\xCC\x81 = 1";
+			auto res = comp.checkScript(src, "combining.atl");
+			if (res.ok || res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Unicode test 3 failed: expected diagnostic error for combining char\n";
+			}
+		}
+
+		// 4. Tab + LF + lexical error at EOF
+		{
+			std::string src = "val a = 1\n\tval b = \xC3\xA9";
+			auto res = comp.checkScript(src, "eof.atl");
+			if (res.ok || res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Unicode test 4 failed: expected diagnostic error at EOF\n";
+			} else if (res.diagnostics[0].line != 2) {
+				ok = false;
+				std::cerr << "Unicode test 4 failed: expected line 2, got " << res.diagnostics[0].line << "\n";
+			}
+		}
+
+		// 5. Multiple lexical errors on the same line
+		{
+			std::string src = "val a = \xC3\xA9 \xC3\xA0";
+			auto res = comp.checkScript(src, "multi_err.atl");
+			if (res.diagnostics.size() < 2) {
+				ok = false;
+				std::cerr << "Unicode test 5 failed: expected >= 2 diagnostics on same line, got "
+				          << res.diagnostics.size() << "\n";
+			}
+		}
+
+		// 6. Multiline raw string with Vietnamese and emoji should compile cleanly
+		{
+			std::string src = "val s = \"\"\"Xin ch\xC3\xA0o\nTh\xE1\xBA\xBF gi\xE1\xBB\x9Bi \xF0\x9F\x9A\x80\"\"\"";
+			auto res = comp.checkScript(src, "raw_unicode.atl");
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "Unicode test 6 failed: raw multiline unicode string should succeed\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testUnicodeLexicalDiagnostics\n";
+		} else {
+			std::cerr << "Failed testUnicodeLexicalDiagnostics\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+
+		// 1. Source ranges, Symbol Identity, Type Resolution at usage site, Definition
+		{
+			std::string code =
+				"fun calculateTotal(price: Int, quantity: Int): Int {\n"
+				"    return price * quantity\n"
+				"}\n"
+				"val msg = \"Hello\"\n"
+				"println(msg)\n"
+				"val total = calculateTotal(100, 2)\n";
+			auto snap = comp.analyze("main.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI test 1 failed: analyze() failed\n";
+			} else {
+				// Symbol metadata & range
+				if (snap->symbols.functions.empty() || snap->symbols.globals.empty()) {
+					ok = false;
+					std::cerr << "LI test 1 failed: missing symbols\n";
+				} else {
+					const auto &fn = snap->symbols.functions[0];
+					if (fn.symbolId.empty() || fn.symbolId.find("0x") != std::string::npos) {
+						ok = false;
+						std::cerr << "LI test 1 failed: invalid symbolId=" << fn.symbolId << "\n";
+					}
+					if (!fn.selectionRange.has_value() || fn.selectionRange->line != 1 || fn.selectionRange->col != 5) {
+						ok = false;
+						std::cerr << "LI test 1 failed: wrong function selectionRange\n";
+					}
+				}
+
+				// typeAt inside usage identifier `msg` on line 5 (`println(msg)` -> cols 9..11)
+				auto tMsg = comp.getTypeAtPosition("main.atl", 5, 10);
+				if (!tMsg.has_value() || tMsg->name != "String") {
+					ok = false;
+					std::cerr << "LI test 1 failed: getTypeAtPosition(msg) expected String, got "
+					          << (tMsg.has_value() ? tMsg->name : "null") << "\n";
+				}
+
+				// Legacy typeOf inside usage identifier `msg`
+				auto tLegacy = comp.typeOf(code, 5, 10);
+				if (!tLegacy.has_value() || tLegacy->name != "String") {
+					ok = false;
+					std::cerr << "LI test 1 failed: typeOf(msg) expected String, got "
+					          << (tLegacy.has_value() ? tLegacy->name : "null") << "\n";
+				}
+
+				// Re-analyze for definition & references queries
+				snap = comp.analyze("main.atl", code);
+
+				// Go to Definition on `calculateTotal` call (line 6, col 15)
+				auto defFn = comp.getDefinitionAtPosition("main.atl", 6, 15);
+				if (!defFn.has_value() || defFn->name != "calculateTotal" || defFn->isBuiltin ||
+				    !defFn->selectionRange.has_value() || defFn->selectionRange->line != 1) {
+					ok = false;
+					std::cerr << "LI test 1 failed: getDefinitionAtPosition(calculateTotal) wrong\n";
+				}
+
+				// Go to Definition on built-in `println` (line 5, col 3)
+				auto defBuiltin = comp.getDefinitionAtPosition("main.atl", 5, 3);
+				if (!defBuiltin.has_value() || !defBuiltin->isBuiltin) {
+					ok = false;
+					std::cerr << "LI test 1 failed: getDefinitionAtPosition(println) expected builtin\n";
+				}
+
+				// PrepareRename & Rename rejection for builtin and reserved keyword
+				auto prepBuiltin = comp.prepareRename("main.atl", 5, 3);
+				if (prepBuiltin.canRename) {
+					ok = false;
+					std::cerr << "LI test 1 failed: should not allow renaming builtin\n";
+				}
+				auto renKw = comp.getRenameEdits("main.atl", 6, 15, "fun");
+				if (renKw.ok) {
+					ok = false;
+					std::cerr << "LI test 1 failed: should reject reserved keyword rename\n";
+				}
+				auto renOk = comp.getRenameEdits("main.atl", 6, 15, "computeTotal");
+				if (!renOk.ok || renOk.edits.size() < 2) {
+					ok = false;
+					std::cerr << "LI test 1 failed: expected valid rename edits (>=2), got ok="
+					          << renOk.ok << " count=" << renOk.edits.size() << "\n";
+				}
+
+				// Signature Help on `calculateTotal(100, )`
+				auto sigHelp = comp.getSignatureHelp("main.atl", 6, 33);
+				if (sigHelp.signatures.empty() || sigHelp.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI test 1 failed: signatureHelp expected activeParameter=1, got sigs="
+					          << sigHelp.signatures.size() << " activeParam=" << sigHelp.activeParameter << "\n";
+				}
+			}
+		}
+
+		// 2. Find All References must distinguish User.name from Product.name & ignore comments/strings
+		{
+			std::string code =
+				"class User {\n"
+				"    var name: String = \"\"\n"
+				"}\n"
+				"class Product {\n"
+				"    var name: String = \"\"\n"
+				"}\n"
+				"// user.name in comment\n"
+				"val u = User()\n"
+				"u.name = \"Alice\"\n"
+				"val p = Product()\n"
+				"p.name = \"Book\"\n"
+				"val s = \"u.name\"\n"
+				"println(u.name)\n";
+			auto snap = comp.analyze("refs.atl", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI test 2 failed: analyze(refs.atl) failed\n";
+			} else {
+				auto refsAll = comp.findReferences("refs.atl", 9, 4, true);
+				auto refsNoDecl = comp.findReferences("refs.atl", 9, 4, false);
+				if (refsAll.size() != 3 || refsNoDecl.size() != 2) {
+					ok = false;
+					std::cerr << "LI test 2 failed: User.name refs expected 3/2, got "
+					          << refsAll.size() << "/" << refsNoDecl.size() << "\n";
+					for (const auto &r : refsAll) {
+						std::cerr << "  ref line=" << r.range.line << " col=" << r.range.col
+						          << "-" << r.range.endCol << " kind=" << r.kind << "\n";
+					}
+				}
+				// Ensure none of the refs point to Product.name (lines 5 or 11) or comment (line 7) or string (line 12)
+				for (const auto &r : refsAll) {
+					if (r.range.line == 5 || r.range.line == 7 || r.range.line == 11 || r.range.line == 12) {
+						ok = false;
+						std::cerr << "LI test 2 failed: unexpected ref on line " << r.range.line << "\n";
+					}
+				}
+
+				// Member completion after `u.`
+				auto compItems = comp.getCompletions("refs.atl", 13, 11);
+				bool foundName = false;
+				for (const auto &ci : compItems) {
+					if (ci.label == "name" && ci.kind == "property") foundName = true;
+				}
+				if (!foundName) {
+					ok = false;
+					std::cerr << "LI test 2 failed: expected 'name' property completion for User\n";
+				}
+			}
+		}
+
+		// 3. Multi-file analyzeProject & DisposeAnalysis lifecycle
+		{
+			std::map<std::string, std::string> files;
+			files["math_utils.atl"] =
+				"fun addPair(a: Int, b: Int): Int {\n"
+				"    return a + b\n"
+				"}\n";
+			files["main.atl"] =
+				"@import(\"math_utils.atl\")\n"
+				"val r = addPair(2, 3)\n";
+			auto snap = comp.analyzeProject("main.atl", files);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI test 3 failed: analyzeProject failed\n";
+			} else {
+				auto def = comp.getDefinitionAtPosition("main.atl", 2, 10);
+				if (!def.has_value() || def->name != "addPair" || def->module != "math_utils.atl") {
+					ok = false;
+					std::cerr << "LI test 3 failed: cross-module definition failed, module="
+					          << (def.has_value() ? def->module : "null") << "\n";
+				}
+			}
+			// Dispose snapshot and verify safe behavior
+			if (comp.lastAnalysis) {
+				comp.lastAnalysis->dispose();
+				comp.lastAnalysis.reset();
+			}
+			if (comp.getDefinitionAtPosition("main.atl", 2, 10).has_value() ||
+			    !comp.findReferences("main.atl", 2, 10, true).empty()) {
+				ok = false;
+				std::cerr << "LI test 3 failed: stale data returned after dispose\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testLanguageIntelligence\n";
+		} else {
+			std::cerr << "Failed testLanguageIntelligence\n";
 		}
 	}
 

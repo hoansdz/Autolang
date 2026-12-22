@@ -8,6 +8,7 @@
 #include "frontend/reflection/ReflectionMeta.hpp"
 #include "shared/ANativeFunctionData.hpp"
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 
@@ -388,6 +389,21 @@ class ACompiler {
 	std::optional<ScriptSymbols> getScriptSymbols(const std::string &code, const std::string &filePath);
 	std::optional<TypeMeta> typeOf(const std::string &code, uint32_t line, uint32_t col);
 	std::vector<VarMeta> scopeAt(const std::string &code, uint32_t line, uint32_t col);
+
+	// Phase 3-8: Language Intelligence & Analysis Session
+	std::shared_ptr<struct AnalysisSnapshot> lastAnalysis;
+	std::shared_ptr<AnalysisSnapshot> analyze(const std::string &filePath, const std::string &code);
+	std::shared_ptr<AnalysisSnapshot> analyzeProject(const std::string &entryPath,
+	                                                 const std::map<std::string, std::string> &files);
+	std::optional<TypeMeta> getTypeAtPosition(const std::string &file, uint32_t line, uint32_t col) const;
+	std::optional<SymbolLocation> getDefinitionAtPosition(const std::string &file, uint32_t line, uint32_t col) const;
+	std::vector<ReferenceItem> findReferences(const std::string &file, uint32_t line, uint32_t col,
+	                                          bool includeDeclaration = true) const;
+	PrepareRenameResult prepareRename(const std::string &file, uint32_t line, uint32_t col) const;
+	RenameResult getRenameEdits(const std::string &file, uint32_t line, uint32_t col,
+	                            const std::string &newName) const;
+	std::vector<CompletionItem> getCompletions(const std::string &file, uint32_t line, uint32_t col) const;
+	SignatureHelpResult getSignatureHelp(const std::string &file, uint32_t line, uint32_t col) const;
 
 #ifdef __PYBIND11__
 	py::object getLibrariesPy() const;

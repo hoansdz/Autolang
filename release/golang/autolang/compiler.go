@@ -58,14 +58,29 @@ type TypeMeta struct {
 	Inputs    []TypeMeta `json:"inputs"`
 }
 
+// SourceRange represents a 1-based source span with exclusive endCol.
+type SourceRange struct {
+	File    string `json:"file"`
+	Line    uint32 `json:"line"`
+	Col     uint32 `json:"col"`
+	EndLine uint32 `json:"endLine"`
+	EndCol  uint32 `json:"endCol"`
+}
+
 // VarMeta describes a variable or parameter.
 type VarMeta struct {
-	Name       string   `json:"name"`
-	Type       TypeMeta `json:"type"`
-	IsStatic   bool     `json:"isStatic"`
-	IsVal      bool     `json:"isVal"`
-	IsLateinit bool     `json:"isLateinit"`
-	HasDefault bool     `json:"hasDefault"`
+	ID             string       `json:"id,omitempty"`
+	Name           string       `json:"name"`
+	Kind           string       `json:"kind,omitempty"`
+	Module         string       `json:"module,omitempty"`
+	ParentID       string       `json:"parentId,omitempty"`
+	Type           TypeMeta     `json:"type"`
+	IsStatic       bool         `json:"isStatic"`
+	IsVal          bool         `json:"isVal"`
+	IsLateinit     bool         `json:"isLateinit"`
+	HasDefault     bool         `json:"hasDefault"`
+	Range          *SourceRange `json:"range,omitempty"`
+	SelectionRange *SourceRange `json:"selectionRange,omitempty"`
 }
 
 // GenericMeta describes a generic type parameter.
@@ -78,8 +93,12 @@ type GenericMeta struct {
 // FunctionMeta describes a function signature and metadata.
 type FunctionMeta struct {
 	ID                 uint32        `json:"id"`
+	SymbolID           string        `json:"symbolId,omitempty"`
 	Name               string        `json:"name"`
+	Kind               string        `json:"kind,omitempty"`
 	Library            string        `json:"library"`
+	Module             string        `json:"module,omitempty"`
+	ParentID           string        `json:"parentId,omitempty"`
 	OwnerClassID       *uint32       `json:"ownerClassId"`
 	IsStatic           bool          `json:"isStatic"`
 	HasTrailingClosure bool          `json:"hasTrailingClosure"`
@@ -89,18 +108,108 @@ type FunctionMeta struct {
 	ReturnType         TypeMeta      `json:"returnType"`
 	Description        string        `json:"description"`
 	Generics           []GenericMeta `json:"generics"`
+	Range              *SourceRange  `json:"range,omitempty"`
+	SelectionRange     *SourceRange  `json:"selectionRange,omitempty"`
 }
 
 // ClassMeta describes a class definition.
 type ClassMeta struct {
-	ClassID     uint32                    `json:"classId"`
-	Name        string                    `json:"name"`
-	Library     string                    `json:"library"`
-	Generics    []GenericMeta             `json:"generics"`
-	Properties  []VarMeta                 `json:"properties"`
-	Functions   map[string][]FunctionMeta `json:"functions"`
-	EnumEntries []string                  `json:"enumEntries"`
-	Description string                    `json:"description"`
+	ClassID        uint32                    `json:"classId"`
+	SymbolID       string                    `json:"symbolId,omitempty"`
+	Name           string                    `json:"name"`
+	Kind           string                    `json:"kind,omitempty"`
+	Library        string                    `json:"library"`
+	Module         string                    `json:"module,omitempty"`
+	Generics       []GenericMeta             `json:"generics"`
+	Properties     []VarMeta                 `json:"properties"`
+	Functions      map[string][]FunctionMeta `json:"functions"`
+	EnumEntries    []string                  `json:"enumEntries"`
+	Description    string                    `json:"description"`
+	Range          *SourceRange              `json:"range,omitempty"`
+	SelectionRange *SourceRange              `json:"selectionRange,omitempty"`
+}
+
+// SymbolLocation describes a resolved symbol declaration.
+type SymbolLocation struct {
+	SymbolID       string       `json:"symbolId"`
+	Name           string       `json:"name"`
+	Kind           string       `json:"kind"`
+	Module         string       `json:"module"`
+	Type           string       `json:"type,omitempty"`
+	Signature      string       `json:"signature,omitempty"`
+	Description    string       `json:"description,omitempty"`
+	IsBuiltin      bool         `json:"isBuiltin"`
+	Range          *SourceRange `json:"range,omitempty"`
+	SelectionRange *SourceRange `json:"selectionRange,omitempty"`
+}
+
+// ReferenceItem describes a single reference to a symbol.
+type ReferenceItem struct {
+	SymbolID string      `json:"symbolId"`
+	Range    SourceRange `json:"range"`
+	Kind     string      `json:"kind"`
+}
+
+// TextEdit describes a replacement edit returned by rename APIs.
+type TextEdit struct {
+	Range   SourceRange `json:"range"`
+	NewText string      `json:"newText"`
+}
+
+// PrepareRenameResult indicates whether a symbol can be renamed.
+type PrepareRenameResult struct {
+	CanRename   bool         `json:"canRename"`
+	Placeholder string       `json:"placeholder,omitempty"`
+	Range       *SourceRange `json:"range,omitempty"`
+	Reason      string       `json:"reason,omitempty"`
+}
+
+// RenameResult holds text edits or a rejection reason.
+type RenameResult struct {
+	OK     bool       `json:"ok"`
+	Edits  []TextEdit `json:"edits"`
+	Reason string     `json:"reason,omitempty"`
+}
+
+// CompletionItem represents a single context-aware completion suggestion.
+type CompletionItem struct {
+	Label         string `json:"label"`
+	Kind          string `json:"kind"`
+	Detail        string `json:"detail,omitempty"`
+	Documentation string `json:"documentation,omitempty"`
+	InsertText    string `json:"insertText"`
+	IsStatic      bool   `json:"isStatic"`
+	IsVal         bool   `json:"isVal"`
+}
+
+// SignatureParameterInfo describes a parameter in signature help.
+type SignatureParameterInfo struct {
+	Label      string `json:"label"`
+	Type       string `json:"type"`
+	HasDefault bool   `json:"hasDefault"`
+}
+
+// SignatureInfo describes a callable overload signature.
+type SignatureInfo struct {
+	Label         string                   `json:"label"`
+	Documentation string                   `json:"documentation,omitempty"`
+	ReturnType    string                   `json:"returnType"`
+	Parameters    []SignatureParameterInfo `json:"parameters"`
+}
+
+// SignatureHelpResult holds overload signatures and active parameter index.
+type SignatureHelpResult struct {
+	Signatures      []SignatureInfo `json:"signatures"`
+	ActiveSignature uint32          `json:"activeSignature"`
+	ActiveParameter uint32          `json:"activeParameter"`
+}
+
+// AnalysisResult holds the summary returned by Analyze / AnalyzeProject.
+type AnalysisResult struct {
+	OK          bool          `json:"ok"`
+	File        string        `json:"file"`
+	Diagnostics []Diagnostic  `json:"diagnostics"`
+	Symbols     ScriptSymbols `json:"symbols"`
 }
 
 // StackFrame represents a single frame in a runtime exception stack trace.
@@ -245,6 +354,14 @@ func (c *Compiler) SetOutput(output string) {
 
 func (c *Compiler) ClearOutput() {
 	C.al_compiler_clear_output(c.ptr)
+}
+
+// TakeOutput returns the accumulated output buffer and clears it atomically.
+// Use this when you want isolated output per run instead of GetOutput().
+func (c *Compiler) TakeOutput() string {
+	out := c.GetOutput()
+	c.ClearOutput()
+	return out
 }
 
 func (c *Compiler) HasError() bool {
@@ -574,6 +691,113 @@ func (c *Compiler) ScopeAt(code string, line, col uint32) ([]VarMeta, error) {
 	defer C.free(unsafe.Pointer(cCode))
 	raw := takeCString(C.al_compiler_scope_at_json(c.ptr, cCode, C.uint32_t(line), C.uint32_t(col)))
 	var out []VarMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) Analyze(path, code string) (*AnalysisResult, error) {
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+	raw := takeCString(C.al_compiler_analyze_json(c.ptr, cPath, cCode))
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var out AnalysisResult
+	err := json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) AnalyzeProject(entryPath string, files map[string]string) (*AnalysisResult, error) {
+	filesBytes, err := json.Marshal(files)
+	if err != nil {
+		return nil, err
+	}
+	cEntry := C.CString(entryPath)
+	cFiles := C.CString(string(filesBytes))
+	defer C.free(unsafe.Pointer(cEntry))
+	defer C.free(unsafe.Pointer(cFiles))
+	raw := takeCString(C.al_compiler_analyze_project_json(c.ptr, cEntry, cFiles))
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var out AnalysisResult
+	err = json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) DisposeAnalysis() {
+	C.al_compiler_dispose_analysis(c.ptr)
+}
+
+func (c *Compiler) GetTypeAtPosition(file string, line, col uint32) (*TypeMeta, error) {
+	cFile := C.CString(file)
+	defer C.free(unsafe.Pointer(cFile))
+	raw := takeCString(C.al_compiler_get_type_at_position_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col)))
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var out TypeMeta
+	err := json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) GetDefinitionAtPosition(file string, line, col uint32) (*SymbolLocation, error) {
+	cFile := C.CString(file)
+	defer C.free(unsafe.Pointer(cFile))
+	raw := takeCString(C.al_compiler_get_definition_at_position_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col)))
+	if raw == "" || raw == "null" {
+		return nil, nil
+	}
+	var out SymbolLocation
+	err := json.Unmarshal([]byte(raw), &out)
+	return &out, err
+}
+
+func (c *Compiler) FindReferences(file string, line, col uint32, includeDeclaration bool) ([]ReferenceItem, error) {
+	cFile := C.CString(file)
+	defer C.free(unsafe.Pointer(cFile))
+	raw := takeCString(C.al_compiler_find_references_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col), boolToInt(includeDeclaration)))
+	var out []ReferenceItem
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) PrepareRename(file string, line, col uint32) (PrepareRenameResult, error) {
+	cFile := C.CString(file)
+	defer C.free(unsafe.Pointer(cFile))
+	raw := takeCString(C.al_compiler_prepare_rename_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col)))
+	var out PrepareRenameResult
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetRenameEdits(file string, line, col uint32, newName string) (RenameResult, error) {
+	cFile := C.CString(file)
+	cName := C.CString(newName)
+	defer C.free(unsafe.Pointer(cFile))
+	defer C.free(unsafe.Pointer(cName))
+	raw := takeCString(C.al_compiler_get_rename_edits_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col), cName))
+	var out RenameResult
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetCompletions(file string, line, col uint32) ([]CompletionItem, error) {
+	cFile := C.CString(file)
+	defer C.free(unsafe.Pointer(cFile))
+	raw := takeCString(C.al_compiler_get_completions_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col)))
+	var out []CompletionItem
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetSignatureHelp(file string, line, col uint32) (SignatureHelpResult, error) {
+	cFile := C.CString(file)
+	defer C.free(unsafe.Pointer(cFile))
+	raw := takeCString(C.al_compiler_get_signature_help_json(c.ptr, cFile, C.uint32_t(line), C.uint32_t(col)))
+	var out SignatureHelpResult
 	err := json.Unmarshal([]byte(raw), &out)
 	return out, err
 }
