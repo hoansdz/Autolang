@@ -138,6 +138,17 @@ typedef char *(*pfn_al_compiler_get_script_symbols_with_path_json)(AutolangCompi
 typedef char *(*pfn_al_compiler_type_of_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
 typedef char *(*pfn_al_compiler_scope_at_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
 
+typedef char *(*pfn_al_compiler_analyze_json)(AutolangCompiler *, const char *, const char *);
+typedef char *(*pfn_al_compiler_analyze_project_json)(AutolangCompiler *, const char *, const char *);
+typedef void (*pfn_al_compiler_dispose_analysis)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_get_type_at_position_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
+typedef char *(*pfn_al_compiler_get_definition_at_position_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
+typedef char *(*pfn_al_compiler_find_references_json)(AutolangCompiler *, const char *, uint32_t, uint32_t, int);
+typedef char *(*pfn_al_compiler_prepare_rename_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
+typedef char *(*pfn_al_compiler_get_rename_edits_json)(AutolangCompiler *, const char *, uint32_t, uint32_t, const char *);
+typedef char *(*pfn_al_compiler_get_completions_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
+typedef char *(*pfn_al_compiler_get_signature_help_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
+
 #define AL_FN_LIST(X) \
     X(al_compiler_create) \
     X(al_compiler_destroy) \
@@ -249,7 +260,17 @@ typedef char *(*pfn_al_compiler_scope_at_json)(AutolangCompiler *, const char *,
     X(al_compiler_get_script_symbols_json) \
     X(al_compiler_get_script_symbols_with_path_json) \
     X(al_compiler_type_of_json) \
-    X(al_compiler_scope_at_json)
+    X(al_compiler_scope_at_json) \
+    X(al_compiler_analyze_json) \
+    X(al_compiler_analyze_project_json) \
+    X(al_compiler_dispose_analysis) \
+    X(al_compiler_get_type_at_position_json) \
+    X(al_compiler_get_definition_at_position_json) \
+    X(al_compiler_find_references_json) \
+    X(al_compiler_prepare_rename_json) \
+    X(al_compiler_get_rename_edits_json) \
+    X(al_compiler_get_completions_json) \
+    X(al_compiler_get_signature_help_json)
 
 #define DECLARE_FN_PTR(name) static pfn_##name g_##name = NULL;
 AL_FN_LIST(DECLARE_FN_PTR)
@@ -405,3 +426,14 @@ char *al_compiler_get_script_symbols_json(AutolangCompiler *a, const char *b) { 
 char *al_compiler_get_script_symbols_with_path_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_get_script_symbols_with_path_json ? g_al_compiler_get_script_symbols_with_path_json(a, b, c) : NULL; }
 char *al_compiler_type_of_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_type_of_json ? g_al_compiler_type_of_json(a, b, c, d) : NULL; }
 char *al_compiler_scope_at_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_scope_at_json ? g_al_compiler_scope_at_json(a, b, c, d) : NULL; }
+
+char *al_compiler_analyze_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_analyze_json ? g_al_compiler_analyze_json(a, b, c) : NULL; }
+char *al_compiler_analyze_project_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_analyze_project_json ? g_al_compiler_analyze_project_json(a, b, c) : NULL; }
+void al_compiler_dispose_analysis(AutolangCompiler *a) { if (g_al_compiler_dispose_analysis) g_al_compiler_dispose_analysis(a); }
+char *al_compiler_get_type_at_position_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_get_type_at_position_json ? g_al_compiler_get_type_at_position_json(a, b, c, d) : NULL; }
+char *al_compiler_get_definition_at_position_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_get_definition_at_position_json ? g_al_compiler_get_definition_at_position_json(a, b, c, d) : NULL; }
+char *al_compiler_find_references_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d, int e) { return g_al_compiler_find_references_json ? g_al_compiler_find_references_json(a, b, c, d, e) : NULL; }
+char *al_compiler_prepare_rename_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_prepare_rename_json ? g_al_compiler_prepare_rename_json(a, b, c, d) : NULL; }
+char *al_compiler_get_rename_edits_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d, const char *e) { return g_al_compiler_get_rename_edits_json ? g_al_compiler_get_rename_edits_json(a, b, c, d, e) : NULL; }
+char *al_compiler_get_completions_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_get_completions_json ? g_al_compiler_get_completions_json(a, b, c, d) : NULL; }
+char *al_compiler_get_signature_help_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_get_signature_help_json ? g_al_compiler_get_signature_help_json(a, b, c, d) : NULL; }
