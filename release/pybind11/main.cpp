@@ -8,6 +8,7 @@
 #include <Autolang.hpp>
 #include <cstdio>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -109,6 +110,23 @@ class CompilerWrapper {
 	Autolang::ACompiler compiler;
 	Autolang::LibraryConfig mainSourceConfig;
 	std::stringstream buffer;
+
+	// Khóa được giữ trong lúc kiểm tra mã (lúc đó GIL đã nhả). Chỉ khóa khi đang
+	// giữ GIL nên không có lần kiểm nào bắt đầu giữa chừng một hàm khác.
+	std::recursive_mutex checkMutex;
+
+	std::unique_lock<std::recursive_mutex> waitForCheck() {
+		std::unique_lock<std::recursive_mutex> lock(checkMutex, std::try_to_lock);
+		while (!lock.owns_lock()) {
+			{
+				py::gil_scoped_release release;
+				lock.lock();
+				lock.unlock();
+			}
+			lock.try_lock();
+		}
+		return lock;
+	}
 #ifndef NO_INCLUDE_LIBS_HTTP
 	std::vector<Autolang::AllowRule> pendingDomainRules;
 #endif
@@ -303,11 +321,16 @@ class CompilerWrapper {
 	void registerBuiltInLibrary(std::string name, std::string data,
 	                            bool autoImport, bool allowLateinitKeyword,
 	                            bool allowNonNullAssertion, py::object mapFunction) {
+		registerLibrary(name, data,
+		                Autolang::LibraryConfig(autoImport, allowLateinitKeyword,
+		                                        allowNonNullAssertion),
+		                mapFunction);
+	}
+
+	void registerLibrary(const std::string &name, const std::string &data,
+	                     Autolang::LibraryConfig config, py::object mapFunction) {
 		if (mapFunction.is_none()) {
-			compiler.registerBuiltInLibrary(
-			    name.c_str(), data.c_str(),
-			    Autolang::LibraryConfig(autoImport, allowLateinitKeyword,
-			                            allowNonNullAssertion));
+			compiler.registerBuiltInLibrary(name.c_str(), data.c_str(), config);
 			return;
 		}
 
@@ -331,11 +354,8 @@ class CompilerWrapper {
 			}
 		}
 
-		auto lib = compiler.registerBuiltInLibrary(
-		    name.c_str(), data.c_str(),
-		    Autolang::LibraryConfig(autoImport, allowLateinitKeyword,
-		                            allowNonNullAssertion),
-		    nativeMap);
+		auto lib = compiler.registerBuiltInLibrary(name.c_str(), data.c_str(),
+		                                           config, nativeMap);
 		lib->flags |= Autolang::LibraryFlags::IS_PY_BRIDGE;
 	}
 
@@ -344,6 +364,7 @@ class CompilerWrapper {
 		bool autoImport = true;
 		bool allowLateinit = false;
 		bool allowNonNull = false;
+		bool checkOnly = false;
 		if (py::isinstance<py::dict>(config)) {
 			py::dict d = config.cast<py::dict>();
 			if (d.contains("autoImport") && py::isinstance<py::bool_>(d["autoImport"])) {
@@ -355,10 +376,15 @@ class CompilerWrapper {
 			if (d.contains("allowNonNullAssertion") && py::isinstance<py::bool_>(d["allowNonNullAssertion"])) {
 				allowNonNull = d["allowNonNullAssertion"].cast<bool>();
 			}
+			if (d.contains("checkOnly") && py::isinstance<py::bool_>(d["checkOnly"])) {
+				checkOnly = d["checkOnly"].cast<bool>();
+			}
 		} else if (py::isinstance<py::bool_>(config)) {
 			autoImport = config.cast<bool>();
 		}
-		registerBuiltInLibrary(name, data, autoImport, allowLateinit, allowNonNull, mapFunction);
+		registerLibrary(name, data,
+		                Autolang::LibraryConfig(autoImport, allowLateinit, allowNonNull, checkOnly),
+		                mapFunction);
 	}
 
 	void setKotlinCompat(bool enable) {
@@ -726,7 +752,12 @@ class CompilerWrapper {
 
 	// P13. API hỏi ngữ nghĩa cho mã người dùng
 	py::dict checkScript(const std::string &code) {
+		auto lock = waitForCheck();
 		return compiler.checkScriptPy(code);
+	}
+	py::dict checkPartialScript(const std::string &code) {
+		auto lock = waitForCheck();
+		return compiler.checkPartialScriptPy(code);
 	}
 	py::object getScriptSymbols(const std::string &code) {
 		return compiler.getScriptSymbolsPy(code);
@@ -738,6 +769,23 @@ class CompilerWrapper {
 		return compiler.scopeAtPy(code, line, col);
 	}
 };
+
+// Bọc phương thức: chờ lần kiểm đang chạy trên cùng trình biên dịch xong rồi mới gọi
+template <typename Result, typename... Args>
+static auto afterCheck(Result (CompilerWrapper::*method)(Args...)) {
+	return [method](CompilerWrapper &self, Args... args) -> Result {
+		self.waitForCheck().unlock();
+		return (self.*method)(std::forward<Args>(args)...);
+	};
+}
+
+template <typename Result, typename... Args>
+static auto afterCheck(Result (CompilerWrapper::*method)(Args...) const) {
+	return [method](CompilerWrapper &self, Args... args) -> Result {
+		self.waitForCheck().unlock();
+		return (self.*method)(std::forward<Args>(args)...);
+	};
+}
 
 PYBIND11_MODULE(autolang, m) {
 	py::class_<CompilerWrapper>(m, "ACompiler")
@@ -753,168 +801,174 @@ PYBIND11_MODULE(autolang, m) {
 		    }
 		    return new CompilerWrapper(configJson);
 	    }), py::arg("config") = "{}")
-	    .def("compileAndRun", &CompilerWrapper::compileAndRun,
+	    .def("compileAndRun", afterCheck(&CompilerWrapper::compileAndRun),
 	         py::arg("path"), py::arg("data"))
-	    .def("run", &CompilerWrapper::run)
-	    .def("compile", &CompilerWrapper::compile,
+	    .def("run", afterCheck(&CompilerWrapper::run))
+	    .def("compile", afterCheck(&CompilerWrapper::compile),
 	         py::arg("path"), py::arg("data"))
-	    .def("refresh", &CompilerWrapper::refresh)
-	    .def("setOnError", &CompilerWrapper::setOnError,
+	    .def("refresh", afterCheck(&CompilerWrapper::refresh))
+	    .def("setOnError", afterCheck(&CompilerWrapper::setOnError),
 	         py::arg("func"))
-	    .def("setOnWarning", &CompilerWrapper::setOnWarning,
+	    .def("setOnWarning", afterCheck(&CompilerWrapper::setOnWarning),
 	         py::arg("func"))
-	    .def("setKotlinCompat", &CompilerWrapper::setKotlinCompat,
+	    .def("setKotlinCompat", afterCheck(&CompilerWrapper::setKotlinCompat),
 	         py::arg("enable"))
-	    .def("setStrictMode", &CompilerWrapper::setStrictMode,
+	    .def("setStrictMode", afterCheck(&CompilerWrapper::setStrictMode),
 	         py::arg("enable"))
-	    .def("getStrictMode", &CompilerWrapper::getStrictMode)
-	    .def("setShowWarnings", &CompilerWrapper::setShowWarnings,
+	    .def("getStrictMode", afterCheck(&CompilerWrapper::getStrictMode))
+	    .def("setShowWarnings", afterCheck(&CompilerWrapper::setShowWarnings),
 	         py::arg("enable"))
-	    .def("getShowWarnings", &CompilerWrapper::getShowWarnings)
-	    .def("setAutoCloseBracketsOnEof", &CompilerWrapper::setAutoCloseBracketsOnEof,
+	    .def("getShowWarnings", afterCheck(&CompilerWrapper::getShowWarnings))
+	    .def("setAutoCloseBracketsOnEof", afterCheck(&CompilerWrapper::setAutoCloseBracketsOnEof),
 	         py::arg("enable"))
-	    .def("getAutoCloseBracketsOnEof", &CompilerWrapper::getAutoCloseBracketsOnEof)
-	    .def("setAllowImplicitVarDeclaration", &CompilerWrapper::setAllowImplicitVarDeclaration,
+	    .def("getAutoCloseBracketsOnEof", afterCheck(&CompilerWrapper::getAutoCloseBracketsOnEof))
+	    .def("setAllowImplicitVarDeclaration", afterCheck(&CompilerWrapper::setAllowImplicitVarDeclaration),
 	         py::arg("enable"))
-	    .def("getAllowImplicitVarDeclaration", &CompilerWrapper::getAllowImplicitVarDeclaration)
-	    .def("setMainSourceConfig", &CompilerWrapper::setMainSourceConfig,
+	    .def("getAllowImplicitVarDeclaration", afterCheck(&CompilerWrapper::getAllowImplicitVarDeclaration))
+	    .def("setMainSourceConfig", afterCheck(&CompilerWrapper::setMainSourceConfig),
 	         py::arg("allowLateinitKeyword"), py::arg("allowNonNullAssertion"))
-	    .def("setLimitOpcodeCount", &CompilerWrapper::setLimitOpcodeCount,
+	    .def("setLimitOpcodeCount", afterCheck(&CompilerWrapper::setLimitOpcodeCount),
 	         py::arg("count"))
-	    .def("getLimitOpcodeCount", &CompilerWrapper::getLimitOpcodeCount)
-	    .def("setMaxManagedMemory", &CompilerWrapper::setMaxManagedMemory,
+	    .def("getLimitOpcodeCount", afterCheck(&CompilerWrapper::getLimitOpcodeCount))
+	    .def("setMaxManagedMemory", afterCheck(&CompilerWrapper::setMaxManagedMemory),
 	         py::arg("limit"))
-	    .def("getMaxManagedMemory", &CompilerWrapper::getMaxManagedMemory)
-	    .def("getCurrentManagedMemory", &CompilerWrapper::getCurrentManagedMemory)
-	    .def("setEnableGC", &CompilerWrapper::setEnableGC,
+	    .def("getMaxManagedMemory", afterCheck(&CompilerWrapper::getMaxManagedMemory))
+	    .def("getCurrentManagedMemory", afterCheck(&CompilerWrapper::getCurrentManagedMemory))
+	    .def("setEnableGC", afterCheck(&CompilerWrapper::setEnableGC),
 	         py::arg("enable"))
-	    .def("getEnableGC", &CompilerWrapper::getEnableGC)
-	    .def("collectGarbage", &CompilerWrapper::collectGarbage)
-	    .def("setExecutionTimeoutMs", &CompilerWrapper::setExecutionTimeoutMs,
+	    .def("getEnableGC", afterCheck(&CompilerWrapper::getEnableGC))
+	    .def("collectGarbage", afterCheck(&CompilerWrapper::collectGarbage))
+	    .def("setExecutionTimeoutMs", afterCheck(&CompilerWrapper::setExecutionTimeoutMs),
 	         py::arg("ms"))
-	    .def("getExecutionTimeoutMs", &CompilerWrapper::getExecutionTimeoutMs)
-	    .def("clearDomainRules", &CompilerWrapper::clearDomainRules)
-	    .def("addDomainRule", &CompilerWrapper::addDomainRule,
+	    .def("getExecutionTimeoutMs", afterCheck(&CompilerWrapper::getExecutionTimeoutMs))
+	    .def("clearDomainRules", afterCheck(&CompilerWrapper::clearDomainRules))
+	    .def("addDomainRule", afterCheck(&CompilerWrapper::addDomainRule),
 	         py::arg("type"), py::arg("value"))
-	    .def("applyDomainRules", &CompilerWrapper::applyDomainRules)
-	    .def("loadBuiltInLibraries", &CompilerWrapper::loadBuiltInFunctions)
-	    .def("setAllowFileRead", &CompilerWrapper::setAllowFileRead,
+	    .def("applyDomainRules", afterCheck(&CompilerWrapper::applyDomainRules))
+	    .def("loadBuiltInLibraries", afterCheck(&CompilerWrapper::loadBuiltInFunctions))
+	    .def("setAllowFileRead", afterCheck(&CompilerWrapper::setAllowFileRead),
 	         py::arg("allow"))
-	    .def("setAllowFileWrite", &CompilerWrapper::setAllowFileWrite,
+	    .def("setAllowFileWrite", afterCheck(&CompilerWrapper::setAllowFileWrite),
 	         py::arg("allow"))
-	    .def("setAllowFileDelete", &CompilerWrapper::setAllowFileDelete,
+	    .def("setAllowFileDelete", afterCheck(&CompilerWrapper::setAllowFileDelete),
 	         py::arg("allow"))
-	    .def("clearPathRules", &CompilerWrapper::clearPathRules)
-	    .def("addPathRule", &CompilerWrapper::addPathRule,
+	    .def("clearPathRules", afterCheck(&CompilerWrapper::clearPathRules))
+	    .def("addPathRule", afterCheck(&CompilerWrapper::addPathRule),
 	         py::arg("type"), py::arg("value"))
-	    .def("applyPathRules", &CompilerWrapper::applyPathRules)
-	    .def("setFileBasePath", &CompilerWrapper::setFileBasePath,
+	    .def("applyPathRules", afterCheck(&CompilerWrapper::applyPathRules))
+	    .def("setFileBasePath", afterCheck(&CompilerWrapper::setFileBasePath),
 	         py::arg("path"))
-	    .def("getOutput", &CompilerWrapper::getOutput)
-	    .def("setOutput", &CompilerWrapper::setOutput,
+	    .def("getOutput", afterCheck(&CompilerWrapper::getOutput))
+	    .def("setOutput", afterCheck(&CompilerWrapper::setOutput),
 	         py::arg("output"))
-	    .def("clearOutput", &CompilerWrapper::clearOutput)
-	    .def("registerBuiltInLibrary", &CompilerWrapper::registerBuiltInLibraryConfig,
+	    .def("clearOutput", afterCheck(&CompilerWrapper::clearOutput))
+	    .def("registerBuiltInLibrary", afterCheck(&CompilerWrapper::registerBuiltInLibraryConfig),
 	         py::arg("name"), py::arg("data"),
 	         py::arg("config") = py::dict(),
 	         py::arg("mapFunction") = py::none())
-	    .def("registerBuiltInLibrary", &CompilerWrapper::registerBuiltInLibrary,
+	    .def("registerBuiltInLibrary", afterCheck(&CompilerWrapper::registerBuiltInLibrary),
 	         py::arg("name"), py::arg("data"),
 	         py::arg("autoImport"),
 	         py::arg("allowLateinitKeyword"),
 	         py::arg("allowNonNullAssertion"),
 	         py::arg("mapFunction") = py::none())
-	    .def("isAvailableType", &CompilerWrapper::isAvailableType,
+	    .def("isAvailableType", afterCheck(&CompilerWrapper::isAvailableType),
 	         py::arg("name"))
-	    .def("isAvailableFunction", &CompilerWrapper::isAvailableFunction,
+	    .def("isAvailableFunction", afterCheck(&CompilerWrapper::isAvailableFunction),
 	         py::arg("name"))
-	    .def("isAvailableClass", &CompilerWrapper::isAvailableClass,
+	    .def("isAvailableClass", afterCheck(&CompilerWrapper::isAvailableClass),
 	         py::arg("name"))
-	    .def("isAvailableGlobalVariable", &CompilerWrapper::isAvailableGlobalVariable,
+	    .def("isAvailableGlobalVariable", afterCheck(&CompilerWrapper::isAvailableGlobalVariable),
 	         py::arg("name"))
 	    // 1. Phân giải thành viên lớp & kiểu dữ liệu
-	    .def("getTypeCount", &CompilerWrapper::getTypeCount)
-	    .def("getTypeIdAt", &CompilerWrapper::getTypeIdAt,
+	    .def("getTypeCount", afterCheck(&CompilerWrapper::getTypeCount))
+	    .def("getTypeIdAt", afterCheck(&CompilerWrapper::getTypeIdAt),
 	         py::arg("index"))
-	    .def("getTypeNameById", &CompilerWrapper::getTypeNameById,
+	    .def("getTypeNameById", afterCheck(&CompilerWrapper::getTypeNameById),
 	         py::arg("type_id"))
-	    .def("getTypeId", &CompilerWrapper::getTypeId,
+	    .def("getTypeId", afterCheck(&CompilerWrapper::getTypeId),
 	         py::arg("type_name"))
-	    .def("isAvailableMember", &CompilerWrapper::isAvailableMember,
+	    .def("isAvailableMember", afterCheck(&CompilerWrapper::isAvailableMember),
 	         py::arg("target_type"), py::arg("member_name"))
-	    .def("getMemberId", &CompilerWrapper::getMemberId,
+	    .def("getMemberId", afterCheck(&CompilerWrapper::getMemberId),
 	         py::arg("target_type"), py::arg("member_name"))
-	    .def("getMemberIdByType", &CompilerWrapper::getMemberIdByType,
+	    .def("getMemberIdByType", afterCheck(&CompilerWrapper::getMemberIdByType),
 	         py::arg("type_id"), py::arg("member_name"))
-	    .def("getMemberIdAt", &CompilerWrapper::getMemberIdAt,
+	    .def("getMemberIdAt", afterCheck(&CompilerWrapper::getMemberIdAt),
 	         py::arg("type_id"), py::arg("index"))
-	    .def("isMemberStatic", &CompilerWrapper::isMemberStatic,
+	    .def("isMemberStatic", afterCheck(&CompilerWrapper::isMemberStatic),
 	         py::arg("member_id"))
-	    .def("isMemberMethod", &CompilerWrapper::isMemberMethod,
+	    .def("isMemberMethod", afterCheck(&CompilerWrapper::isMemberMethod),
 	         py::arg("member_id"))
-	    .def("isMemberTrailingClosure", &CompilerWrapper::isMemberTrailingClosure,
+	    .def("isMemberTrailingClosure", afterCheck(&CompilerWrapper::isMemberTrailingClosure),
 	         py::arg("member_id"))
-	    .def("getMemberReturnType", &CompilerWrapper::getMemberReturnType,
+	    .def("getMemberReturnType", afterCheck(&CompilerWrapper::getMemberReturnType),
 	         py::arg("member_id"))
-	    .def("getMemberParamCount", &CompilerWrapper::getMemberParamCount,
+	    .def("getMemberParamCount", afterCheck(&CompilerWrapper::getMemberParamCount),
 	         py::arg("member_id"))
-	    .def("getMemberNameById", &CompilerWrapper::getMemberNameById,
+	    .def("getMemberNameById", afterCheck(&CompilerWrapper::getMemberNameById),
 	         py::arg("member_id"))
-	    .def("getMemberCountByType", &CompilerWrapper::getMemberCountByType,
+	    .def("getMemberCountByType", afterCheck(&CompilerWrapper::getMemberCountByType),
 	         py::arg("type_id"))
-	    .def("getMembersForType", &CompilerWrapper::getMembersForType,
+	    .def("getMembersForType", afterCheck(&CompilerWrapper::getMembersForType),
 	         py::arg("target_type"))
 	    // 2. Thuộc tính biến toàn cục & chữ ký hàm
-	    .def("getGlobalVariableId", &CompilerWrapper::getGlobalVariableId,
+	    .def("getGlobalVariableId", afterCheck(&CompilerWrapper::getGlobalVariableId),
 	         py::arg("var_name"))
-	    .def("isGlobalVariableConst", &CompilerWrapper::isGlobalVariableConst,
+	    .def("isGlobalVariableConst", afterCheck(&CompilerWrapper::isGlobalVariableConst),
 	         py::arg("var_id"))
-	    .def("getGlobalVariableType", &CompilerWrapper::getGlobalVariableType,
+	    .def("getGlobalVariableType", afterCheck(&CompilerWrapper::getGlobalVariableType),
 	         py::arg("var_id"))
-	    .def("getFunctionCount", &CompilerWrapper::getFunctionCount)
-	    .def("getFunctionIdAt", &CompilerWrapper::getFunctionIdAt,
+	    .def("getFunctionCount", afterCheck(&CompilerWrapper::getFunctionCount))
+	    .def("getFunctionIdAt", afterCheck(&CompilerWrapper::getFunctionIdAt),
 	         py::arg("index"))
-	    .def("getFunctionNameById", &CompilerWrapper::getFunctionNameById,
+	    .def("getFunctionNameById", afterCheck(&CompilerWrapper::getFunctionNameById),
 	         py::arg("func_id"))
-	    .def("getFunctionId", &CompilerWrapper::getFunctionId,
+	    .def("getFunctionId", afterCheck(&CompilerWrapper::getFunctionId),
 	         py::arg("func_name"))
-	    .def("getFunctionParamCount", &CompilerWrapper::getFunctionParamCount,
+	    .def("getFunctionParamCount", afterCheck(&CompilerWrapper::getFunctionParamCount),
 	         py::arg("func_name"))
-	    .def("getFunctionParamCountById", &CompilerWrapper::getFunctionParamCountById,
+	    .def("getFunctionParamCountById", afterCheck(&CompilerWrapper::getFunctionParamCountById),
 	         py::arg("func_id"))
-	    .def("getFunctionReturnType", &CompilerWrapper::getFunctionReturnType,
+	    .def("getFunctionReturnType", afterCheck(&CompilerWrapper::getFunctionReturnType),
 	         py::arg("func_name"))
-	    .def("getFunctionReturnTypeById", &CompilerWrapper::getFunctionReturnTypeById,
+	    .def("getFunctionReturnTypeById", afterCheck(&CompilerWrapper::getFunctionReturnTypeById),
 	         py::arg("func_id"))
-	    .def("hasTrailingClosure", &CompilerWrapper::hasTrailingClosure,
+	    .def("hasTrailingClosure", afterCheck(&CompilerWrapper::hasTrailingClosure),
 	         py::arg("func_name"))
-	    .def("isFunctionTrailingClosure", &CompilerWrapper::isFunctionTrailingClosure,
+	    .def("isFunctionTrailingClosure", afterCheck(&CompilerWrapper::isFunctionTrailingClosure),
 	         py::arg("func_id"))
-	    .def("hasCompilerError", &CompilerWrapper::hasCompilerError)
-	    .def("hasError", &CompilerWrapper::hasError)
-	    .def("throwException", &CompilerWrapper::throwException,
+	    .def("hasCompilerError", afterCheck(&CompilerWrapper::hasCompilerError))
+	    .def("hasError", afterCheck(&CompilerWrapper::hasError))
+	    .def("throwException", afterCheck(&CompilerWrapper::throwException),
 	         py::arg("message"))
-	    .def("getException", &CompilerWrapper::getException)
-	    .def("hasException", &CompilerWrapper::hasException)
+	    .def("getException", afterCheck(&CompilerWrapper::getException))
+	    .def("hasException", afterCheck(&CompilerWrapper::hasException))
 	    // P7. API phản chiếu metadata đầy đủ
-	    .def("getLibraries", &CompilerWrapper::getLibraries)
-	    .def("getClasses", &CompilerWrapper::getClasses)
-	    .def("getClass", &CompilerWrapper::getClass, py::arg("class_id"))
-	    .def("getFunctions", &CompilerWrapper::getFunctions)
-	    .def("getFunction", &CompilerWrapper::getFunction, py::arg("func_id"))
-	    .def("getAliases", &CompilerWrapper::getAliases)
-	    .def("getIntrinsicFunctions", &CompilerWrapper::getIntrinsicFunctions)
-	    .def("getScopeFunctions", &CompilerWrapper::getScopeFunctions)
+	    .def("getLibraries", afterCheck(&CompilerWrapper::getLibraries))
+	    .def("getClasses", afterCheck(&CompilerWrapper::getClasses))
+	    .def("getClass", afterCheck(&CompilerWrapper::getClass), py::arg("class_id"))
+	    .def("getFunctions", afterCheck(&CompilerWrapper::getFunctions))
+	    .def("getFunction", afterCheck(&CompilerWrapper::getFunction), py::arg("func_id"))
+	    .def("getAliases", afterCheck(&CompilerWrapper::getAliases))
+	    .def("getIntrinsicFunctions", afterCheck(&CompilerWrapper::getIntrinsicFunctions))
+	    .def("getScopeFunctions", afterCheck(&CompilerWrapper::getScopeFunctions))
 	    // P13. API hỏi ngữ nghĩa cho mã người dùng
 	    .def("checkScript", &CompilerWrapper::checkScript, py::arg("code"))
-	    .def("getScriptSymbols", &CompilerWrapper::getScriptSymbols, py::arg("code"))
-	    .def("typeOf", &CompilerWrapper::typeOf, py::arg("code"), py::arg("line"), py::arg("col"))
-	    .def("scopeAt", &CompilerWrapper::scopeAt, py::arg("code"), py::arg("line"), py::arg("col"));
+	    .def("checkPartialScript", &CompilerWrapper::checkPartialScript, py::arg("code"))
+	    .def("getScriptSymbols", afterCheck(&CompilerWrapper::getScriptSymbols), py::arg("code"))
+	    .def("typeOf", afterCheck(&CompilerWrapper::typeOf), py::arg("code"), py::arg("line"), py::arg("col"))
+	    .def("scopeAt", afterCheck(&CompilerWrapper::scopeAt), py::arg("code"), py::arg("line"), py::arg("col"));
 
 	// Cấp module
 	m.def("checkScript", [](const std::string &code) {
 		CompilerWrapper w;
 		return w.checkScript(code);
+	}, py::arg("code"));
+
+	m.def("checkPartialScript", [](const std::string &code) {
+		CompilerWrapper w;
+		return w.checkPartialScript(code);
 	}, py::arg("code"));
 
 	m.def("getScriptSymbols", [](const std::string &code) {

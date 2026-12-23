@@ -576,6 +576,9 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 				genericDeclaration->allClassDeclarations.push_back(result);
 			}
 			result->line = token->line;
+			result->col = token->col;
+			result->endLine = token->endLine ? token->endLine : token->line;
+			result->endCol = token->endCol ? token->endCol : (token->col + static_cast<uint32_t>(context.lexerString[token->indexData].size()));
 			result->baseClassLexerStringId = token->indexData;
 			// std::cerr << context.lexerString[token->indexData] << "\n";
 			switch (token->indexData) {

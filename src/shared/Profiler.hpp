@@ -6,11 +6,13 @@
 #define AUTOLANG_ENABLE_PROFILING
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32) || defined(_WIN64)
@@ -95,7 +97,8 @@ private:
 	std::vector<ProfileCheckpoint> checkpoints;
 	std::chrono::high_resolution_clock::time_point startTime;
 	MemorySnapshot initialMemory;
-	bool active = false;
+	std::atomic<bool> active{false};
+	std::thread::id owner;
 
 	static std::string formatDouble(double val, int precision) {
 		std::ostringstream ss;
@@ -110,10 +113,11 @@ public:
 	}
 
 	void start(const std::string &initialName = "Start") {
+		active = false;
+		owner = std::this_thread::get_id();
 		checkpoints.clear();
 		startTime = std::chrono::high_resolution_clock::now();
 		initialMemory = MemorySnapshot::capture();
-		active = true;
 
 		ProfileCheckpoint cp;
 		cp.name = initialName;
@@ -124,13 +128,13 @@ public:
 		cp.deltaWorkingSet = 0;
 		cp.deltaPrivateBytes = 0;
 		checkpoints.push_back(cp);
+		active = true;
 	}
 
+	// Chỉ ghi sau khi `start` được gọi, và chỉ ở luồng đã gọi nó: các luồng khác không
+	// chạm vào danh sách này, và danh sách không lớn dần khi không ai lấy báo cáo
 	void mark(const std::string &name) {
-		if (!active) {
-			start(name);
-			return;
-		}
+		if (!active || owner != std::this_thread::get_id()) return;
 		auto now = std::chrono::high_resolution_clock::now();
 		auto mem = MemorySnapshot::capture();
 

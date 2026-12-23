@@ -594,7 +594,7 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 			node = node->optimize(in_data);
 			auto *n = static_cast<WhenNode *>(node);
 
-			if (n->classId == DefaultClass::nullClassId) {
+			if (!n->ifNode || n->classId == DefaultClass::nullClassId) {
 				break;
 			}
 
@@ -1270,11 +1270,11 @@ void BlockNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 					}
 					case NodeType::WHEN: {
 						auto *n = static_cast<WhenNode *>(node)->ifNode;
-						if (mustReturnValueNode->isForceNonNull) {
+						if (n && mustReturnValueNode->isForceNonNull) {
 							n->isForceNonNull = true;
 						}
-						if (!n->mustReturnValue) {
-							if (autoCastToFloat) {
+						if (!n || !n->mustReturnValue) {
+							if (n && autoCastToFloat) {
 								n->ifTrue.autoCastToFloat = true;
 
 								if (n->ifFalse) {
@@ -1414,7 +1414,7 @@ void BlockNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 					}
 					case NodeType::WHEN: {
 						auto *n = static_cast<WhenNode *>(node)->ifNode;
-						if (autoCastToFloat) {
+						if (n && autoCastToFloat) {
 							n->ifTrue.autoCastToFloat = true;
 							if (n->ifFalse) {
 								n->ifFalse->autoCastToFloat = true;
@@ -1499,8 +1499,8 @@ void BlockNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 					}
 					case NodeType::WHEN: {
 						auto *n = static_cast<WhenNode *>(node)->ifNode;
-						if (!n->mustReturnValue || n->classId == DefaultClass::voidClassId) {
-							if (autoCastToFloat) {
+						if (!n || !n->mustReturnValue || n->classId == DefaultClass::voidClassId) {
+							if (n && autoCastToFloat) {
 								n->ifTrue.autoCastToFloat = true;
 
 								if (n->ifFalse) {

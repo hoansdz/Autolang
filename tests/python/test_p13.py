@@ -1,85 +1,18 @@
-import ast
+import json
 import os
 import pytest
 
 import autolang
 
 
-def _is_safe_helper_expr(node: ast.AST, known_names: set[str]) -> bool:
-    """Chi chap nhan bieu thuc du lieu thuan khong tac dung phu khi nap hang helper."""
-    if isinstance(node, ast.Constant):
-        return isinstance(node.value, (str, int, float, bool, type(None)))
-    if isinstance(node, ast.Name):
-        return node.id in known_names
-    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mult, ast.BitOr)):
-        return _is_safe_helper_expr(node.left, known_names) and _is_safe_helper_expr(node.right, known_names)
-    if isinstance(node, ast.JoinedStr):
-        return all(_is_safe_helper_expr(v, known_names) for v in node.values)
-    if isinstance(node, ast.FormattedValue):
-        return _is_safe_helper_expr(node.value, known_names)
-    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
-        return all(_is_safe_helper_expr(elt, known_names) for elt in node.elts)
-    if isinstance(node, ast.Starred):
-        return _is_safe_helper_expr(node.value, known_names)
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name) and node.func.id in ("_j", "chr", "frozenset", "set", "tuple", "list"):
-            return all(_is_safe_helper_expr(a, known_names) for a in node.args) and all(
-                _is_safe_helper_expr(k.value, known_names) for k in node.keywords
-            )
-    return False
+PROBE_CASES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "probe_cases.json")
 
 
 def _load_adaai_probe_cases(max_cases: int = 0) -> list[tuple[str, str]]:
-    """Doc va trich xuat cac ca test tu D:\\code\\AdaAI\\tests\\fast\\test_constraint_probe_bugs.py (chi doc)."""
-    probe_path = r"D:\code\AdaAI\tests\fast\test_constraint_probe_bugs.py"
-    if not os.path.exists(probe_path):
-        return []
-
-    with open(probe_path, "r", encoding="utf-8") as f:
-        content = f.read()
-
-    tree = ast.parse(content)
-    NL = chr(10)
-    BS = chr(92)
-
-    def _j(*lines: str) -> str:
-        return NL.join(lines) + NL
-
-    ns: dict[str, object] = {"NL": NL, "BS": BS, "_j": _j}
-    collected: list[tuple[str, str]] = []
-    seen_names: set[str] = set()
-
-    for node in tree.body:
-        target_name = None
-        val_node = None
-        if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    target_name = target.id
-                    val_node = node.value
-        elif isinstance(node, ast.AnnAssign):
-            if isinstance(node.target, ast.Name):
-                target_name = node.target.id
-                val_node = node.value
-
-        if target_name and val_node:
-            if target_name.startswith("_D") and (target_name.endswith("_ACC") or target_name.endswith("_REJ")):
-                expr = ast.Expression(body=val_node)
-                val = eval(compile(expr, filename="<ast>", mode="eval"), ns)
-                ns[target_name] = val
-                for item in val:
-                    if isinstance(item, tuple) and len(item) >= 2 and item[0] not in seen_names:
-                        seen_names.add(item[0])
-                        collected.append(item)
-            elif target_name != "_j" and _is_safe_helper_expr(val_node, set(ns)):
-                expr = ast.Expression(body=val_node)
-                val = eval(compile(expr, filename="<ast>", mode="eval"), ns)
-                ns[target_name] = val
-
-    if max_cases and len(collected) > max_cases:
-        # Lay deu ca ACC va REJ
-        return collected[:max_cases]
-    return collected
+    """Cac doan ma (ten, ma) trich nguyen van tu test_constraint_probe_bugs.py cua AdaAI truoc khi tep do bi go bo."""
+    with open(PROBE_CASES_PATH, "r", encoding="utf-8") as f:
+        cases = [(name, code) for name, code in json.load(f)]
+    return cases[:max_cases] if max_cases > 0 else cases
 
 
 def test_acceptance_1_check_script():

@@ -460,8 +460,7 @@ ExprNode *UnaryNode::optimizeIndexedIncDec(in_func) {
 		bool isGlobal = !context.currentClosureNode &&
 		                context.currentFunctionId == context.mainFunctionId &&
 		                !context.currentClassId;
-		static uint32_t tempCounter = 0;
-		std::string tempName = std::string(prefix) + std::to_string(++tempCounter);
+		std::string tempName = std::string(prefix) + std::to_string(++context.tempVariableCount);
 		auto *decl = context.makeDeclarationNode(
 		    in_data, line, context.createLexerStringIfNotExists(tempName),
 		    tempName, nullptr, false, isGlobal, false, false, false);

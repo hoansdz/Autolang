@@ -7,8 +7,6 @@
 
 namespace Autolang {
 
-LibraryData *ParserContext::mode = nullptr;
-
 void ParserContext::init(CompiledProgram &compile) {
 	static ConstValueNode constValues[3] = {
 	    ConstValueNode(0, DefaultClass::nullObject, 0),

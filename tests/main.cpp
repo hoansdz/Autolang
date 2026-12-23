@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include <thread>
 #include <vector>
 
 namespace AutolangTests {
@@ -2130,14 +2131,16 @@ assert(gFlag == 2, "p12 runtime g closure call")
 
 			// Position queries
 			auto tMap21 = comp.typeOf("listOf(1).map { it }", 1, 21);
-			if (!tMap21.has_value()) {
+			if (!tMap21.has_value() || (tMap21->name != "Array" && tMap21->name != "List")) {
 				ok = false;
-				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 21) failed\n";
+				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 21) expected Array/List, got "
+				          << (tMap21.has_value() ? tMap21->name : "null") << "\n";
 			}
 			auto tMap20 = comp.typeOf("listOf(1).map { it }", 1, 20);
-			if (!tMap20.has_value()) {
+			if (!tMap20.has_value() || (tMap20->name != "Array" && tMap20->name != "List")) {
 				ok = false;
-				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 20) failed\n";
+				std::cerr << "P13 typeOf: listOf(1).map { it } at (1, 20) expected Array/List, got "
+				          << (tMap20.has_value() ? tMap20->name : "null") << "\n";
 			}
 			auto tMap19 = comp.typeOf("listOf(1).map { it }", 1, 19);
 			if (!tMap19.has_value() || tMap19->name != "Int") {
@@ -7297,6 +7300,945 @@ while (j < 5000) {
 			std::cout << "Passed testGoObjectAndHostObjectAnnotation\n";
 		} else {
 			std::cerr << "Failed testGoObjectAndHostObjectAnnotation\n";
+		}
+	}
+
+	// ==================== Khối when rỗng ở cuối lambda ====================
+	{
+		totalCount++;
+		bool ok = true;
+		struct Case {
+			const char *name;
+			const char *code;
+			bool valid;
+		};
+		const Case cases[] = {
+		    {"forEach when(it)", "val xs = [1, 2]\nxs.forEach { when (it) {\n} }\nassert(xs.size() == 2)\n", true},
+		    {"forEach when", "val xs = [1, 2]\nxs.forEach { when {\n} }\nassert(xs.size() == 2)\n", true},
+		    {"lambda variable", "val f = { x: Int -> when (x) {\n} }\nf(1)\n", true},
+		    {"nested lambda", "val xs = [1]\nxs.forEach { xs.forEach { when (it) {\n} } }\n", true},
+		    {"class method", "class A {\nfun go(xs: Array<Int>) {\nxs.forEach { when (it) {\n} }\n}\n}\nA().go([1, 2])\n", true},
+		    {"plain statement", "val x = 1\nwhen (x) {\n}\nassert(x == 1)\n", true},
+		};
+		for (const auto &c : cases) {
+			Autolang::ACompiler checker;
+			checker.setOnError([](std::string_view) {});
+			auto res = checker.checkScript(c.code);
+			if (res.ok != c.valid) {
+				ok = false;
+				std::cerr << "FAIL [testEmptyWhenInLambda] check " << c.name << ": "
+				          << (res.diagnostics.empty() ? "" : res.diagnostics[0].message) << "\n";
+				continue;
+			}
+			Autolang::ACompiler runner;
+			runner.setOnError([](std::string_view) {});
+			if (runner.compileAndRun("empty_when.atl", c.code) != c.valid || runner.hasException()) {
+				ok = false;
+				std::cerr << "FAIL [testEmptyWhenInLambda] run " << c.name << "\n";
+			}
+		}
+		// Chỗ cần giá trị: không được sập, kết quả giống lambda rỗng hoặc có chẩn đoán
+		for (const char *code : {"val y = [1].map { when (it) {\n} }\n",
+		                         "val g = { x: Int -> Int when (x) {\n} }\n",
+		                         "fun f(x: Int): Int {\nreturn when (x) {\n}\n}\n",
+		                         "val f = { x: Int -> return when (x) {\n} }\n"}) {
+			Autolang::ACompiler checker;
+			checker.setOnError([](std::string_view) {});
+			auto res = checker.checkScript(code);
+			if (!res.ok && res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "FAIL [testEmptyWhenInLambda] no diagnostic for: " << code << "\n";
+			}
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testEmptyWhenInLambda\n";
+		} else {
+			std::cerr << "Failed testEmptyWhenInLambda\n";
+		}
+	}
+
+	// ==================== checkPartialScript ====================
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+		auto fail = [&](const std::string &what, const std::string &code) {
+			ok = false;
+			std::cerr << "FAIL [testCheckPartialScript] " << what << ": " << code << "\n";
+		};
+
+		struct Structure {
+			const char *code;
+			const char *state;
+			const char *reason;
+			std::vector<std::pair<uint32_t, uint32_t>> open;   // {line, col}
+			std::vector<std::pair<uint32_t, uint32_t>> closed; // {line, endLine}
+		};
+		const std::vector<Structure> structures = {
+		    {"", "checked", "", {}, {}},
+		    {"val a = 1", "checked", "", {}, {}},
+		    {"println(1", "incomplete", "paren", {}, {}},
+		    {"println(1\n", "incomplete", "paren", {}, {}},
+		    {"val a = [1,\n", "incomplete", "bracket", {}, {}},
+		    {"val a = [(1,\n", "incomplete", "paren", {}, {}},
+		    {"val s = \"ab", "incomplete", "string", {}, {}},
+		    {"val s = \"ab\\", "incomplete", "string", {}, {}},
+		    {"val s = \"ab$", "incomplete", "string", {}, {}},
+		    {"val s = \"${1}", "incomplete", "string", {}, {}},
+		    {"val s = \"ab\n", "checked", "", {}, {}},
+		    {"val c = 'a", "incomplete", "string", {}, {}},
+		    {"val s = \"\"\"ab\n", "incomplete", "string", {}, {}},
+		    {"val s = \"\"\"ab\n{ ( [\n", "incomplete", "string", {}, {}},
+		    {"val s = \"a ${1 + ", "incomplete", "template", {}, {}},
+		    {"val s = \"a ${foo(1", "incomplete", "paren", {}, {}},
+		    {"val s = \"a ${\"b", "incomplete", "string", {}, {}},
+		    {"val a = 1 /* x {\n", "incomplete", "comment", {}, {}},
+		    {"foo(\"abc", "incomplete", "string", {}, {}},
+		    {"foo(xs.map {\n", "incomplete", "paren", {{1, 12}}, {}},
+		    {"val m = {\"k\": 1}\nval s = \"a{b}(${m[\"k\"]})\"\n", "checked", "", {}, {{1, 1}}},
+		    {"val s = \"\"\"{ (\"\"\" // } ) {\n/* { ( */\n", "checked", "", {}, {}},
+		    {"val s = \"${[1].map { it }}\"\n", "checked", "", {}, {}},
+		    {"fun f(): Int {\n", "checked", "", {{1, 14}}, {}},
+		    {"class A {\nfun f() {\nif (true) {\n}\n", "checked", "", {{1, 9}, {2, 9}}, {{3, 4}}},
+		    {"val \xC4\x91\xE1\xBA\xA7y = \"\xF0\x9F\x98\x80\"; if (true) {\r\n", "checked", "", {{1, 26}}, {}},
+		    {"if (true) {\n}}\n", "checked", "", {}, {{1, 2}}},
+		    {"if (true) {\n)\n", "checked", "", {{1, 11}}, {}},
+		    {"foo(1]\n", "incomplete", "paren", {}, {}},
+		    {"if (true) { foo(1 }\n", "checked", "", {}, {{1, 1}}},
+		};
+		for (const auto &s : structures) {
+			auto r = comp.checkPartialScript(s.code);
+			if (r.state != s.state || r.reason != s.reason) {
+				fail("state " + r.state + "/" + r.reason, s.code);
+			}
+			std::vector<std::pair<uint32_t, uint32_t>> open, closed;
+			for (const auto &b : r.openBlocks) open.push_back({b.line, b.col});
+			for (const auto &b : r.closedBlocks) closed.push_back({b.line, b.endLine});
+			if (open != s.open) fail("openBlocks (first col " + std::to_string(open.empty() ? 0 : open[0].second) + ")", s.code);
+			if (closed != s.closed) fail("closedBlocks", s.code);
+			if (r.state == "incomplete" && (!r.ok || !r.diagnostics.empty())) fail("incomplete must have no diagnostics", s.code);
+		}
+
+		struct Verdict {
+			const char *code;
+			bool ok;
+			uint32_t errorLine; // dòng lỗi không provisional đầu tiên, 0 nếu không có
+		};
+		const std::vector<Verdict> verdicts = {
+		    {"fun f(): Int {\n", true, 0},
+		    {"fun f(): Int {\nval a = 1\n", true, 0},
+		    {"fun f(): Int {\nval a: Int = \"x\"\n", false, 2},
+		    {"val xs = [1]\nxs.forEach {\n", true, 0},
+		    {"val x = 1\nwhen (x) {\n", true, 0},
+		    {"val x = 1\nif (x == 1) {\nprintln(x)\n}\nelse {\n", true, 0},
+		    {"class A {\nfun f(): Int {\n", true, 0},
+		    {"val s = \"\xC4\x91\xE1\xBA\xA7y \xF0\x9F\x98\x80\"\r\nval a: Int = \"x\"\r\n", false, 2},
+		    {"val s = \"ab\n", false, 1},
+		    {"}\n", false, 1},
+		};
+		for (const auto &v : verdicts) {
+			auto r = comp.checkPartialScript(v.code);
+			uint32_t line = 0;
+			for (const auto &d : r.diagnostics) {
+				if (d.severity == "error" && !d.provisional) {
+					line = d.line;
+					break;
+				}
+			}
+			if (r.ok != v.ok || line != v.errorLine) {
+				fail("verdict line " + std::to_string(line), v.code);
+			}
+		}
+
+		// Mọi tiền tố theo dòng: chẩn đoán giống checkScript của mã đã đóng khối
+		const std::string program =
+		    "class Order(val id: Int, val total: Float) {\n"
+		    "\tfun label(): String {\n"
+		    "\t\tif (total > 10.0) {\n"
+		    "\t\t\treturn \"#${id} (${total})\"\n"
+		    "\t\t} else {\n"
+		    "\t\t\tval small = \"nh\xE1\xBB\x8F {\"\n"
+		    "\t\t}\n"
+		    "\t\treturn \"#${id}\"\n"
+		    "\t}\n"
+		    "}\n"
+		    "val orders = [Order(1, 5.0), Order(2, 20.0)]\n"
+		    "var n = 0\n"
+		    "orders.forEach {\n"
+		    "\twhen (it.id) {\n"
+		    "\t\t1 -> n = n + 1\n"
+		    "\t\telse -> n = n + 2\n"
+		    "\t}\n"
+		    "}\n"
+		    "assert(n == 3)\n";
+		Autolang::ACompiler plain;
+		plain.setOnError([](std::string_view) {});
+		if (!plain.checkScript(program).ok) fail("sample program must be valid", program);
+		for (size_t end = program.find('\n'); end != std::string::npos; end = program.find('\n', end + 1)) {
+			std::string prefix = program.substr(0, end + 1);
+			auto r = comp.checkPartialScript(prefix);
+			if (!r.ok) fail("valid prefix rejected", prefix);
+			if (r.state != "checked") continue;
+			std::string closedText = prefix;
+			for (size_t k = 0; k < r.openBlocks.size(); ++k) closedText += "}\n";
+			auto expected = plain.checkScript(closedText);
+			bool same = expected.diagnostics.size() == r.diagnostics.size();
+			for (size_t k = 0; same && k < r.diagnostics.size(); ++k) {
+				same = expected.diagnostics[k].line == r.diagnostics[k].line &&
+				       expected.diagnostics[k].col == r.diagnostics[k].col &&
+				       expected.diagnostics[k].message == r.diagnostics[k].message;
+			}
+			if (!same) fail("diagnostics differ from checkScript", prefix);
+		}
+
+		// Gọi xen kẽ nhiều lần không ảnh hưởng nhau, sau đó vẫn chạy bình thường
+		for (int k = 0; k < 50; ++k) {
+			if (comp.checkPartialScript("val a: Int = \"x\"\n").ok) fail("repeated bad", std::to_string(k));
+			if (!comp.checkPartialScript("fun f(): Int {\n").ok) fail("repeated good", std::to_string(k));
+			comp.checkPartialScript("println(\"a ${");
+		}
+		if (!comp.checkScript(program).ok) fail("checkScript after partial", program);
+		comp.checkPartialScript("foo(");
+		if (!comp.compileAndRun("after_partial.atl", program.c_str()) || comp.hasException()) fail("run after partial", program);
+
+		Autolang::ACompiler tools;
+		tools.setOnError([](std::string_view) {});
+		tools.registerBuiltInLibrary("shop_partial", "class Shop {\nstatic fun price(id: Int): Int {\nreturn id * 2\n}\n}\n",
+		                             Autolang::LibraryConfig(true, false, false), ANativeMap());
+		if (!tools.checkPartialScript("if (Shop.price(1) == 2) {\n").ok) fail("registered library", "Shop.price(1)");
+		if (tools.checkPartialScript("if (true) {\nShop.price(\"x\")\n").ok) fail("registered library error", "Shop.price(\"x\")");
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testCheckPartialScript\n";
+		} else {
+			std::cerr << "Failed testCheckPartialScript\n";
+		}
+	}
+
+	// ==================== checkOnly library ====================
+	{
+		totalCount++;
+		bool ok = true;
+		const char *source = "@native(\"shop_price\")\nfun shopPrice(id: Int): Int\n"
+		                     "class Cart {\n@native(\"cart_add\")\nstatic fun add(name: String, count: Int = 1): Bool\n@native(\"cart_total\")\nfun total(): Int\n}\n";
+		auto fail = [&](const char *what) {
+			ok = false;
+			std::cerr << "FAIL [testCheckOnlyLibrary] " << what << "\n";
+		};
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+		comp.registerBuiltInLibrary("shop_check", source, Autolang::LibraryConfig(true, false, false, true), ANativeMap());
+		if (!comp.checkScript("val p: Int = shopPrice(1)\nCart.add(\"a\", p)\nCart.add(\"b\")\n").ok) fail("valid calls");
+		auto wrong = comp.checkScript("val a = 1\nshopPrice(\"x\")\n");
+		if (wrong.ok || wrong.diagnostics.empty() || wrong.diagnostics[0].line != 2) fail("wrong argument");
+		if (comp.compileAndRun("check_only.atl", "shopPrice(1)\n") || !comp.hasException()) fail("calling must throw");
+		if (!comp.compileAndRun("check_only.atl", "try {\nshopPrice(1)\nassert(false)\n} catch (e) {\n}\n") || comp.hasException()) fail("exception can be caught");
+		if (!comp.checkScript("shopPrice(1)\n").ok) fail("check after run");
+		// Gợi ý trong mã viết dở cũng phải thấy thư viện chỉ để kiểm
+		comp.analyze("li_only.atl", "val c = Cart()\nc.");
+		bool hasTotal = false;
+		for (const auto &item : comp.getCompletions("li_only.atl", 2, 3)) hasTotal = hasTotal || item.label == "total";
+		if (!hasTotal) fail("completion in unfinished code");
+		// Lần phân tích sau trên cùng compiler vẫn phải thấy thư viện đó
+		Autolang::ACompiler again;
+		again.setOnError([](std::string_view) {});
+		again.registerBuiltInLibrary("shop_check", source, Autolang::LibraryConfig(true, false, false, true), ANativeMap());
+		again.autoImportMap["std/date"] = again.builtInLibraries[again.builtInLibrariesMap["std/date"]].get();
+		auto completes = [&](const char *code, const char *label) {
+			again.analyze("li_again.atl", code);
+			for (const auto &item : again.getCompletions("li_again.atl", 2, 3))
+				if (item.label == label) return true;
+			return false;
+		};
+		for (int round = 0; round < 3; ++round) {
+			if (!completes("val c = Cart()\nc.\n", "total")) fail("completion after an earlier analysis");
+			if (!completes("val d = Date.now()\nd.\n", "getYear")) fail("completion with an auto imported standard library");
+		}
+		comp.analyze("li_only.atl", "Cart.add(\n\"a\",\n");
+		auto help = comp.getSignatureHelp("li_only.atl", 2, 5);
+		if (help.signatures.size() != 1 || help.activeParameter != 1) fail("signature help over several lines");
+
+		// Không bật cờ thì vẫn báo thiếu hàm chủ như cũ
+		Autolang::ACompiler strict;
+		strict.setOnError([](std::string_view) {});
+		strict.registerBuiltInLibrary("shop_strict", source, Autolang::LibraryConfig(true, false, false), ANativeMap());
+		auto missing = strict.checkScript("val a = 1\n");
+		if (missing.ok || missing.diagnostics.empty() ||
+		    missing.diagnostics[0].message.find("shop_price") == std::string::npos) fail("missing native is reported");
+
+		// Có hàm chủ thật thì dùng hàm đó
+		ANativeMap natives;
+		natives["shop_price"] = Autolang::ANativeFunctionData(ANativeLambdaFunction(
+		    [](NativeFuncInData) -> Autolang::AObject * { return notifier.createInt(7); }));
+		Autolang::ACompiler mixed;
+		mixed.setOnError([](std::string_view) {});
+		mixed.registerBuiltInLibrary("shop_mixed", source, Autolang::LibraryConfig(true, false, false, true), natives);
+		if (!mixed.compileAndRun("mixed.atl", "assert(shopPrice(1) == 7)\n") || mixed.hasException()) fail("real native is used");
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testCheckOnlyLibrary\n";
+		} else {
+			std::cerr << "Failed testCheckOnlyLibrary\n";
+		}
+	}
+
+	// ==================== Parallel checks ====================
+	{
+		totalCount++;
+		const std::vector<std::string> programs = {
+		    "class A(var n: Int) {\nfun f(): Int {\nreturn n\n}\n}\nval xs = [A(1), A(2)]\nxs[0].n += 2\nprintln(xs[1].f())\n",
+		    "val m = {\"a\": [1, 2]}\nval s = \"x ${m[\"a\"]}\"\nprintln(s.missing)\n",
+		    "fun g(x: Int?): Int {\nif (x == null) {\nreturn 0\n}\nreturn x + 1\n}\nval b: String = g(1)\n",
+		    "val xs = [3, 1, 2]\nvar t = 0\nxs.forEach { t += it }\nval ys = xs.map { it * 2 }\nif (true && ys.size() > 1) {\n",
+		    "val a = [[1, 2], [3]]\nfun k(): Int {\nreturn 0\n}\na[k()][0]++\na[k()][k()] += 5\nundefinedCall(a)\n",
+		    "import \"std/json\"\nval f = { x: Int -> when (x) {\n1 -> \"a\"\nelse -> \"b\"\n} }\nprintln(f(1))\nval z = \"open",
+		};
+		auto describe = [](Autolang::ACompiler &comp, const std::string &code) {
+			std::ostringstream out;
+			auto res = comp.checkScript(code);
+			out << res.ok;
+			for (const auto &d : res.diagnostics) out << "|" << d.line << ":" << d.col << "-" << d.endLine << ":" << d.endCol << d.severity << d.message;
+			auto partial = comp.checkPartialScript(code);
+			out << "#" << partial.state << partial.reason << partial.ok << partial.openBlocks.size() << "," << partial.closedBlocks.size();
+			for (const auto &d : partial.diagnostics) out << "|" << d.line << ":" << d.col << d.message << d.provisional;
+			return out.str();
+		};
+		std::vector<std::string> expected;
+		for (const auto &code : programs) {
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			expected.push_back(describe(comp, code));
+		}
+		std::vector<std::string> failures(4);
+		std::vector<std::thread> threads;
+		for (size_t t = 0; t < failures.size(); ++t) {
+			threads.emplace_back([&, t] {
+				// Vừa dùng lại một trình biên dịch vừa tạo mới trong lúc luồng khác đang kiểm
+				Autolang::ACompiler shared;
+				shared.setOnError([](std::string_view) {});
+				for (size_t round = 0; round < 25; ++round) {
+					size_t k = (t + round) % programs.size();
+					std::string actual;
+					if (round % 5 == 4) {
+						Autolang::ACompiler fresh;
+						fresh.setOnError([](std::string_view) {});
+						actual = describe(fresh, programs[k]);
+					} else {
+						actual = describe(shared, programs[k]);
+					}
+					if (actual != expected[k]) failures[t] = programs[k] + "\n=> " + actual + "\nexpected " + expected[k];
+				}
+			});
+		}
+		for (auto &thread : threads) thread.join();
+		bool ok = true;
+		for (const auto &failure : failures) {
+			if (!failure.empty()) {
+				ok = false;
+				std::cerr << "FAIL [testParallelChecks] " << failure << "\n";
+			}
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testParallelChecks\n";
+		} else {
+			std::cerr << "Failed testParallelChecks\n";
+		}
+	}
+
+	// ==================== Language Intelligence Bug Fixes (A1-F) ====================
+	{
+		totalCount++;
+		bool ok = true;
+
+		auto applyEdits = [](const std::string &src, const std::vector<Autolang::TextEdit> &edits) -> std::string {
+			auto lineColToByte = [](const std::string &s, uint32_t line, uint32_t col) -> size_t {
+				uint32_t curLine = 1;
+				size_t i = 0;
+				while (i < s.size() && curLine < line) {
+					if (s[i] == '\n') ++curLine;
+					++i;
+				}
+				uint32_t curCol = 1;
+				while (i < s.size() && s[i] != '\n' && curCol < col) {
+					unsigned char u = static_cast<unsigned char>(s[i]);
+					if ((u & 0xC0) != 0x80) ++curCol;
+					++i;
+					while (i < s.size() && (static_cast<unsigned char>(s[i]) & 0xC0) == 0x80) ++i;
+				}
+				return i;
+			};
+			struct ByteEdit {
+				size_t start;
+				size_t end;
+				std::string text;
+			};
+			std::vector<ByteEdit> bEdits;
+			bEdits.reserve(edits.size());
+			for (const auto &e : edits) {
+				bEdits.push_back({
+					lineColToByte(src, e.range.line, e.range.col),
+					lineColToByte(src, e.range.endLine, e.range.endCol),
+					e.newText
+				});
+			}
+			std::sort(bEdits.begin(), bEdits.end(), [](const ByteEdit &a, const ByteEdit &b) {
+				return (a.start != b.start) ? (a.start > b.start) : (a.end > b.end);
+			});
+			std::string out = src;
+			for (const auto &be : bEdits) {
+				if (be.start <= be.end && be.end <= out.size()) {
+					out.replace(be.start, be.end - be.start, be.text);
+				}
+			}
+			return out;
+		};
+
+		auto runCaptured = [](Autolang::ACompiler &c, const std::string &code, std::string &out) -> bool {
+			c.refresh();
+			std::ostringstream oss;
+			auto *oldCerr = std::cerr.rdbuf(oss.rdbuf());
+			bool ran = c.compileAndRun("li_run.al", code.c_str());
+			std::cerr.rdbuf(oldCerr);
+			out = oss.str();
+			out.erase(std::remove(out.begin(), out.end(), '\r'), out.end());
+			return ran && !c.hasError() && !c.hasException();
+		};
+
+		auto hasLabel = [](const std::vector<Autolang::CompletionItem> &items, const std::string &label) -> bool {
+			for (const auto &it : items) {
+				if (it.label == label) return true;
+			}
+			return false;
+		};
+
+		auto findLabel = [](const std::vector<Autolang::CompletionItem> &items, const std::string &label) -> const Autolang::CompletionItem * {
+			for (const auto &it : items) {
+				if (it.label == label) return &it;
+			}
+			return nullptr;
+		};
+
+		// A1: Class & data class rename from constructor call and from declaration
+		{
+			Autolang::ACompiler comp;
+			std::string code =
+				"class K {\n"
+				" fun f(): Int { return 1 }\n"
+				"}\n"
+				"val k = K()\n"
+				"println(k.f())\n";
+			std::string beforeOut;
+			if (!runCaptured(comp, code, beforeOut)) {
+				ok = false;
+				std::cerr << "LI-Fix A1: baseline run failed\n";
+			}
+			auto snap = comp.analyze("a1.al", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Fix A1: analyze failed\n";
+			} else {
+				auto rFromCtor = snap->getRenameEdits("a1.al", 4, 9, "K2");
+				auto rFromDecl = snap->getRenameEdits("a1.al", 1, 7, "K2");
+				if (!rFromCtor.ok || rFromCtor.edits.size() != 2 ||
+				    !rFromDecl.ok || rFromDecl.edits.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Fix A1: rename failed ctor(ok=" << rFromCtor.ok << ",n=" << rFromCtor.edits.size()
+					          << ",r=" << rFromCtor.reason << ") decl(ok=" << rFromDecl.ok << ",n=" << rFromDecl.edits.size()
+					          << ",r=" << rFromDecl.reason << ")\n";
+				} else {
+					std::string edited = applyEdits(code, rFromCtor.edits);
+					if (edited.find("class K2") == std::string::npos || edited.find("K2()") == std::string::npos ||
+					    edited.find("K2lass") != std::string::npos) {
+						ok = false;
+						std::cerr << "LI-Fix A1: wrong edited text:\n" << edited << "\n";
+					}
+					auto chk = comp.checkScript(edited);
+					std::string afterOut;
+					if (!chk.ok || !runCaptured(comp, edited, afterOut) || afterOut != beforeOut) {
+						ok = false;
+						std::cerr << "LI-Fix A1: edited code check/run mismatch: chk=" << chk.ok
+						          << " out=[" << afterOut << "] expected=[" << beforeOut << "]\n";
+					}
+				}
+			}
+
+			// Data class + Vietnamese & emoji before symbol on same line
+			std::string codeData =
+				"class P(val x: Int, val y: Int)\n"
+				"val msg = \"Xin ch\xC3\xA0o \xF0\x9F\x9A\x80\"; val p = P(1, 2)\n"
+				"println(p.x + p.y)\n";
+			std::string dataBefore;
+			runCaptured(comp, codeData, dataBefore);
+			auto snapData = comp.analyze("a1_data.al", codeData);
+			// Line 2 in code points:
+			// `val msg = "Xin chào 🚀"; val p = P(1, 2)`
+			// 1..10=`val msg = `, 11..22=`"Xin chào 🚀"`, 23..32=`; val p = `, 33=`P`
+			if (!snapData || !snapData->ok) {
+				ok = false;
+				std::cerr << "LI-Fix A1 data: analyze failed\n";
+			} else {
+				auto r1 = snapData->getRenameEdits("a1_data.al", 1, 7, "Point");
+				auto r2 = snapData->getRenameEdits("a1_data.al", 2, 33, "Point");
+				if (!r1.ok || !r2.ok || r1.edits.size() != 2 || r2.edits.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Fix A1 data: rename failed r1=(" << r1.ok << "," << r1.edits.size()
+					          << "," << r1.reason << ") r2=(" << r2.ok << "," << r2.edits.size()
+					          << "," << r2.reason << ")\n";
+				} else {
+					std::string edited = applyEdits(codeData, r2.edits);
+					auto chk = comp.checkScript(edited);
+					std::string dataAfter;
+					if (!chk.ok || !runCaptured(comp, edited, dataAfter) || dataAfter != dataBefore) {
+						ok = false;
+						std::cerr << "LI-Fix A1 data: check/run mismatch\n";
+					}
+				}
+			}
+		}
+
+		// A2: Class rename covers TypeReferences (param, return, val x: T, Array<T>, T?, extends, is, as, static receiver)
+		{
+			Autolang::ACompiler comp;
+			std::string code =
+				"class Base {\n"
+				"    static fun tag(): String { return \"ok\" }\n"
+				"    constructor() {}\n"
+				"}\n"
+				"class Sub extends Base {\n"
+				"    constructor() {\n"
+				"        super()\n"
+				"    }\n"
+				"}\n"
+				"fun useBase(a: Base, arr: Array<Base>, opt: Base?): Base {\n"
+				"    val local: Base = a\n"
+				"    val check = local is Base\n"
+				"    val cast = (local as Any) as Base\n"
+				"    println(Base.tag())\n"
+				"    if (check) return cast\n"
+				"    return local\n"
+				"}\n"
+				"val b: Base = Base()\n"
+				"val res = useBase(b, [b], b)\n"
+				"println(res is Base)\n";
+			std::string beforeOut;
+			if (!runCaptured(comp, code, beforeOut)) {
+				ok = false;
+				std::cerr << "LI-Fix A2: baseline run failed\n";
+			}
+			auto snap = comp.analyze("a2.al", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Fix A2: analyze failed\n";
+			} else {
+				auto refs = snap->findReferences("a2.al", 1, 7, true);
+				bool hasTypeRef = false;
+				for (const auto &r : refs) {
+					if (r.kind == "type_reference") hasTypeRef = true;
+				}
+				if (!hasTypeRef) {
+					ok = false;
+					std::cerr << "LI-Fix A2: expected RefKind::TypeReference entries\n";
+				}
+				auto ren = snap->getRenameEdits("a2.al", 1, 7, "Base2");
+				if (!ren.ok) {
+					ok = false;
+					std::cerr << "LI-Fix A2: rename refused: " << ren.reason << "\n";
+				} else {
+					std::string edited = applyEdits(code, ren.edits);
+					auto chk = comp.checkScript(edited);
+					std::string afterOut;
+					if (!chk.ok || !runCaptured(comp, edited, afterOut) || afterOut != beforeOut) {
+						ok = false;
+						std::cerr << "LI-Fix A2: edited code failed chk=" << chk.ok
+						          << " out=[" << afterOut << "] expected=[" << beforeOut << "]\n"
+						          << "Edited:\n" << edited << "\n";
+						for (const auto &d : chk.diagnostics) {
+							std::cerr << "  diag " << d.line << ":" << d.col << " " << d.message << "\n";
+						}
+					}
+				}
+			}
+		}
+
+		// A3: String interpolation "${x}abc" rename (plus Vietnamese & emoji on same line)
+		{
+			Autolang::ACompiler comp;
+			std::string code =
+				"val x = 7\n"
+				"println(\"Xin ch\xC3\xA0o \xF0\x9F\x9A\x80 ${x}abc\")\n";
+			std::string beforeOut;
+			runCaptured(comp, code, beforeOut);
+			auto snap = comp.analyze("a3.al", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Fix A3: analyze failed\n";
+			} else {
+				auto ren = snap->getRenameEdits("a3.al", 1, 5, "n");
+				if (!ren.ok || ren.edits.size() != 2) {
+					ok = false;
+					std::cerr << "LI-Fix A3: rename failed ok=" << ren.ok << " n=" << ren.edits.size()
+					          << " r=" << ren.reason << "\n";
+				} else {
+					std::string edited = applyEdits(code, ren.edits);
+					if (edited.find("${n}abc") == std::string::npos || edited.find("$nabc") != std::string::npos) {
+						ok = false;
+						std::cerr << "LI-Fix A3: wrong edited text: " << edited << "\n";
+					}
+					auto chk = comp.checkScript(edited);
+					std::string afterOut;
+					if (!chk.ok || !runCaptured(comp, edited, afterOut) || afterOut != beforeOut) {
+						ok = false;
+						std::cerr << "LI-Fix A3: edited code failed\n";
+					}
+				}
+			}
+		}
+
+		// A4: Scope-aware rename conflict detection
+		{
+			Autolang::ACompiler comp;
+			// Local colliding with parameter
+			std::string code1 =
+				"fun f(a: Int): Int {\n"
+				"  val t = a + 1\n"
+				"  return t * a\n"
+				"}\n"
+				"println(f(3))\n";
+			auto snap1 = comp.analyze("a4_1.al", code1);
+			auto r1 = snap1 ? snap1->getRenameEdits("a4_1.al", 2, 7, "a") : Autolang::RenameResult{};
+			if (r1.ok) {
+				ok = false;
+				std::cerr << "LI-Fix A4: renaming local t to parameter a should be refused\n";
+			}
+
+			// Global captured by local y
+			std::string code2 =
+				"val x = 1\n"
+				"fun g(): Int {\n"
+				"  val y = 2\n"
+				"  return x + y\n"
+				"}\n"
+				"println(g())\n";
+			auto snap2 = comp.analyze("a4_2.al", code2);
+			auto r2 = snap2 ? snap2->getRenameEdits("a4_2.al", 1, 5, "y") : Autolang::RenameResult{};
+			if (r2.ok) {
+				ok = false;
+				std::cerr << "LI-Fix A4: renaming global x to captured local y should be refused\n";
+			}
+
+			// Unrelated functions using same local name MUST stay renameable
+			std::string code3 =
+				"fun f1(): Int {\n"
+				"  val t = 1\n"
+				"  return t\n"
+				"}\n"
+				"fun f2(): Int {\n"
+				"  val z = 2\n"
+				"  return z\n"
+				"}\n"
+				"println(f1() + f2())\n";
+			auto snap3 = comp.analyze("a4_3.al", code3);
+			std::string out3Before;
+			runCaptured(comp, code3, out3Before);
+			auto r3 = snap3 ? snap3->getRenameEdits("a4_3.al", 2, 7, "z") : Autolang::RenameResult{};
+			if (!r3.ok || r3.edits.size() != 2) {
+				ok = false;
+				std::cerr << "LI-Fix A4: renaming unrelated local t to z should succeed: " << r3.reason << "\n";
+			} else {
+				std::string edited = applyEdits(code3, r3.edits);
+				auto chk = comp.checkScript(edited);
+				std::string out3After;
+				if (!chk.ok || !runCaptured(comp, edited, out3After) || out3After != out3Before) {
+					ok = false;
+					std::cerr << "LI-Fix A4: unrelated rename edited run mismatch\n";
+				}
+			}
+		}
+
+		// B: Completion while typing (incomplete code recovery) + registered library + no diagnostics mutation
+		{
+			Autolang::ACompiler comp;
+			ANativeMap shopNatives;
+			shopNatives["shop_get_order"] = +[](Autolang::ANotifier &n, Autolang::AObject **, size_t) -> Autolang::AObject * {
+				return n.createString("order");
+			};
+			comp.registerBuiltInLibrary(
+				"shop_lib",
+				"class Shop {\n"
+				"  @description(\"Fetch order by code\")\n"
+				"  @native(\"shop_get_order\")\n"
+				"  static fun getOrder(code: String, includeItems: Bool): String\n"
+				"}\n",
+				Autolang::LibraryConfig(true),
+				shopNatives);
+
+			struct CompCase {
+				const char *name;
+				std::string code;
+				uint32_t line;
+				uint32_t col;
+				const char *expectedMember;
+			};
+			std::vector<CompCase> cases = {
+				{"s_dot", "val s = \"abc\"\ns.\n", 2, 3, "length"},
+				{"println_s_dot", "val s = \"abc\"\nprintln(s.\n", 2, 11, "length"},
+				{"println_s_dot_paren", "val s = \"abc\"\nprintln(s.)\n", 2, 11, "length"},
+				{"s_le", "val s = \"abc\"\nval n = s.le\n", 2, 13, "length"},
+				{"s_dot_nextline", "val s = \"abc\"\nval n = s.\nprintln(n)\n", 2, 11, "length"},
+				{"return_s_dot", "fun f(s: String): Int {\n  return s.\n}\nprintln(f(\"a\"))\n", 2, 12, "length"},
+				{"opt_access", "val obj: String? = \"abc\"\nobj?.\n", 2, 6, "length"},
+				{"chained", "val a = \"  hi  \"\na.trim().\n", 2, 10, "length"},
+				{"lambda_it", "val arr = [\"a\", \"b\"]\narr.map { it. }\n", 2, 14, "length"},
+				{"unicode_before_dot", "val u = \"Xin ch\xC3\xA0o \xF0\x9F\x9A\x80\"; val s = \"abc\"; s.\n", 1, 41, "length"},
+				{"registered_lib_unfinished", "Shop.\n", 1, 6, "getOrder"},
+			};
+			for (const auto &tc : cases) {
+				auto snap = comp.analyze("b.al", tc.code);
+				if (!snap) {
+					ok = false;
+					std::cerr << "LI-Fix B [" << tc.name << "]: snap null\n";
+					continue;
+				}
+				size_t diagCountBefore = snap->diagnostics.size();
+				auto items = snap->getCompletions("b.al", tc.line, tc.col);
+				if (snap->diagnostics.size() != diagCountBefore) {
+					ok = false;
+					std::cerr << "LI-Fix B [" << tc.name << "]: getCompletions mutated diagnostics\n";
+				}
+				if (!hasLabel(items, tc.expectedMember)) {
+					ok = false;
+					std::cerr << "LI-Fix B [" << tc.name << "]: missing '" << tc.expectedMember
+					          << "' (got " << items.size() << " items)\n";
+				}
+			}
+
+			// Unknown receiver must return 0 items (never guess)
+			auto snapUnk = comp.analyze("b_unk.al", "unknownVar.\n");
+			auto unkItems = snapUnk ? snapUnk->getCompletions("b_unk.al", 1, 12) : std::vector<Autolang::CompletionItem>{};
+			if (!unkItems.empty()) {
+				ok = false;
+				std::cerr << "LI-Fix B: unknown receiver should return 0 items, got " << unkItems.size() << "\n";
+			}
+
+			// Compiler must still compile & run cleanly afterwards
+			std::string postOut;
+			if (!runCaptured(comp, "println(Shop.getOrder(\"A\", true))\n", postOut) || postOut != "order\n") {
+				ok = false;
+				std::cerr << "LI-Fix B: post-recovery compileAndRun failed: out=[" << postOut << "]\n";
+			}
+		}
+
+		// C: Static receiver vs instance receiver
+		{
+			Autolang::ACompiler comp;
+			std::string code =
+				"class K {\n"
+				" static fun dem(a: Int): Int { return a }\n"
+				" static fun ten(): String { return \"x\" }\n"
+				" fun inst(): Int { return 2 }\n"
+				"}\n"
+				"println(K.dem(1))\n"
+				"val u = K()\n"
+				"u.inst()\n";
+			auto snap = comp.analyze("c.al", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Fix C: analyze failed\n";
+			} else {
+				// Cursor at `K.¦dem(1)` (line 6, col 11)
+				auto staticItems = snap->getCompletions("c.al", 6, 11);
+				if (!hasLabel(staticItems, "dem") || !hasLabel(staticItems, "ten") || hasLabel(staticItems, "inst")) {
+					ok = false;
+					std::cerr << "LI-Fix C: static receiver wrong (dem=" << hasLabel(staticItems, "dem")
+					          << " ten=" << hasLabel(staticItems, "ten")
+					          << " inst=" << hasLabel(staticItems, "inst") << ")\n";
+				}
+				// Cursor at `u.¦inst()` (line 8, col 3): no constructor `K`, no static `dem`
+				auto instItems = snap->getCompletions("c.al", 8, 3);
+				if (!hasLabel(instItems, "inst") || hasLabel(instItems, "K") || hasLabel(instItems, "dem")) {
+					ok = false;
+					std::cerr << "LI-Fix C: instance receiver wrong (inst=" << hasLabel(instItems, "inst")
+					          << " K=" << hasLabel(instItems, "K")
+					          << " dem=" << hasLabel(instItems, "dem") << ")\n";
+				}
+			}
+		}
+
+		// D: Scope completion
+		{
+			Autolang::ACompiler comp;
+			std::string code =
+				"val a = 1\n"
+				"println(a)\n"
+				"val sauNay = 2\n"
+				"class Box {\n"
+				"  var myProp: Int = 10\n"
+				"  fun work(mParam: String) {\n"
+				"    val localInMethod = 5\n"
+				"    for (loopItem in [1, 2]) {\n"
+				"      try {\n"
+				"        println(localInMethod)\n"
+				"      } catch (err: Exception) {\n"
+				"        println(err.message)\n"
+				"      }\n"
+				"    }\n"
+				"  }\n"
+				"}\n"
+				"fun other() {\n"
+				"  val secretOther = 99\n"
+				"  println(secretOther)\n"
+				"}\n";
+			auto snap = comp.analyze("d.al", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Fix D: analyze failed\n";
+			} else {
+				// Before `sauNay`: must NOT offer `sauNay`
+				auto topItems = snap->getCompletions("d.al", 2, 9);
+				if (!hasLabel(topItems, "a") || hasLabel(topItems, "sauNay") || hasLabel(topItems, "secretOther")) {
+					ok = false;
+					std::cerr << "LI-Fix D: top scope wrong (a=" << hasLabel(topItems, "a")
+					          << " sauNay=" << hasLabel(topItems, "sauNay")
+					          << " secretOther=" << hasLabel(topItems, "secretOther") << ")\n";
+				}
+				// Inside catch inside for inside method
+				auto innerItems = snap->getCompletions("d.al", 12, 17);
+				if (!hasLabel(innerItems, "myProp") || !hasLabel(innerItems, "mParam") ||
+				    !hasLabel(innerItems, "localInMethod") || !hasLabel(innerItems, "loopItem") ||
+				    !hasLabel(innerItems, "err") || hasLabel(innerItems, "secretOther")) {
+					ok = false;
+					std::cerr << "LI-Fix D: inner scope missing expected symbols (myProp=" << hasLabel(innerItems, "myProp")
+					          << " mParam=" << hasLabel(innerItems, "mParam")
+					          << " local=" << hasLabel(innerItems, "localInMethod")
+					          << " loop=" << hasLabel(innerItems, "loopItem")
+					          << " err=" << hasLabel(innerItems, "err")
+					          << " secretOther=" << hasLabel(innerItems, "secretOther") << ")\n";
+				}
+			}
+		}
+
+		// E: Signature help (instance, static, constructor, multi-line, unfinished, brackets, dedup, generics, unicode)
+		// F: Definition for static method of registered library
+		{
+			Autolang::ACompiler comp;
+			ANativeMap shopNatives;
+			shopNatives["shop_get_order"] = +[](Autolang::ANotifier &n, Autolang::AObject **, size_t) -> Autolang::AObject * {
+				return n.createString("order");
+			};
+			comp.registerBuiltInLibrary(
+				"shop_lib",
+				"class Shop {\n"
+				"  @description(\"Fetch order by code\")\n"
+				"  @native(\"shop_get_order\")\n"
+				"  static fun getOrder(code: String, includeItems: Bool): String\n"
+				"}\n",
+				Autolang::LibraryConfig(true),
+				shopNatives);
+
+			std::string code =
+				"class P(val x: Int, val y: Int)\n"
+				"class K {\n"
+				"  fun dem(a: Int, b: String): Int { return a }\n"
+				"}\n"
+				"fun h(a: Array<Int>, n: Int): Int { return n }\n"
+				"val k = K()\n"
+				"val s = \"hello\"\n"
+				"val r1 = k.dem(1, \"x\")\n"
+				"val r2 = s.contains(\"a\")\n"
+				"val r3 = Shop.getOrder(\"A\", true)\n"
+				"val r4 = P(1, 2)\n"
+				"val r5 = h([1,2,3], 2)\n"
+				"val r6 = h(\n"
+				"  [1, 2, 3],\n"
+				"  2\n"
+				")\n"
+				"val u = \"Xin ch\xC3\xA0o \xF0\x9F\x9A\x80\"; val r7 = Shop.getOrder(\"A\", true)\n";
+			auto snap = comp.analyze("ef.al", code);
+			if (!snap || !snap->ok) {
+				ok = false;
+				std::cerr << "LI-Fix E/F: analyze failed\n";
+			} else {
+				auto shInst = snap->getSignatureHelp("ef.al", 8, 16);
+				auto shStr = snap->getSignatureHelp("ef.al", 9, 21);
+				auto shStatic = snap->getSignatureHelp("ef.al", 10, 29);
+				auto shCtor = snap->getSignatureHelp("ef.al", 11, 15);
+				auto shBracket = snap->getSignatureHelp("ef.al", 12, 21);
+				auto shMulti = snap->getSignatureHelp("ef.al", 15, 3);
+				// Line 17 code points: `val u = "Xin chào 🚀"; val r7 = Shop.getOrder("A", true)`
+				// 1..8=`val u = `, 9..20=`"Xin chào 🚀"`, 21..31=`; val r7 = `, 32..44=`Shop.getOrder`, 45=`(`, 46..48=`"A"`, 49..50=`, `, 51=`t`
+				auto shUni = snap->getSignatureHelp("ef.al", 17, 51);
+
+				if (shInst.signatures.empty() || shInst.activeParameter != 0) {
+					ok = false;
+					std::cerr << "LI-Fix E: instance method k.dem failed\n";
+				}
+				if (shStr.signatures.empty()) {
+					ok = false;
+					std::cerr << "LI-Fix E: string method s.contains failed\n";
+				}
+				if (shStatic.signatures.empty() || shStatic.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI-Fix E: static method Shop.getOrder failed (sigs=" << shStatic.signatures.size()
+					          << " active=" << shStatic.activeParameter << ")\n";
+				}
+				if (shCtor.signatures.empty() || shCtor.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI-Fix E: ctor P(1, 2) failed\n";
+				}
+				if (shBracket.signatures.size() != 1 || shBracket.activeParameter != 1 ||
+				    shBracket.signatures[0].label.find("Array<Int>") == std::string::npos) {
+					ok = false;
+					std::cerr << "LI-Fix E: h([1,2,3], 2) failed (sigs=" << shBracket.signatures.size()
+					          << " active=" << shBracket.activeParameter
+					          << " label=" << (shBracket.signatures.empty() ? "" : shBracket.signatures[0].label) << ")\n";
+				}
+				if (shMulti.signatures.size() != 1 || shMulti.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI-Fix E: multiline h failed\n";
+				}
+				if (shUni.signatures.empty() || shUni.activeParameter != 1) {
+					ok = false;
+					std::cerr << "LI-Fix E: unicode before call failed\n";
+				}
+
+				// Completion detail keeps generics for `h` / array var
+				auto arrCode = "val nums: Array<Int> = [1, 2]\nnums.\n";
+				auto arrSnap = comp.analyze("e_gen.al", arrCode);
+				auto arrItems = arrSnap ? arrSnap->getCompletions("e_gen.al", 1, 2) : std::vector<Autolang::CompletionItem>{};
+				const auto *numsItem = findLabel(arrItems, "nums");
+				if (numsItem && numsItem->detail.find("Array<Int>") == std::string::npos) {
+					ok = false;
+					std::cerr << "LI-Fix E: completion detail dropped generic: " << numsItem->detail << "\n";
+				}
+
+				// F: Definition for Shop.getOrder
+				auto defShop = snap->definitionAt("ef.al", 10, 16);
+				if (!defShop.has_value() || !defShop->isBuiltin || defShop->name != "getOrder" ||
+				    defShop->signature.empty() || defShop->description != "Fetch order by code") {
+					ok = false;
+					std::cerr << "LI-Fix F: Shop.getOrder definition wrong\n";
+				}
+			}
+
+			// Unfinished call signature help: `Shop.getOrder(`
+			auto snapUnf = comp.analyze("e_unf.al", "Shop.getOrder(\n");
+			auto shUnf = snapUnf ? snapUnf->getSignatureHelp("e_unf.al", 1, 15) : Autolang::SignatureHelpResult{};
+			if (shUnf.signatures.empty() || shUnf.activeParameter != 0) {
+				ok = false;
+				std::cerr << "LI-Fix E: unfinished Shop.getOrder( failed\n";
+			}
+		}
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testLanguageIntelligenceFixesA1toF\n";
+		} else {
+			std::cerr << "Failed testLanguageIntelligenceFixesA1toF\n";
 		}
 	}
 

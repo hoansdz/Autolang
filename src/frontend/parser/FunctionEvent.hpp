@@ -61,6 +61,7 @@ struct FunctionEvent {
 			}
 #elif __PYBIND11__
 			case FE_PY_FUNCTION: {
+				py::gil_scoped_acquire gil;
 				pyFunction(std::string(message));
 				break;
 			}
@@ -78,9 +79,11 @@ struct FunctionEvent {
 				jsFunction.~val();
 				break;
 #elif __PYBIND11__
-			case FE_PY_FUNCTION:
+			case FE_PY_FUNCTION: {
+				py::gil_scoped_acquire gil;
 				pyFunction.~object();
 				break;
+			}
 #endif
 			default:
 				break;

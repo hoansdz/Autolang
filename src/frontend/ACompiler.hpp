@@ -39,7 +39,9 @@ enum LibraryFlags : uint32_t {
 	IS_JS_BRIDGE = 1u << 4,
 #endif
 	ALLOW_LATEINIT_KEYWORD = 1u << 5,
-	ALLOW_NON_NULL_ASSERTION = 1u << 6
+	ALLOW_NON_NULL_ASSERTION = 1u << 6,
+	// Chỉ đăng ký để kiểm tra: hàm @native không cần hàm chủ, gọi thật thì ném ngoại lệ
+	CHECK_ONLY = 1u << 7
 };
 
 static const ANativeMap EMPTY_NATIVE_MAP;
@@ -48,10 +50,11 @@ struct LibraryConfig {
 	bool autoImport;
 	bool allowLateinitKeyword;
 	bool allowNonNullAssertion;
+	bool checkOnly;
 	LibraryConfig(bool autoImport = false, bool allowLateinitKeyword = true,
-	              bool allowNonNullAssertion = true)
+	              bool allowNonNullAssertion = true, bool checkOnly = false)
 	    : autoImport(autoImport), allowLateinitKeyword(allowLateinitKeyword),
-	      allowNonNullAssertion(allowNonNullAssertion) {}
+	      allowNonNullAssertion(allowNonNullAssertion), checkOnly(checkOnly) {}
 };
 
 struct LibraryData {
@@ -65,6 +68,8 @@ struct LibraryData {
 	            ANativeMap nativeFuncMap = EMPTY_NATIVE_MAP)
 	    : path(std::move(path)), nativeFuncMap(std::move(nativeFuncMap)),
 	      flags(flags) {}
+	// Hàm chủ của @native("name"); nullptr nếu chưa đăng ký
+	ANativeFunctionData *findNativeFunction(const std::string &name);
 	~LibraryData() {
 #if defined(__EMSCRIPTEN__) || defined(__PYBIND11__)
 		for (auto &[k, v] : nativeFuncMap) {
@@ -123,6 +128,8 @@ class ACompiler {
 
 	std::vector<std::unique_ptr<LibraryData>> generatedLibraries;
 	std::vector<std::unique_ptr<LibraryData>> builtInLibraries;
+	// Số thư viện do chính compiler nạp; từ vị trí này trở đi là thư viện do người dùng đăng ký
+	size_t standardLibraryCount = 0;
 	HashMap<std::string, LibraryData *> autoImportMap;
 	HashMap<std::string, Offset> generatedLibraryMap;
 	HashMap<std::string, Offset> builtInLibrariesMap;
@@ -385,6 +392,8 @@ class ACompiler {
 	// P13. API hỏi ngữ nghĩa cho mã người dùng
 	CheckResult checkScript(const std::string &code);
 	CheckResult checkScript(const std::string &code, const std::string &filePath);
+	PartialCheckResult checkPartialScript(const std::string &code);
+	PartialCheckResult checkPartialScript(const std::string &code, const std::string &filePath);
 	std::optional<ScriptSymbols> getScriptSymbols(const std::string &code);
 	std::optional<ScriptSymbols> getScriptSymbols(const std::string &code, const std::string &filePath);
 	std::optional<TypeMeta> typeOf(const std::string &code, uint32_t line, uint32_t col);
@@ -416,6 +425,7 @@ class ACompiler {
 	py::object getScopeFunctionsPy() const;
 
 	py::dict checkScriptPy(const std::string &code);
+	py::dict checkPartialScriptPy(const std::string &code);
 	py::object getScriptSymbolsPy(const std::string &code);
 	py::object typeOfPy(const std::string &code, uint32_t line, uint32_t col);
 	py::list scopeAtPy(const std::string &code, uint32_t line, uint32_t col);

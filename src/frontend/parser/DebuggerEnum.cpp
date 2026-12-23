@@ -143,6 +143,10 @@ void loadEnum(in_func, size_t &i) {
 
 	auto node = context.newClasses.push(firstLine, nameId,
 	                                    classFlags); // NewClasses managed
+	node->nameLine = token->line;
+	node->nameCol = token->col;
+	node->nameEndLine = token->endLine ? token->endLine : token->line;
+	node->nameEndCol = token->endCol ? token->endCol : (token->col + static_cast<uint32_t>(name.size()));
 	node->pushClass(in_data);
 	auto lastClass = context.getCurrentClass(in_data);
 	auto clazz = compile.classes[node->classId];

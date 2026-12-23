@@ -1440,10 +1440,11 @@ class ReflectionEngine {
 		}
 	}
 
-	template <typename Adapter>
-	static typename Adapter::CheckResultResult checkScript(ACompiler &compiler, const std::string &code,
-	                                                       const std::string &filePath = "input.al") {
-		StreamSilencer silencer;
+	// Biên dịch code và gom chẩn đoán đã sắp theo vị trí; ok = false nếu có lỗi.
+	// Chạy song song được giữa các trình biên dịch khác nhau: không đổi hướng
+	// cout/cerr (của chung cả tiến trình) mà tắt in lỗi bằng suppressErrorOutput.
+	static std::vector<Diagnostic> collectDiagnostics(ACompiler &compiler, const std::string &code,
+	                                                  const std::string &filePath, bool &ok) {
 		compiler.parserContext.suppressErrorOutput = true;
 		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
 			compiler.refresh();
@@ -1457,14 +1458,15 @@ class ReflectionEngine {
 				compiler.generateBytecodes();
 			} catch (...) {}
 		}
-		bool ok = !compiler.hasError() && !compiler.hasException();
+		ok = !compiler.hasError() && !compiler.hasException();
 		std::stable_sort(compiler.parserContext.diagnostics.begin(),
 		                 compiler.parserContext.diagnostics.end(),
 		                 [](const auto &a, const auto &b) {
 		                     if (a.line != b.line) return a.line < b.line;
 		                     return a.col < b.col;
 		                 });
-		typename Adapter::ListDiagnostic diagList;
+		std::vector<Diagnostic> diagList;
+		diagList.reserve(compiler.parserContext.diagnostics.size());
 		for (const auto &diag : compiler.parserContext.diagnostics) {
 			std::string sev = diag.severity;
 			if (sev == "ERROR") sev = "error";
@@ -1472,7 +1474,7 @@ class ReflectionEngine {
 			else if (sev == "INFO") sev = "info";
 			uint32_t el = (diag.endLine > 0) ? diag.endLine : diag.line;
 			uint32_t ec = (diag.endCol > diag.col) ? diag.endCol : (diag.col + 1);
-			Adapter::appendList(diagList, Adapter::makeDiagnostic(
+			diagList.push_back(NativeReflectionAdapter::makeDiagnostic(
 				diag.file, diag.line, diag.col, el, ec,
 				sev, diag.code.empty() ? classifyErrorCode(diag.message) : diag.code, diag.message
 			));
@@ -1484,11 +1486,100 @@ class ReflectionEngine {
 			}
 			if (msg.empty()) msg = "Compilation error";
 			std::string fallbackFile = (filePath == "input.al") ? "" : filePath;
-			Adapter::appendList(diagList, Adapter::makeDiagnostic(
+			diagList.push_back(NativeReflectionAdapter::makeDiagnostic(
 				fallbackFile, 1, 1, 1, 2, "error", classifyErrorCode(msg), msg
 			));
 		}
+		return diagList;
+	}
+
+	template <typename Adapter>
+	static typename Adapter::CheckResultResult checkScript(ACompiler &compiler, const std::string &code,
+	                                                       const std::string &filePath = "input.al") {
+		bool ok = false;
+		std::vector<Diagnostic> diagnostics = collectDiagnostics(compiler, code, filePath, ok);
+		typename Adapter::ListDiagnostic diagList;
+		for (const auto &d : diagnostics) {
+			Adapter::appendList(diagList, Adapter::makeDiagnostic(
+				d.file, d.line, d.col, d.endLine, d.endCol, d.severity, d.code, d.message
+			));
+		}
 		return Adapter::makeCheckResult(ok, std::move(diagList));
+	}
+
+	static const char *unfinishedKindName(Lexer::UnfinishedKind kind) {
+		switch (kind) {
+			case Lexer::UnfinishedKind::PAREN: return "paren";
+			case Lexer::UnfinishedKind::BRACKET: return "bracket";
+			case Lexer::UnfinishedKind::STRING: return "string";
+			case Lexer::UnfinishedKind::TEMPLATE: return "template";
+			case Lexer::UnfinishedKind::COMMENT: return "comment";
+			case Lexer::UnfinishedKind::NONE: break;
+		}
+		return "";
+	}
+
+	// Kiểm tra mã đang viết dở: đóng giúp các khối còn mở rồi kiểm như checkScript
+	static PartialCheckResult checkPartialScript(ACompiler &compiler, const std::string &code,
+	                                             const std::string &filePath = "input.al") {
+		if (!compiler.loadedBuiltIn) {
+			compiler.loadBuiltInFunctions();
+		}
+		// Bộ tách từ đẩy chuỗi vào bảng chuỗi dùng chung nên lần gọi sau phải làm mới
+		compiler.shouldRefresh = true;
+		std::string text(code.c_str());
+		Lexer::BlockStructure structure;
+		bool previousSuppress = compiler.parserContext.suppressErrorOutput;
+		compiler.parserContext.suppressErrorOutput = true;
+		structure = Lexer::scanBlockStructure(&compiler.parserContext, filePath, text);
+		compiler.parserContext.suppressErrorOutput = previousSuppress;
+
+		PartialCheckResult result;
+		result.reason = unfinishedKindName(structure.unfinished);
+		result.closedBlocks.reserve(structure.closedBlocks.size());
+		for (const auto &block : structure.closedBlocks) {
+			result.closedBlocks.push_back({block.line, block.endLine});
+		}
+		for (const auto &bracket : structure.brackets) {
+			if (bracket.kind == Lexer::UnfinishedKind::NONE) {
+				result.openBlocks.push_back({bracket.position.line, bracket.position.col});
+			} else if (bracket.kind == Lexer::UnfinishedKind::TEMPLATE) {
+				break;
+			}
+		}
+		if (structure.unfinished != Lexer::UnfinishedKind::NONE) {
+			result.state = "incomplete";
+			return result;
+		}
+
+		result.state = "checked";
+		if (!result.openBlocks.empty()) {
+			if (text.back() != '\n' && text.back() != '\r') {
+				text += '\n';
+			}
+			for (size_t i = 0; i < result.openBlocks.size(); ++i) {
+				text += "}\n";
+			}
+		}
+		bool ok = false;
+		std::vector<Diagnostic> diagnostics = collectDiagnostics(compiler, text, filePath, ok);
+		const std::string mainFile = (filePath.empty() || filePath == "input.al") ? "" : filePath;
+		result.diagnostics.reserve(diagnostics.size());
+		for (auto &d : diagnostics) {
+			PartialDiagnostic partial;
+			static_cast<Diagnostic &>(partial) = std::move(d);
+			if (partial.file == mainFile) {
+				partial.provisional = partial.line > structure.lastLine;
+				for (const auto &block : result.openBlocks) {
+					if (block.line == partial.line) partial.provisional = true;
+				}
+			}
+			if (partial.severity == "error" && !partial.provisional) {
+				result.ok = false;
+			}
+			result.diagnostics.push_back(std::move(partial));
+		}
+		return result;
 	}
 
 	template <typename Adapter>
@@ -2301,6 +2392,35 @@ class ReflectionEngine {
 					collectScopesInBlock(compiler, *bn, line, col, scopeStack);
 					return;
 				}
+			} else if (stmt->kind == NodeType::TRY_CATCH) {
+				auto *tcn = static_cast<TryCatchNode *>(stmt);
+				if (isBlockContainsPos(tcn->body, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, tcn->body, line, col, scopeStack);
+					return;
+				}
+				for (const auto &clause : tcn->catchClauses) {
+					if (isBlockContainsPos(clause.body, line, col)) {
+						scopeStack.push_back(std::move(currentLevel));
+						std::vector<DeclarationNode *> catchScope;
+						if (clause.exceptionDeclaration) {
+							catchScope.push_back(clause.exceptionDeclaration);
+						}
+						scopeStack.push_back(std::move(catchScope));
+						collectScopesInBlock(compiler, clause.body, line, col, scopeStack);
+						return;
+					}
+				}
+				if (isBlockContainsPos(tcn->catchBody, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, tcn->catchBody, line, col, scopeStack);
+					return;
+				}
+				if (isBlockContainsPos(tcn->finallyBody, line, col)) {
+					scopeStack.push_back(std::move(currentLevel));
+					collectScopesInBlock(compiler, tcn->finallyBody, line, col, scopeStack);
+					return;
+				}
 			}
 		}
 		if (!currentLevel.empty()) {
@@ -2381,7 +2501,9 @@ class ReflectionEngine {
 			}
 		}
 
-		HasClassIdNode *bestNode = primaryBest ? primaryBest : (innermostBest ? innermostBest : fallbackBest);
+		// Biểu thức kết thúc ngay trước hoặc tại col đứng trước; chỉ khi không có
+		// mới lấy biểu thức trong cùng chứa vị trí (con trỏ nằm giữa biểu thức).
+		HasClassIdNode *bestNode = primaryBest ? primaryBest : (fallbackBest ? fallbackBest : innermostBest);
 		if (!bestNode) {
 			// Fallback đuôi dòng: nếu col nằm sau biểu thức cuối cùng trên dòng line
 			// (vd cursor ở sau trailing whitespace/brace cuối dòng),

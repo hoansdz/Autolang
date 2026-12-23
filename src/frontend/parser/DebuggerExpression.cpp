@@ -36,6 +36,7 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
 	uint32_t tokenIndex = i;
+	bool hadBinaryOp = false;
 	while (nextToken(&token, context.tokens, i)) {
 		switch (token->type) {
 			case Lexer::TokenType::COMMA:
@@ -135,6 +136,7 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		}
 		uint32_t leftStartLine = left ? left->line : firstLine;
 		uint32_t leftStartCol = (left && left->col > 0) ? left->col : context.tokens[startExprToken].col;
+		hadBinaryOp = true;
 		if (isCustomInfix) {
 			left = context.callNodePool.push(
 			    leftStartLine, tokenIndex, left->classId, left, infixMethodId,
@@ -211,7 +213,7 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 		// "").toString()<<'\n';
 	}
 	--i;
-	if (left && left->col > 0) {
+	if (left && left->col > 0 && hadBinaryOp) {
 		size_t lastTok = (i < context.tokens.size()) ? i : endExprToken;
 		if (lastTok < context.tokens.size()) {
 			left->setEndFromToken(context.tokens[lastTok]);
@@ -222,6 +224,7 @@ HasClassIdNode *loadExpression(in_func, int minPrecedence, size_t &i) {
 
 HasClassIdNode *parsePrimary(in_func, size_t &i) {
 	size_t startPrimaryToken = i;
+	bool wasParenthesized = false;
 	Lexer::Token *token = &context.tokens[i];
 	uint32_t firstLine = token->line;
 	HasClassIdNode *node;
@@ -356,6 +359,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 			break;
 		}
 		case Lexer::TokenType::LPAREN: {
+			wasParenthesized = true;
 			auto list = loadListArgument(in_data, i);
 			if (list.size() != 1) {
 				if (list.empty()) {
@@ -407,9 +411,11 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 	if (!node) {
 		throw ParserError(firstLine, "Expected expression");
 	}
-	if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+	if (startPrimaryToken < context.tokens.size() && i < context.tokens.size() &&
+	    (!wasParenthesized || node->col == 0)) {
 		node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
 	}
+	size_t endPrimaryToken = i;
 	if (node->kind == NodeType::SKIP || node->kind == NodeType::RET ||
 	    node->kind == NodeType::THROW) {
 		return node;
@@ -716,7 +722,8 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 	}
 ret:
 	--i;
-	if (node && startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
+	if (node && startPrimaryToken < context.tokens.size() && i < context.tokens.size() &&
+	    (!wasParenthesized || i > endPrimaryToken || node->col == 0)) {
 		node->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
 	}
 	if (addOptionalNode) {

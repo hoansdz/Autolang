@@ -122,6 +122,10 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 
 	auto node = context.newClasses.push(firstLine, nameId,
 	                                    classFlags); // NewClasses managed
+	node->nameLine = token->line;
+	node->nameCol = token->col;
+	node->nameEndLine = token->endLine ? token->endLine : token->line;
+	node->nameEndCol = token->endCol ? token->endCol : (token->col + static_cast<uint32_t>(name.size()));
 	node->pushClass(in_data);
 	context.classInfo[node->classId]->description = std::move(currentDescription);
 	auto lastClass = context.getCurrentClass(in_data);
@@ -524,8 +528,8 @@ void loadConstructorBody(in_func, size_t &i, uint32_t firstLine,
 		    context.annotationMetadata[AnnotationMetadataIndex::AMI_NATIVE];
 		const auto &name = context.lexerString[token.indexData];
 
-		auto it = context.mode->nativeFuncMap.find(std::string(name));
-		if (it == context.mode->nativeFuncMap.end()) {
+		auto *native = context.mode->findNativeFunction(std::string(name));
+		if (!native) {
 			throw ParserError(firstLine,
 			                  "Native function name '" + std::string(name) +
 			                      "' could not be found", "Register native "
@@ -535,7 +539,7 @@ void loadConstructorBody(in_func, size_t &i, uint32_t firstLine,
 		// ++j) { 	auto *param = constructor->parameter->parameters[j];
 		// param->id = j;
 		// }
-		func->native = &it->second;
+		func->native = native;
 	} else {
 		// Add to scope
 		auto &scope = funcInfo->scopes.back();

@@ -102,6 +102,10 @@ struct CreateClassNode : HasClassIdNode {
 	BlockNode body;
 	SuperLoadState superLoadState = SuperLoadState::UNVISITED;
 	bool optimized;
+	uint32_t nameLine = 0;
+	uint32_t nameCol = 0;
+	uint32_t nameEndLine = 0;
+	uint32_t nameEndCol = 0;
 	CreateClassNode(uint32_t line, LexerStringId nameId, uint32_t classFlags)
 	    : HasClassIdNode(NodeType::CREATE_CLASS, 0, line), body(line),
 	      nameId(nameId), superDeclaration(nullptr), classFlags(classFlags),

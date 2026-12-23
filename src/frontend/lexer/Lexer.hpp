@@ -213,6 +213,39 @@ struct Estimate {
 	// uint32_t throwNode = 0;
 };
 
+// Phần cú pháp còn dang dở khi mã nguồn kết thúc giữa chừng
+enum class UnfinishedKind : uint8_t {
+	NONE,
+	PAREN,
+	BRACKET,
+	STRING,
+	TEMPLATE,
+	COMMENT,
+};
+
+struct OpenBlock {
+	uint32_t line = 0; // 1-based
+	uint32_t col = 0;  // 1-based, code point
+};
+
+struct ClosedBlock {
+	uint32_t line = 0;    // dòng của '{'
+	uint32_t endLine = 0; // dòng của '}'
+};
+
+// Cấu trúc khối của một đoạn mã có thể chưa viết xong
+struct BlockStructure {
+	struct Bracket {
+		UnfinishedKind kind; // NONE: khối '{'
+		OpenBlock position;
+	};
+	std::vector<Bracket> brackets;
+	std::vector<ClosedBlock> closedBlocks;
+	uint32_t templateDepth = 0;
+	UnfinishedKind unfinished = UnfinishedKind::NONE;
+	uint32_t lastLine = 0; // dòng cuối cùng của mã
+};
+
 struct Context {
 	ParserContext *mainContext;
 	const char *line;
@@ -228,6 +261,10 @@ struct Context {
 	std::vector<Offset> *importOffset;
 
 	bool hasError = false;
+
+	// Khác nullptr khi chỉ quét cấu trúc khối (scanBlockStructure): dấu ngoặc được ghi
+	// vào đây, lỗi từ vựng được bỏ qua để quét tiếp tới hết mã
+	BlockStructure *structure = nullptr;
 
 	Estimate estimate;
 	Context() {
@@ -261,6 +298,13 @@ uint32_t pushLexerString(Context &context, std::string &&str);
 uint32_t pushLexerString(Context &context, std::string_view str);
 uint32_t pushLexerString(Context &context, const char *str);
 char getCloseBracket(char chr);
+// Quét cấu trúc khối của mã có thể chưa viết xong. Không ghi chẩn đoán.
+BlockStructure scanBlockStructure(ParserContext *mainContext, const std::string &path,
+                                  const std::string &code);
+// Quét phần `${...}` bắt đầu tại '{', chỉ dùng khi context.structure khác nullptr
+void scanTemplate(Context &context, uint32_t &i);
+// Ghi nhận chuỗi hoặc ký tự chưa đóng nếu mã kết thúc ngay trên dòng của nó
+void noteUnfinishedLiteral(Context &context, bool atEndOfCode = false);
 
 } // namespace Lexer
 } // namespace Autolang

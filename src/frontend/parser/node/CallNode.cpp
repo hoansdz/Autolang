@@ -685,7 +685,7 @@ ExprNode *CallNode::optimize(in_func) {
 	std::string funcName;
 	ClassId callerCanCallId; // never be used if is static
 	uint8_t count = 0;
-	static std::vector<FunctionId> *funcVec[2];
+	std::vector<FunctionId> *funcVec[2] = {nullptr, nullptr};
 
 	if (nameId == lexerIdLRBRACKET)
 		nameId = lexerIdget;

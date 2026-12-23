@@ -198,13 +198,30 @@ ExprNode *BinaryNode::resolve(in_func) {
 			}
 			bool isSafeCast = (op == Lexer::TokenType::SAFE_CAST);
 			bool isTargetNullable = isSafeCast || right->isNullable();
+			uint32_t tLine = right->line;
+			uint32_t tCol = right->col;
+			uint32_t tEndLine = right->endLine;
+			uint32_t tEndCol = right->endCol;
 			auto result = context.runtimeCastPool.push(
 			    left, right->classId, isSafeCast, isTargetNullable);
+			result->targetLine = tLine;
+			result->targetCol = tCol;
+			result->targetEndLine = tEndLine;
+			result->targetEndCol = tEndCol;
 			result->copySpanFrom(this);
 			left = nullptr;
 			ExprNode::deleteNode(this);
 			auto res = result->resolve(in_data);
-			if (res) res->copySpanFrom(result);
+			if (res) {
+				res->copySpanFrom(result);
+				if (res->kind == NodeType::RUNTIME_CAST) {
+					auto *rc = static_cast<RuntimeCastNode *>(res);
+					rc->targetLine = tLine;
+					rc->targetCol = tCol;
+					rc->targetEndLine = tEndLine;
+					rc->targetEndCol = tEndCol;
+				}
+			}
 			return res;
 		}
 		default:

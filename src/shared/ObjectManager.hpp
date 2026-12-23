@@ -170,6 +170,7 @@ class ObjectManager {
 			}
 #elif __PYBIND11__
 			case Autolang::DefaultClass::pyObjectClassId: {
+				pybind11::gil_scoped_acquire gil;
 				delete obj->pyObject;
 				obj->flags = AObject::Flags::OBJ_IS_FREE;
 				return;
@@ -203,6 +204,7 @@ class ObjectManager {
 		}
 #elif __PYBIND11__
 		if (obj->flags & AObject::Flags::OBJ_IS_PY_OBJECT) {
+			pybind11::gil_scoped_acquire gil;
 			delete obj->pyObject;
 			obj->flags = AObject::Flags::OBJ_IS_FREE;
 			return;

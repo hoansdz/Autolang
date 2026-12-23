@@ -16,7 +16,7 @@ ExprNode *WhenNode::resolve(in_func) {
 }
 
 ExprNode *WhenNode::optimize(in_func) {
-	if (isForceNonNull) {
+	if (ifNode && isForceNonNull) {
 		ifNode->isForceNonNull = true;
 	}
 	if (value) {
@@ -38,6 +38,10 @@ ExprNode *WhenNode::optimize(in_func) {
 		} else if (classId == DefaultClass::anyClassId || (!classDeclaration && classId != DefaultClass::nullClassId)) {
 			classDeclaration = ExprNode::getOrCreateClassDeclaration(in_data, classId, line, nullable);
 		}
+	} else {
+		// 'when' không có nhánh nào thì không sinh giá trị, giống khối rỗng
+		classId = DefaultClass::voidClassId;
+		nullable = false;
 	}
 	return this;
 }

@@ -21,7 +21,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    "Expected body open with '{' after 'try' but not found", "Open "
 		    "the try block with '{' immediately after 'try'");
 	}
-	loadBody<false>(in_data, node->body.nodes, i, true);
+	loadBody<false>(in_data, node->body.nodes, i, true, &node->body);
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
 		throw ParserError(
@@ -118,7 +118,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 			funcInfo->scopes.back()[baseName] = declarationNode;
 		}
 		clause.exceptionDeclaration = declarationNode;
-		loadBody<false>(in_data, clause.body.nodes, i, false);
+		loadBody<false>(in_data, clause.body.nodes, i, false, &clause.body);
 		if (context.currentClosureNode) {
 			context.currentClosureNode->declarationCount -=
 			    context.currentClosureNode->scopes.back().size();

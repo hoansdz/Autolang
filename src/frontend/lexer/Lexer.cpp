@@ -124,6 +124,27 @@ static uint32_t readUtf8CodePointLen(const char *line, size_t lineSize, uint32_t
 	return expected;
 }
 
+// Đọc một token; nếu gặp lỗi từ vựng thì bỏ qua đúng ký tự gây lỗi để đọc tiếp
+static void loadNextTokenOrSkip(Context &context, uint32_t &i) {
+	uint32_t before = i;
+	try {
+		loadNextTokenNoCloseBracket(context, i);
+	} catch (const LexerError &err) {
+		if (!context.structure) {
+			context.mainContext->logError(err);
+			context.hasError = true;
+		}
+		if (i == before && !isEndOfLine(context, i)) {
+			unsigned char u = static_cast<unsigned char>(context.line[i]);
+			if (u >= 0x80) {
+				i += readUtf8CodePointLen(context.line, context.lineSize, i);
+			} else {
+				++i;
+			}
+		}
+	}
+}
+
 void load(ParserContext *mainContext, LibraryData *library,
           std::vector<Offset> *importOffset) {
 	auto &context = library->lexerContext;
@@ -139,24 +160,100 @@ void load(ParserContext *mainContext, LibraryData *library,
 	uint32_t i = 0;
 	while (nextLine(context, library->rawData.data(), i)) {
 		while (!isEndOfLine(context, i)) {
-			uint32_t before = i;
-			try {
-				loadNextTokenNoCloseBracket(context, i);
-			} catch (const LexerError &err) {
-				context.mainContext->logError(err);
-				context.hasError = true;
-				if (i == before && !isEndOfLine(context, i)) {
-					unsigned char u = static_cast<unsigned char>(context.line[i]);
-					if (u >= 0x80) {
-						i += readUtf8CodePointLen(context.line, context.lineSize, i);
-					} else {
-						++i;
-					}
-				}
-			}
+			loadNextTokenOrSkip(context, i);
 		}
 	}
 	context.tokens.emplace_back(context.linePos + 1, 1, context.linePos + 1, 1, TokenType::END_IMPORT);
+}
+
+// Phần dang dở nằm trong cùng, không tính khối '{'
+static UnfinishedKind innermostUnfinished(const BlockStructure &structure) {
+	for (size_t k = structure.brackets.size(); k-- > 0;) {
+		if (structure.brackets[k].kind != UnfinishedKind::NONE) {
+			return structure.brackets[k].kind;
+		}
+	}
+	return UnfinishedKind::NONE;
+}
+
+static void openBracket(Context &context, uint32_t i, UnfinishedKind kind) {
+	context.structure->brackets.push_back(
+	    {kind, {context.linePos, byteOffsetToCol(context.line, i)}});
+}
+
+// Ngoặc đóng sai cặp không bao giờ được sửa bởi phần mã viết sau, nên các ngoặc tròn/vuông
+// còn mở bên trong khối bị bỏ qua khi khối đó đóng; lỗi đã có checkScript báo
+static void closeBracket(Context &context, UnfinishedKind kind) {
+	auto &structure = *context.structure;
+	auto &brackets = structure.brackets;
+	for (size_t k = brackets.size(); k-- > 0;) {
+		UnfinishedKind current = brackets[k].kind;
+		bool isBrace = current == UnfinishedKind::NONE || current == UnfinishedKind::TEMPLATE;
+		bool matched = kind == UnfinishedKind::NONE ? isBrace : current == kind;
+		if (!matched) {
+			if (isBrace) return;
+			continue;
+		}
+		if (current == UnfinishedKind::NONE && structure.templateDepth == 0) {
+			structure.closedBlocks.push_back({brackets[k].position.line, context.linePos});
+		} else if (current == UnfinishedKind::TEMPLATE) {
+			--structure.templateDepth;
+		}
+		brackets.resize(k);
+		return;
+	}
+}
+
+void scanTemplate(Context &context, uint32_t &i) {
+	auto &structure = *context.structure;
+	size_t base = structure.brackets.size();
+	openBracket(context, i, UnfinishedKind::TEMPLATE);
+	++structure.templateDepth;
+	uint32_t startCol = byteOffsetToCol(context.line, i);
+	context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::LPAREN);
+	++i;
+	do {
+		while (!isEndOfLine(context, i)) {
+			loadNextTokenOrSkip(context, i);
+			if (structure.brackets.size() <= base) {
+				context.tokens.emplace_back(context.linePos, 0, context.linePos, 0, TokenType::RPAREN);
+				return;
+			}
+		}
+	} while (nextLine(context, context.library->rawData.data(), i));
+	if (structure.unfinished == UnfinishedKind::NONE) {
+		structure.unfinished = innermostUnfinished(structure);
+	}
+	context.tokens.emplace_back(context.linePos, 0, context.linePos, 0, TokenType::RPAREN);
+}
+
+void noteUnfinishedLiteral(Context &context, bool atEndOfCode) {
+	if (!context.structure || context.structure->unfinished != UnfinishedKind::NONE) {
+		return;
+	}
+	if (atEndOfCode || context.absolutePos + context.lineSize >= context.totalSize) {
+		context.structure->unfinished = UnfinishedKind::STRING;
+	}
+}
+
+BlockStructure scanBlockStructure(ParserContext *mainContext, const std::string &path,
+                                  const std::string &code) {
+	BlockStructure structure;
+	LibraryData library(path, 0);
+	library.rawData = code;
+	library.lexerContext.structure = &structure;
+	std::vector<Offset> importOffset;
+	LibraryData *previousMode = ParserContext::mode;
+	size_t diagnosticCount = mainContext->diagnostics.size();
+	load(mainContext, &library, &importOffset);
+	// Cảnh báo từ vựng sẽ được lần kiểm tra thật ghi lại
+	mainContext->diagnostics.resize(diagnosticCount);
+	ParserContext::mode = previousMode;
+	structure.lastLine = library.lexerContext.linePos;
+	if (structure.unfinished == UnfinishedKind::NONE) {
+		structure.unfinished = innermostUnfinished(structure);
+	}
+	return structure;
 }
 
 bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
@@ -203,6 +300,33 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 		    context.linePos, startCol, context.linePos, endCol, TokenType::NUMBER,
 		    numStr);
 		return true;
+	}
+	if (context.structure) {
+		switch (chr) {
+			case '(':
+				openBracket(context, i++, UnfinishedKind::PAREN);
+				return true;
+			case '[':
+				openBracket(context, i++, UnfinishedKind::BRACKET);
+				return true;
+			case '{':
+				openBracket(context, i++, UnfinishedKind::NONE);
+				return true;
+			case ')':
+				closeBracket(context, UnfinishedKind::PAREN);
+				++i;
+				return true;
+			case ']':
+				closeBracket(context, UnfinishedKind::BRACKET);
+				++i;
+				return true;
+			case '}':
+				closeBracket(context, UnfinishedKind::NONE);
+				++i;
+				return true;
+			default:
+				break;
+		}
 	}
 	switch (chr) {
 		case '@': {
@@ -323,6 +447,9 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 					goto end;
 				}
 				if (!nextLine(context, context.library->rawData.data(), i)) {
+					if (context.structure) {
+						context.structure->unfinished = UnfinishedKind::COMMENT;
+					}
 					throw LexerError(firstLine, "Cannot find */", "Close multi-line comment with '*/'");
 				}
 				goto start;

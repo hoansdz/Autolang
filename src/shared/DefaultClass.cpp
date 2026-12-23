@@ -17,22 +17,22 @@ void init(ACompiler& compiler) {
 	static AObject constObjects[builtInObjectSize] = {
 		AObject(nullClassId), AObject(boolClassId), AObject(boolClassId)
 	};
-
-	if (!trueObject) {
+	// Chỉ gán một lần: luồng khác có thể đang đọc các con trỏ này
+	static const bool initialized = [] {
 		nullObject  = &constObjects[0];
 		trueObject  = &constObjects[1];
 		falseObject = &constObjects[2];
 		trueObject->b = true;
 		falseObject->b = false;
-	} else {
-		nullObject  = &constObjects[0];
-		trueObject  = &constObjects[1];
-		falseObject = &constObjects[2];
-	}
+		for (AObject &constant : constObjects) constant.refCount = refCountForGlobal;
+		return true;
+	}();
+	(void)initialized;
 
-	nullObject->refCount = refCountForGlobal;
-	trueObject->refCount = refCountForGlobal;
-	falseObject->refCount = refCountForGlobal;
+	// Chỉ ghi khi chương trình đã chạy làm lệch: luồng khác có thể đang đọc cùng hằng này
+	for (AObject *constant : {nullObject, trueObject, falseObject}) {
+		if (constant->refCount != refCountForGlobal) constant->refCount = refCountForGlobal;
+	}
 }
 
 }

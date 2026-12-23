@@ -407,11 +407,16 @@ back:;
 							newStr += '$';
 							break;
 						}
+						noteUnfinishedLiteral(context);
 						throw LexerError(context.linePos,
 						                 std::string("Expected '") + quote +
 						                     "' but not found", std::string("Close string literal with '") + quote + "'");
 					}
 					if constexpr (isChar) {
+						if (context.structure) {
+							--i;
+							break;
+						}
 						throw LexerError(context.linePos,
 						                 "Invalid char literal: interpolation "
  						                 "is not allowed", "Char literal '...' cannot contain '${...}' string interpolation");
@@ -487,11 +492,16 @@ back:;
 					// '{' => '(' to support "Hello ${a}"  => ("Hello" + (a))
 					// instead of ("Hello" + {a})
 					uint32_t bracketReplacePos = context.tokens.size();
-					pushAndEnsureBracket(context, i);
+					if (context.structure) {
+						scanTemplate(context, i);
+					} else {
+						pushAndEnsureBracket(context, i);
+					}
 					context.tokens[bracketReplacePos].type = TokenType::LPAREN;
 					context.tokens.back().type = TokenType::RPAREN;
 					if constexpr (!isRawString) {
 						if (isEndOfLine(context, i)) {
+							noteUnfinishedLiteral(context);
 							throw LexerError(linePos,
 							                 std::string("Expected '") + quote +
 							                     "' but not found", std::string("Close string literal with '") + quote + "'");
@@ -621,6 +631,7 @@ back:;
 				newStr += '\0';
 				break;
 			default:
+				if (context.structure) break;
 				throw LexerError(context.linePos,
 				                 std::string("Unknown escape sequence '\\") +
 				                     chr + "'", "Use valid escape sequence such as \\n, \\t, \\\\, \\', \\\", \\r, \\0");
@@ -629,12 +640,14 @@ back:;
 	}
 	if constexpr (isRawString) {
 		if (!nextLine(context, ParserContext::mode->rawData.data(), i)) {
+			noteUnfinishedLiteral(context, true);
 			throw LexerError(context.linePos,
 			                 "Expected '\"\"\"' but not found", "Close multiline raw string with '\"\"\"'");
 		}
 		newStr += '\n';
 		goto back;
 	}
+	noteUnfinishedLiteral(context);
 	throw LexerError(context.linePos,
 	                 std::string("Expected '") + quote + "' but not found", std::string("Close string literal with '") + quote + "'");
 }

@@ -413,12 +413,12 @@ class CompilerWrapper {
 
 	void registerBuiltInLibrary(std::string name, std::string data,
 	                            bool autoImport, bool allowLateinitKeyword,
-	                            bool allowNonNullAssertion, val mapFunction) {
+	                            bool allowNonNullAssertion, val mapFunction,
+	                            bool checkOnly) {
+		Autolang::LibraryConfig config(autoImport, allowLateinitKeyword,
+		                               allowNonNullAssertion, checkOnly);
 		if (!mapFunction.as<bool>()) {
-			compiler.registerBuiltInLibrary(
-			    name.c_str(), data.c_str(),
-			    Autolang::LibraryConfig(autoImport, allowLateinitKeyword,
-			                            allowNonNullAssertion));
+			compiler.registerBuiltInLibrary(name.c_str(), data.c_str(), config);
 			return;
 		}
 		val keys = val::global("Object").call<val>("keys", mapFunction);
@@ -437,11 +437,8 @@ class CompilerWrapper {
 				nativeMap[key] = new val(value);
 			}
 		}
-		auto lib = compiler.registerBuiltInLibrary(
-		    name.c_str(), data.c_str(),
-		    Autolang::LibraryConfig(autoImport, allowLateinitKeyword,
-		                            allowNonNullAssertion),
-		    nativeMap);
+		auto lib = compiler.registerBuiltInLibrary(name.c_str(), data.c_str(),
+		                                           config, nativeMap);
 		lib->flags |= Autolang::LibraryFlags::IS_JS_BRIDGE;
 	}
 
@@ -713,6 +710,33 @@ class CompilerWrapper {
 		compiler.parserContext.diagnostics.clear();
 	}
 
+	std::string checkPartialScriptJson(std::string path, std::string code) {
+		std::string virtualPath = path.empty() ? "input.al" : path;
+		auto res = compiler.checkPartialScript(code, virtualPath);
+		nlohmann::json j;
+		j["state"] = res.state;
+		j["reason"] = res.reason;
+		j["ok"] = res.ok;
+		nlohmann::json diags = nlohmann::json::array();
+		for (const auto &d : res.diagnostics) {
+			nlohmann::json item = diagnosticToJson(d);
+			item["provisional"] = d.provisional;
+			diags.push_back(std::move(item));
+		}
+		j["diagnostics"] = std::move(diags);
+		nlohmann::json open = nlohmann::json::array();
+		for (const auto &b : res.openBlocks) {
+			open.push_back({{"line", b.line}, {"col", b.col}});
+		}
+		j["openBlocks"] = std::move(open);
+		nlohmann::json closed = nlohmann::json::array();
+		for (const auto &b : res.closedBlocks) {
+			closed.push_back({{"line", b.line}, {"endLine", b.endLine}});
+		}
+		j["closedBlocks"] = std::move(closed);
+		return j.dump();
+	}
+
 	std::string checkScriptJson(std::string path, std::string code) {
 		std::string virtualPath = path.empty() ? "input.al" : path;
 		auto res = compiler.checkScript(code, virtualPath);
@@ -951,6 +975,7 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("getDiagnosticsJson", &CompilerWrapper::getDiagnosticsJson)
 	    .function("clearDiagnostics", &CompilerWrapper::clearDiagnostics)
 	    .function("checkScriptJson", &CompilerWrapper::checkScriptJson)
+	    .function("checkPartialScriptJson", &CompilerWrapper::checkPartialScriptJson)
 	    .function("getScriptSymbolsJson", &CompilerWrapper::getScriptSymbolsJson)
 	    .function("typeOfJson", &CompilerWrapper::typeOfJson)
 	    .function("scopeAtJson", &CompilerWrapper::scopeAtJson)

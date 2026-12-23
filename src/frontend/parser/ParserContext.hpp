@@ -408,7 +408,11 @@ struct ParserContext {
 	uint32_t mainFunctionId;
 	uint32_t currentFunctionId;
 
-	static LibraryData *mode;
+	// Riêng từng luồng để nhiều trình biên dịch chạy song song được
+	inline static thread_local LibraryData *mode = nullptr;
+
+	// Đánh số biến tạm do trình biên dịch sinh ra
+	uint32_t tempVariableCount = 0;
 
 	HashMap<int64_t, Offset> constIntMap;
 	HashMap<uint32_t, Offset> constCharMap;

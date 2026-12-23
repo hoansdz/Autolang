@@ -42,6 +42,20 @@ inline const char *refKindToString(RefKind kind) noexcept {
 	return "read";
 }
 
+inline std::string formatTypeMeta(const TypeMeta &t) {
+	std::string out = t.name;
+	if (!t.inputs.empty()) {
+		out += '<';
+		for (size_t i = 0; i < t.inputs.size(); ++i) {
+			if (i > 0) out += ", ";
+			out += formatTypeMeta(t.inputs[i]);
+		}
+		out += '>';
+	}
+	if (t.nullable) out += '?';
+	return out;
+}
+
 struct AnalysisTypeEntry {
 	SourceRange range;
 	TypeMeta type;
@@ -53,6 +67,28 @@ struct AnalysisTokenEntry {
 	std::string symbolId;
 	SourceRange range;
 	RefKind refKind = RefKind::Read;
+};
+
+struct ScopeVarEntry {
+	std::string symbolId;
+	std::string name;
+	std::string kind; // "global" | "constant" | "parameter" | "local" | "property" | "method"
+	std::string typeStr;
+	std::string documentation;
+	std::string parentId;
+	SourceRange declRange;
+	SourceRange scopeRange;
+	bool isStatic = false;
+	bool isVal = false;
+	bool isMember = false;
+	bool onlyStaticContext = false;
+	uint32_t depth = 0;
+};
+
+struct RecoveredLibInfo {
+	std::string path;
+	std::string rawData;
+	uint32_t flags = 0;
 };
 
 struct OccurrenceKey {
@@ -82,6 +118,8 @@ struct OccurrenceKeyHash {
 	}
 };
 
+class LanguageIntelligenceEngine;
+
 struct AnalysisSnapshot {
 	std::string filePath;
 	std::string source;
@@ -91,12 +129,19 @@ struct AnalysisSnapshot {
 	HashMap<std::string, SymbolLocation> symbolTable;
 	std::vector<AnalysisTypeEntry> typeEntries;
 	std::vector<AnalysisTokenEntry> occurrences;
+	std::vector<ScopeVarEntry> scopeVars;
+	HashSet<uint32_t> constructorFuncIds;
 	// Line and symbol indexes for fast IDE queries
 	HashMap<uint32_t, std::vector<size_t>> typeByLine;
 	HashMap<uint32_t, std::vector<size_t>> occByLine;
 	HashMap<std::string_view, std::vector<size_t>> refsBySymbolId;
 	std::vector<ClassMeta> builtinClasses;
 	std::vector<FunctionMeta> builtinFunctions;
+	// Snapshot of compiler config & registered libraries for isolated completion/signature recovery
+	ACompilerConfig recoveryConfig;
+	std::vector<RecoveredLibInfo> recoveredLibs;
+	std::vector<std::string> standardAutoImports;
+	bool ignoreForeignImports = false;
 	bool disposed = false;
 
 	void rebuildIndexes() {
@@ -131,11 +176,15 @@ struct AnalysisSnapshot {
 		symbolTable.clear();
 		typeEntries.clear();
 		occurrences.clear();
+		scopeVars.clear();
+		constructorFuncIds.clear();
 		typeByLine.clear();
 		occByLine.clear();
 		refsBySymbolId.clear();
 		builtinClasses.clear();
 		builtinFunctions.clear();
+		recoveredLibs.clear();
+		standardAutoImports.clear();
 		source.clear();
 	}
 
@@ -159,6 +208,22 @@ struct AnalysisSnapshot {
 		if (line < r.line || line > eLine) return false;
 		if (line == r.line && col < r.col) return false;
 		if (line == eLine && col > eCol) return false;
+		return true;
+	}
+
+	static bool isPosAtOrAfter(uint32_t line, uint32_t col, uint32_t otherLine, uint32_t otherCol) noexcept {
+		return line > otherLine || (line == otherLine && col >= otherCol);
+	}
+
+	static bool isRangeWithin(const SourceRange &inner, const SourceRange &outer) noexcept {
+		if (!fileMatches(inner.file, outer.file)) return false;
+		if (outer.line == 0 || inner.line == 0) return false;
+		uint32_t oEndLine = outer.endLine > 0 ? outer.endLine : outer.line;
+		uint32_t oEndCol = outer.endCol > outer.col ? outer.endCol : (outer.col + 1);
+		uint32_t iEndLine = inner.endLine > 0 ? inner.endLine : inner.line;
+		uint32_t iEndCol = inner.endCol > inner.col ? inner.endCol : (inner.col + 1);
+		if (inner.line < outer.line || (inner.line == outer.line && inner.col < outer.col)) return false;
+		if (iEndLine > oEndLine || (iEndLine == oEndLine && iEndCol > oEndCol)) return false;
 		return true;
 	}
 
@@ -283,6 +348,54 @@ struct AnalysisSnapshot {
 		return name == "true" || name == "false" || name == "null" || name == "this" || name == "super";
 	}
 
+	std::vector<const ScopeVarEntry *> getVisibleScopeVars(const std::string &file, uint32_t line, uint32_t col) const {
+		std::vector<const ScopeVarEntry *> visible;
+		// Check whether cursor is inside a static method of a class (to hide instance members)
+		bool inStaticMethod = false;
+		uint32_t deepestMethodDepth = 0;
+		for (const auto &sv : scopeVars) {
+			if (!sv.isMember && sv.kind == "parameter" && sv.onlyStaticContext &&
+			    fileMatches(file, sv.scopeRange.file) && posInOrAtEndOfRange(sv.scopeRange, line, col)) {
+				if (sv.depth >= deepestMethodDepth) {
+					deepestMethodDepth = sv.depth;
+					inStaticMethod = true;
+				}
+			}
+		}
+
+		for (const auto &sv : scopeVars) {
+			if (!fileMatches(file, sv.scopeRange.file)) continue;
+			if (!posInOrAtEndOfRange(sv.scopeRange, line, col)) continue;
+			if (sv.isMember) {
+				if (inStaticMethod && !sv.isStatic) continue;
+				visible.push_back(&sv);
+			} else {
+				if (!isPosAtOrAfter(line, col, sv.declRange.line, sv.declRange.col)) continue;
+				visible.push_back(&sv);
+			}
+		}
+		// Sort inner scopes first so inner names shadow outer ones
+		std::sort(visible.begin(), visible.end(), [](const ScopeVarEntry *a, const ScopeVarEntry *b) {
+			if (a->depth != b->depth) return a->depth > b->depth;
+			if (a->isMember != b->isMember) return !a->isMember;
+			if (a->declRange.line != b->declRange.line) return a->declRange.line > b->declRange.line;
+			return a->declRange.col > b->declRange.col;
+		});
+		return visible;
+	}
+
+	bool hasVariableInScope(const std::string &file, uint32_t line, uint32_t col, std::string_view name) const {
+		for (const auto &sv : scopeVars) {
+			if (sv.name != name) continue;
+			if (sv.isMember && sv.kind == "method") continue;
+			if (!fileMatches(file, sv.scopeRange.file)) continue;
+			if (!posInOrAtEndOfRange(sv.scopeRange, line, col)) continue;
+			if (!sv.isMember && !isPosAtOrAfter(line, col, sv.declRange.line, sv.declRange.col)) continue;
+			return true;
+		}
+		return false;
+	}
+
 	PrepareRenameResult prepareRename(const std::string &file, uint32_t line, uint32_t col) const {
 		PrepareRenameResult res;
 		if (disposed) {
@@ -334,10 +447,47 @@ struct AnalysisSnapshot {
 		}
 		const auto &sym = it->second;
 		std::string_view kindView = sym.kind;
+
+		auto refs = findReferences(file, line, col, true);
+		if (refs.empty()) {
+			res.reason = "No references found for symbol '" + sym.name + "'";
+			return res;
+		}
+
+		// Refuse class/enum rename if analysis had errors that could hide type references
+		if ((kindView == "class" || kindView == "enum") && !ok) {
+			res.reason = "Cannot safely rename '" + sym.name + "' while the file contains errors";
+			return res;
+		}
+
+		// Validate every occurrence span covers the exact symbol text (never emit partial/broken edits)
+		for (const auto &ref : refs) {
+			if (ref.range.file == filePath && !source.empty()) {
+				std::string_view refLine = extractLineView(source, ref.range.line);
+				if (ref.range.line != ref.range.endLine) {
+					res.reason = "Cannot safely rename '" + sym.name + "': multi-line occurrence range";
+					return res;
+				}
+				size_t bStart = resolveCursorByteOffset(refLine, ref.range.col);
+				size_t bEnd = resolveCursorByteOffset(refLine, ref.range.endCol);
+				if (bEnd > refLine.size() || bStart >= bEnd || refLine.substr(bStart, bEnd - bStart) != sym.name) {
+					res.reason = "Cannot safely rename '" + sym.name + "': could not reliably locate reference at line " + std::to_string(ref.range.line);
+					return res;
+				}
+			}
+		}
+
+		// 1. Direct declaration collisions
 		if (kindView == "global" || kindView == "constant") {
 			for (const auto &g : symbols.globals) {
 				if (g.name == newName && g.id != sym.symbolId) {
 					res.reason = "A global symbol named '" + newName + "' already exists";
+					return res;
+				}
+			}
+			for (const auto &f : symbols.functions) {
+				if (f.name == newName && f.symbolId != sym.symbolId) {
+					res.reason = "A function named '" + newName + "' already exists in the same scope";
 					return res;
 				}
 			}
@@ -348,13 +498,124 @@ struct AnalysisSnapshot {
 					return res;
 				}
 			}
+			for (const auto &c : builtinClasses) {
+				if (c.name == newName) {
+					res.reason = "A built-in class or enum named '" + newName + "' already exists";
+					return res;
+				}
+			}
+		} else if (kindView == "function") {
+			for (const auto &f : symbols.functions) {
+				if (f.name == newName && f.symbolId != sym.symbolId) {
+					res.reason = "A function named '" + newName + "' already exists";
+					return res;
+				}
+			}
+		} else if (kindView == "property" || kindView == "method") {
+			std::string parentId;
+			for (const auto &sv : scopeVars) {
+				if (sv.symbolId == sym.symbolId) {
+					parentId = sv.parentId;
+					break;
+				}
+			}
+			if (!parentId.empty()) {
+				for (const auto &sv : scopeVars) {
+					if (sv.isMember && sv.parentId == parentId && sv.name == newName && sv.symbolId != sym.symbolId) {
+						res.reason = "A member named '" + newName + "' already exists in the same class";
+						return res;
+					}
+				}
+			}
 		}
 
-		auto refs = findReferences(file, line, col, true);
-		if (refs.empty()) {
-			res.reason = "No references found for symbol '" + sym.name + "'";
-			return res;
+		// 2. Scope-aware capture / shadowing conflict checks (A4)
+		const ScopeVarEntry *symScope = nullptr;
+		for (const auto &sv : scopeVars) {
+			if (sv.symbolId == sym.symbolId) {
+				symScope = &sv;
+				break;
+			}
 		}
+
+		if (kindView == "local" || kindView == "parameter") {
+			if (symScope) {
+				// Check collision with any other declaration visible in the same scope or capturing/captured
+				for (const auto &other : scopeVars) {
+					if (other.symbolId == sym.symbolId || other.isMember || other.name != newName) continue;
+					if (!fileMatches(symScope->scopeRange.file, other.scopeRange.file)) continue;
+
+					// Same scope or enclosing scope (e.g., local renamed to parameter of same function,
+					// or two locals in the same block/function)
+					bool sameScope = (other.scopeRange.line == symScope->scopeRange.line &&
+					                  other.scopeRange.col == symScope->scopeRange.col &&
+					                  other.scopeRange.endLine == symScope->scopeRange.endLine &&
+					                  other.scopeRange.endCol == symScope->scopeRange.endCol);
+					if (sameScope) {
+						res.reason = "Name '" + newName + "' conflicts with another " + other.kind + " in the same scope";
+						return res;
+					}
+					// An outer local/parameter is visible at sym's declaration or any of sym's references
+					if (other.kind == "local" || other.kind == "parameter") {
+						if (isRangeWithin(symScope->declRange, other.scopeRange) &&
+						    isPosAtOrAfter(symScope->declRange.line, symScope->declRange.col, other.declRange.line, other.declRange.col)) {
+							res.reason = "Renaming to '" + newName + "' would shadow an enclosing " + other.kind;
+							return res;
+						}
+						if (isRangeWithin(other.declRange, symScope->scopeRange) &&
+						    isPosAtOrAfter(other.declRange.line, other.declRange.col, symScope->declRange.line, symScope->declRange.col)) {
+							res.reason = "Renaming to '" + newName + "' would collide with an inner " + other.kind;
+							return res;
+						}
+					}
+					// Global variable with same name used inside sym's scope -> would be captured
+					if (other.kind == "global" || other.kind == "constant") {
+						auto itOtherRefs = refsBySymbolId.find(other.symbolId);
+						if (itOtherRefs != refsBySymbolId.end()) {
+							for (size_t idx : itOtherRefs->second) {
+								const auto &otherRef = occurrences[idx];
+								if (otherRef.refKind == RefKind::Declaration) continue;
+								if (fileMatches(otherRef.range.file, symScope->scopeRange.file) &&
+								    posInOrAtEndOfRange(symScope->scopeRange, otherRef.range.line, otherRef.range.col) &&
+								    isPosAtOrAfter(otherRef.range.line, otherRef.range.col, symScope->declRange.line, symScope->declRange.col)) {
+									res.reason = "Renaming to '" + newName + "' would shadow global '" + newName + "' used in this scope";
+									return res;
+								}
+							}
+						}
+					}
+				}
+			}
+			// Check every reference of sym isn't captured by an inner declaration named newName
+			for (const auto &ref : refs) {
+				if (ref.kind == "declaration") continue;
+				for (const auto &other : scopeVars) {
+					if (other.symbolId == sym.symbolId || other.isMember || other.name != newName) continue;
+					if (other.kind == "global" || other.kind == "constant") continue;
+					if (!fileMatches(ref.range.file, other.scopeRange.file)) continue;
+					if (posInOrAtEndOfRange(other.scopeRange, ref.range.line, ref.range.col) &&
+					    isPosAtOrAfter(ref.range.line, ref.range.col, other.declRange.line, other.declRange.col)) {
+						res.reason = "Renaming to '" + newName + "' would be captured by '" + newName + "' at line " + std::to_string(ref.range.line);
+						return res;
+					}
+				}
+			}
+		} else if (kindView == "global" || kindView == "constant") {
+			// Check if any local/parameter named newName captures a reference to this global
+			for (const auto &ref : refs) {
+				if (ref.kind == "declaration") continue;
+				for (const auto &other : scopeVars) {
+					if (other.symbolId == sym.symbolId || other.isMember || other.name != newName) continue;
+					if (!fileMatches(ref.range.file, other.scopeRange.file)) continue;
+					if (posInOrAtEndOfRange(other.scopeRange, ref.range.line, ref.range.col) &&
+					    isPosAtOrAfter(ref.range.line, ref.range.col, other.declRange.line, other.declRange.col)) {
+						res.reason = "Renaming global '" + sym.name + "' to '" + newName + "' would be captured by " + other.kind + " '" + newName + "' at line " + std::to_string(ref.range.line);
+						return res;
+					}
+				}
+			}
+		}
+
 		res.edits.reserve(refs.size());
 		for (const auto &ref : refs) {
 			res.edits.push_back(TextEdit{ref.range, newName});
@@ -388,6 +649,18 @@ struct AnalysisSnapshot {
 		return src.substr(start, end - start);
 	}
 
+	static size_t lineStartOffset(std::string_view src, uint32_t targetLine) noexcept {
+		if (targetLine <= 1) return 0;
+		uint32_t curLine = 1;
+		for (size_t i = 0; i < src.size(); ++i) {
+			if (src[i] == '\n') {
+				++curLine;
+				if (curLine == targetLine) return i + 1;
+			}
+		}
+		return src.size();
+	}
+
 	// Shared helper: convert 1-based Unicode code point column to byte offset in UTF-8 line
 	static size_t resolveCursorByteOffset(std::string_view lineText, uint32_t col) noexcept {
 		uint32_t cp = 1;
@@ -404,6 +677,11 @@ struct AnalysisSnapshot {
 		return cursorByte;
 	}
 
+	static bool isIdentChar(char c) noexcept {
+		unsigned char u = static_cast<unsigned char>(c);
+		return std::isalnum(u) || c == '_';
+	}
+
 	static bool matchesPrefixCI(std::string_view label, std::string_view prefix) noexcept {
 		if (prefix.empty()) return true;
 		if (label.size() < prefix.size()) return false;
@@ -416,7 +694,147 @@ struct AnalysisSnapshot {
 		return true;
 	}
 
-	std::vector<CompletionItem> getCompletions(const std::string &file, uint32_t line, uint32_t col) const {
+	std::shared_ptr<AnalysisSnapshot> buildRecoverySnapshot(const std::string &repairedCode) const;
+
+	const ClassMeta *findClassByName(std::string_view name, const AnalysisSnapshot *extraSnap = nullptr) const {
+		for (const auto &c : symbols.classes) {
+			if (c.name == name) return &c;
+		}
+		for (const auto &c : builtinClasses) {
+			if (c.name == name) return &c;
+		}
+		if (extraSnap) {
+			for (const auto &c : extraSnap->symbols.classes) {
+				if (c.name == name) return &c;
+			}
+			for (const auto &c : extraSnap->builtinClasses) {
+				if (c.name == name) return &c;
+			}
+		}
+		return nullptr;
+	}
+
+	static std::string_view extractBareReceiverBeforeDot(std::string_view lineText, size_t dotStart, size_t &outRecvEnd) noexcept {
+		size_t rEnd = dotStart;
+		while (rEnd > 0 && std::isblank(static_cast<unsigned char>(lineText[rEnd - 1]))) {
+			--rEnd;
+		}
+		outRecvEnd = rEnd;
+		if (rEnd == 0 || !isIdentChar(lineText[rEnd - 1])) return {};
+		size_t rStart = rEnd;
+		while (rStart > 0 && isIdentChar(lineText[rStart - 1])) {
+			--rStart;
+		}
+		size_t beforeIdent = rStart;
+		while (beforeIdent > 0 && std::isblank(static_cast<unsigned char>(lineText[beforeIdent - 1]))) {
+			--beforeIdent;
+		}
+		// If preceded by '.', it's a chained member access, not a bare receiver
+		if (beforeIdent > 0 && lineText[beforeIdent - 1] == '.') return {};
+		return lineText.substr(rStart, rEnd - rStart);
+	}
+
+	static std::string buildRepairedMemberAccessCode(std::string_view src, uint32_t line,
+	                                                 size_t dotStartInLine, size_t cursorByteInLine,
+	                                                 bool hasTrailingMemberIdent) {
+		size_t lStart = lineStartOffset(src, line);
+		size_t cutStart = lStart + dotStartInLine;
+		size_t cutEnd = lStart + cursorByteInLine;
+		// When repairing `a.b¦`, remove `.b` so the receiver `a` stands as a valid expression
+		std::string repaired;
+		repaired.reserve(src.size() + 8);
+		repaired.append(src.data(), cutStart);
+		if (hasTrailingMemberIdent) {
+			// Skip the trailing identifier after cursor (e.g. `K.¦dem(1)` -> keep `K`)
+			size_t skip = cutEnd;
+			while (skip < src.size() && isIdentChar(src[skip])) ++skip;
+			if (skip < src.size() && src[skip] == '(') {
+				int depth = 1;
+				++skip;
+				while (skip < src.size() && depth > 0) {
+					if (src[skip] == '(') ++depth;
+					else if (src[skip] == ')') --depth;
+					++skip;
+				}
+			}
+			cutEnd = skip;
+		}
+		repaired.append(src.data() + cutEnd, src.size() - cutEnd);
+		return ReflectionEngine::autoCloseUnclosedBrackets(repaired);
+	}
+
+	static std::string buildRepairedCallCode(std::string_view src, size_t openParenByte) {
+		std::string repaired;
+		repaired.reserve(openParenByte + 16);
+		repaired.append(src.data(), openParenByte);
+		return ReflectionEngine::autoCloseUnclosedBrackets(repaired);
+	}
+
+	std::string formatMethodSig(std::string_view mName, const FunctionMeta &f) const {
+		std::string sig(mName);
+		sig += '(';
+		for (size_t i = 0; i < f.params.size(); ++i) {
+			if (i > 0) sig += ", ";
+			sig += f.params[i].name + ": " + formatTypeMeta(f.params[i].type);
+		}
+		sig += "): " + formatTypeMeta(f.returnType);
+		return sig;
+	}
+
+	bool isConstructorFunc(const FunctionMeta &f, const ClassMeta &cls, const AnalysisSnapshot *extraSnap = nullptr) const {
+		if (constructorFuncIds.count(f.id)) return true;
+		if (extraSnap && extraSnap->constructorFuncIds.count(f.id)) return true;
+		if (f.name == cls.name) return true;
+		return false;
+	}
+
+	std::vector<CompletionItem> collectClassMemberCompletions(const ClassMeta *cls, std::string_view prefix,
+	                                                          bool wantStatic, const AnalysisSnapshot *extraSnap = nullptr) const {
+		std::vector<CompletionItem> items;
+		if (!cls) return items;
+		HashSet<std::string_view> seenProps;
+		HashSet<std::string_view> seenMethods;
+		HashSet<std::string_view> seenEnumEntries;
+
+		for (const auto &p : cls->properties) {
+			if (p.isStatic != wantStatic) continue;
+			if (matchesPrefixCI(p.name, prefix) && seenProps.insert(p.name).second) {
+				items.push_back(CompletionItem{
+					p.name, "property", formatTypeMeta(p.type), "", p.name, p.isStatic, p.isVal
+				});
+			}
+		}
+		for (const auto &[mName, overloads] : cls->functions) {
+			if (mName.empty() || mName[0] == '.' || overloads.empty()) continue;
+			// Pick first overload matching static/instance & not a constructor
+			const FunctionMeta *chosen = nullptr;
+			for (const auto &f : overloads) {
+				if (isConstructorFunc(f, *cls, extraSnap)) continue;
+				if (f.isStatic != wantStatic) continue;
+				chosen = &f;
+				break;
+			}
+			if (!chosen) continue;
+			if (matchesPrefixCI(mName, prefix) && seenMethods.insert(mName).second) {
+				items.push_back(CompletionItem{
+					mName, "method", formatMethodSig(mName, *chosen), chosen->description, mName, chosen->isStatic, false
+				});
+			}
+		}
+		if (wantStatic) {
+			for (const auto &ev : cls->enumEntries) {
+				if (matchesPrefixCI(ev, prefix) && seenEnumEntries.insert(ev).second) {
+					items.push_back(CompletionItem{
+						ev, "enum_member", cls->name + "." + ev, "", ev, true, false
+					});
+				}
+			}
+		}
+		return items;
+	}
+
+	std::vector<CompletionItem> getCompletions(const std::string &file, uint32_t line, uint32_t col,
+	                                           bool allowRecovery = true) const {
 		std::vector<CompletionItem> items;
 		if (disposed) return items;
 
@@ -424,8 +842,7 @@ struct AnalysisSnapshot {
 		size_t cursorByte = resolveCursorByteOffset(lineText, col);
 
 		size_t prefixStart = cursorByte;
-		while (prefixStart > 0 &&
-		       (std::isalnum(static_cast<unsigned char>(lineText[prefixStart - 1])) || lineText[prefixStart - 1] == '_')) {
+		while (prefixStart > 0 && isIdentChar(lineText[prefixStart - 1])) {
 			--prefixStart;
 		}
 		std::string_view prefix = lineText.substr(prefixStart, cursorByte - prefixStart);
@@ -438,87 +855,101 @@ struct AnalysisSnapshot {
 
 		if (isMemberAccess) {
 			size_t dotPos = beforePrefix - 1;
-			if (dotPos > 0 && lineText[dotPos - 1] == '?') --dotPos;
-			uint32_t recvCol = Lexer::byteOffsetToCol(lineText.data(), static_cast<uint32_t>(dotPos > 0 ? dotPos - 1 : 0));
-			auto recvType = typeAt(file, line, recvCol);
+			size_t dotStart = dotPos;
+			if (dotStart > 0 && lineText[dotStart - 1] == '?') --dotStart;
+
+			size_t recvEnd = dotStart;
+			std::string_view bareRecv = extractBareReceiverBeforeDot(lineText, dotStart, recvEnd);
+
+			// 1. Static receiver check (C): bare identifier not shadowed by a variable matching a class/enum
+			if (!bareRecv.empty() && !hasVariableInScope(file, line, col, bareRecv)) {
+				const ClassMeta *staticCls = findClassByName(bareRecv);
+				if (staticCls) {
+					return collectClassMemberCompletions(staticCls, prefix, true);
+				}
+			}
+
+			// 2. Try resolving instance receiver type on current snapshot
+			uint32_t recvCol = Lexer::byteOffsetToCol(lineText.data(), static_cast<uint32_t>(recvEnd > 0 ? recvEnd - 1 : 0));
+			std::optional<TypeMeta> recvType;
+			std::shared_ptr<AnalysisSnapshot> recoverySnap;
+
+			// If cursor is on a static call like `K.¦dem(1)` where K might be in a repaired copy, check current typeAt carefully
+			if (recvEnd > 0 && ok) {
+				recvType = typeAt(file, line, recvCol);
+			}
+
+			// 3. Recovery for incomplete code (B)
+			if (!recvType.has_value() && allowRecovery && recvEnd > 0) {
+				bool hasTrailingIdent = (cursorByte < lineText.size() && isIdentChar(lineText[cursorByte]));
+				std::string repaired = buildRepairedMemberAccessCode(source, line, dotStart, cursorByte, hasTrailingIdent);
+				recoverySnap = buildRecoverySnapshot(repaired);
+				if (recoverySnap) {
+					if (!bareRecv.empty() && !recoverySnap->hasVariableInScope(file, line, recvCol + 1, bareRecv)) {
+						const ClassMeta *staticCls = findClassByName(bareRecv, recoverySnap.get());
+						if (staticCls) {
+							return collectClassMemberCompletions(staticCls, prefix, true, recoverySnap.get());
+						}
+					}
+					recvType = recoverySnap->typeAt(file, line, recvCol);
+					// Fallback for statements like `return s.` inside an Int function where `s` has a scope type
+					if (!recvType.has_value() && !bareRecv.empty()) {
+						auto rVars = recoverySnap->getVisibleScopeVars(file, line, recvCol + 1);
+						for (const auto *sv : rVars) {
+							if (sv->name == bareRecv && !sv->typeStr.empty() && !(sv->isMember && sv->kind == "method")) {
+								std::string baseType = sv->typeStr;
+								auto lt = baseType.find('<');
+								if (lt != std::string::npos) baseType = baseType.substr(0, lt);
+								if (!baseType.empty() && baseType.back() == '?') baseType.pop_back();
+								TypeMeta tm;
+								tm.name = std::move(baseType);
+								recvType = std::move(tm);
+								break;
+							}
+						}
+					}
+				}
+			}
+
+			if (!recvType.has_value() && recvEnd > 0) {
+				recvType = typeAt(file, line, recvCol);
+			}
+
 			if (!recvType.has_value()) return items;
 
 			std::string_view targetName = recvType->name;
-			HashSet<std::string_view> seenProps;
-			HashSet<std::string_view> seenMethods;
-			HashSet<std::string_view> seenEnumEntries;
-
-			auto addMembersFromClass = [&](const ClassMeta &cls) {
-				for (const auto &p : cls.properties) {
-					if (matchesPrefixCI(p.name, prefix) && seenProps.insert(p.name).second) {
-						items.push_back(CompletionItem{
-							p.name, "property",
-							p.type.name + (p.type.nullable ? "?" : ""),
-							"", p.name, p.isStatic, p.isVal
-						});
-					}
-				}
-				for (const auto &[mName, overloads] : cls.functions) {
-					if (mName.empty() || mName[0] == '.' || overloads.empty()) continue;
-					if (matchesPrefixCI(mName, prefix) && seenMethods.insert(mName).second) {
-						const auto &f = overloads[0];
-						std::string sig = mName + "(";
-						for (size_t i = 0; i < f.params.size(); ++i) {
-							if (i > 0) sig += ", ";
-							sig += f.params[i].name + ": " + f.params[i].type.name + (f.params[i].type.nullable ? "?" : "");
-						}
-						sig += "): " + f.returnType.name + (f.returnType.nullable ? "?" : "");
-						items.push_back(CompletionItem{
-							mName, "method", std::move(sig), f.description, mName, f.isStatic, false
-						});
-					}
-				}
-				for (const auto &ev : cls.enumEntries) {
-					if (matchesPrefixCI(ev, prefix) && seenEnumEntries.insert(ev).second) {
-						items.push_back(CompletionItem{
-							ev, "enum_member", cls.name + "." + ev, "", ev, true, false
-						});
-					}
-				}
-			};
-			for (const auto &cls : symbols.classes) {
-				if (cls.name == targetName) addMembersFromClass(cls);
-			}
-			for (const auto &cls : builtinClasses) {
-				if (cls.name == targetName) addMembersFromClass(cls);
-			}
-			return items;
+			const ClassMeta *targetCls = findClassByName(targetName, recoverySnap.get());
+			if (!targetCls) return items;
+			return collectClassMemberCompletions(targetCls, prefix, false, recoverySnap.get());
 		}
 
+		// Scope completion (D)
 		HashSet<std::string_view> seenVars;
 		HashSet<std::string_view> seenFuncs;
 		HashSet<std::string_view> seenClasses;
 
-		for (const auto &g : symbols.globals) {
-			if (matchesPrefixCI(g.name, prefix) && seenVars.insert(g.name).second) {
+		auto visibleVars = getVisibleScopeVars(file, line, col);
+		for (const auto *sv : visibleVars) {
+			if (!matchesPrefixCI(sv->name, prefix)) continue;
+			if (sv->isMember && sv->kind == "method") {
+				if (seenFuncs.insert(sv->name).second) {
+					items.push_back(CompletionItem{
+						sv->name, "method", sv->typeStr, sv->documentation, sv->name, sv->isStatic, false
+					});
+				}
+			} else if (seenVars.insert(sv->name).second) {
+				std::string itemKind = sv->isMember ? "property" : "variable";
 				items.push_back(CompletionItem{
-					g.name, "variable", g.type.name + (g.type.nullable ? "?" : ""),
-					"", g.name, false, g.isVal
+					sv->name, itemKind, sv->typeStr, sv->documentation, sv->name, sv->isStatic, sv->isVal
 				});
 			}
 		}
-		for (const auto &fn : symbols.functions) {
-			if (fn.range.has_value() && posInOrAtEndOfRange(*fn.range, line, col)) {
-				for (const auto &p : fn.params) {
-					if (matchesPrefixCI(p.name, prefix) && seenVars.insert(p.name).second) {
-						items.push_back(CompletionItem{
-							p.name, "variable", p.type.name + (p.type.nullable ? "?" : ""),
-							"", p.name, false, p.isVal
-						});
-					}
-				}
-			}
-		}
+
 		auto pushFuncs = [&](const std::vector<FunctionMeta> &list) {
 			for (const auto &f : list) {
 				if (matchesPrefixCI(f.name, prefix) && seenFuncs.insert(f.name).second) {
 					items.push_back(CompletionItem{
-						f.name, "function", f.returnType.name, f.description, f.name, false, false
+						f.name, "function", formatTypeMeta(f.returnType), f.description, f.name, false, false
 					});
 				}
 			}
@@ -539,24 +970,71 @@ struct AnalysisSnapshot {
 		return items;
 	}
 
-	SignatureHelpResult getSignatureHelp(const std::string & /*file*/, uint32_t line, uint32_t col) const {
+	static size_t trySkipGenericAngleBrackets(std::string_view src, size_t ltPos, size_t limit) noexcept {
+		// Only treat '<' as generic arg list if preceded by an identifier or '>'
+		size_t prev = ltPos;
+		while (prev > 0 && std::isblank(static_cast<unsigned char>(src[prev - 1]))) --prev;
+		if (prev == 0 || (!isIdentChar(src[prev - 1]) && src[prev - 1] != '>')) return 0;
+
+		int depth = 1;
+		size_t p = ltPos + 1;
+		while (p < limit && depth > 0) {
+			char c = src[p];
+			if (c == '<') {
+				++depth;
+			} else if (c == '>') {
+				--depth;
+			} else if (!(isIdentChar(c) || c == ',' || c == '?' || c == ' ' || c == '\t')) {
+				return 0;
+			}
+			++p;
+		}
+		return (depth == 0) ? p : 0;
+	}
+
+	SignatureHelpResult getSignatureHelp(const std::string &file, uint32_t line, uint32_t col,
+	                                     bool allowRecovery = true) const {
 		SignatureHelpResult res;
-		if (disposed) return res;
+		if (disposed || source.empty()) return res;
 
+		size_t lineStart = lineStartOffset(source, line);
 		std::string_view lineText = extractLineView(source, line);
-		if (lineText.empty()) return res;
+		size_t cursorByte = lineStart + resolveCursorByteOffset(lineText, col);
+		if (cursorByte > source.size()) cursorByte = source.size();
 
-		size_t cursorByte = resolveCursorByteOffset(lineText, col);
-
-		struct CallFrame {
-			size_t openParenPos;
+		struct Frame {
+			char opener; // '(', '[', '{'
+			size_t pos;
 			int commaCount;
 		};
-		std::vector<CallFrame> callStack;
+		std::vector<Frame> stack;
 		bool inString = false;
+		bool inTripleString = false;
+		bool inLineComment = false;
+		bool inBlockComment = false;
 		char quoteChar = 0;
+
 		for (size_t i = 0; i < cursorByte; ++i) {
-			char ch = lineText[i];
+			char ch = source[i];
+			char next = (i + 1 < cursorByte) ? source[i + 1] : '\0';
+			if (inLineComment) {
+				if (ch == '\n') inLineComment = false;
+				continue;
+			}
+			if (inBlockComment) {
+				if (ch == '*' && next == '/') {
+					inBlockComment = false;
+					++i;
+				}
+				continue;
+			}
+			if (inTripleString) {
+				if (ch == '"' && next == '"' && i + 2 < cursorByte && source[i + 2] == '"') {
+					inTripleString = false;
+					i += 2;
+				}
+				continue;
+			}
 			if (inString) {
 				if (ch == '\\' && i + 1 < cursorByte) {
 					++i;
@@ -565,62 +1043,191 @@ struct AnalysisSnapshot {
 				}
 				continue;
 			}
+			if (ch == '/' && next == '/') {
+				inLineComment = true;
+				++i;
+				continue;
+			}
+			if (ch == '/' && next == '*') {
+				inBlockComment = true;
+				++i;
+				continue;
+			}
+			if (ch == '"' && next == '"' && i + 2 < cursorByte && source[i + 2] == '"') {
+				inTripleString = true;
+				i += 2;
+				continue;
+			}
 			if (ch == '"' || ch == '\'') {
 				inString = true;
 				quoteChar = ch;
 				continue;
 			}
-			if (ch == '/' && i + 1 < cursorByte && lineText[i + 1] == '/') {
-				break;
+			if (ch == '<') {
+				size_t after = trySkipGenericAngleBrackets(source, i, cursorByte);
+				if (after > i) {
+					i = after - 1;
+					continue;
+				}
 			}
-			if (ch == '(') {
-				callStack.push_back({i, 0});
-			} else if (ch == ')') {
-				if (!callStack.empty()) callStack.pop_back();
+			if (ch == '(' || ch == '[' || ch == '{') {
+				stack.push_back({ch, i, 0});
+			} else if (ch == ')' || ch == ']' || ch == '}') {
+				char want = (ch == ')') ? '(' : ((ch == ']') ? '[' : '{');
+				if (!stack.empty() && stack.back().opener == want) {
+					stack.pop_back();
+				}
 			} else if (ch == ',') {
-				if (!callStack.empty()) ++callStack.back().commaCount;
+				if (!stack.empty() && stack.back().opener == '(') {
+					++stack.back().commaCount;
+				}
 			}
 		}
-		if (callStack.empty()) return res;
 
-		size_t openParenPos = callStack.back().openParenPos;
-		int commaCount = callStack.back().commaCount;
+		// Find innermost enclosing '(' frame
+		int callIdx = -1;
+		for (int idx = static_cast<int>(stack.size()) - 1; idx >= 0; --idx) {
+			if (stack[idx].opener == '(') {
+				callIdx = idx;
+				break;
+			}
+		}
+		if (callIdx < 0) return res;
 
+		size_t openParenPos = stack[callIdx].pos;
+		int commaCount = stack[callIdx].commaCount;
+
+		// Find callee name before '('
 		size_t nameEnd = openParenPos;
-		while (nameEnd > 0 && std::isblank(static_cast<unsigned char>(lineText[nameEnd - 1]))) {
+		while (nameEnd > 0 && (std::isblank(static_cast<unsigned char>(source[nameEnd - 1])) ||
+		                       source[nameEnd - 1] == '\n' || source[nameEnd - 1] == '\r')) {
 			--nameEnd;
 		}
 		size_t nameStart = nameEnd;
-		while (nameStart > 0 &&
-		       (std::isalnum(static_cast<unsigned char>(lineText[nameStart - 1])) || lineText[nameStart - 1] == '_')) {
+		while (nameStart > 0 && isIdentChar(source[nameStart - 1])) {
 			--nameStart;
 		}
 		if (nameStart == nameEnd) return res;
-		std::string_view funcName = lineText.substr(nameStart, nameEnd - nameStart);
+		std::string_view funcName = std::string_view(source).substr(nameStart, nameEnd - nameStart);
 
-		auto pushMatching = [&](const std::vector<FunctionMeta> &list) {
-			for (const auto &f : list) {
-				if (f.name != funcName) continue;
-				SignatureInfo si;
-				si.documentation = f.description;
-				si.returnType = f.returnType.name + (f.returnType.nullable ? "?" : "");
-				std::string label = f.name + "(";
-				si.parameters.reserve(f.params.size());
-				for (size_t i = 0; i < f.params.size(); ++i) {
-					if (i > 0) label += ", ";
-					std::string pType = f.params[i].type.name + (f.params[i].type.nullable ? "?" : "");
-					std::string pLabel = f.params[i].name + ": " + pType;
-					label += pLabel;
-					si.parameters.push_back(SignatureParameterInfo{std::move(pLabel), std::move(pType), f.params[i].hasDefault});
-				}
-				label += "): " + si.returnType;
-				si.label = std::move(label);
-				res.signatures.push_back(std::move(si));
+		// Check if callee is preceded by '.' or '?.'
+		size_t beforeName = nameStart;
+		while (beforeName > 0 && std::isblank(static_cast<unsigned char>(source[beforeName - 1]))) {
+			--beforeName;
+		}
+		bool isMemberCall = (beforeName > 0 && source[beforeName - 1] == '.');
+
+		HashSet<uint32_t> seenFuncIds;
+		auto appendSignature = [&](const FunctionMeta &f) {
+			if (!seenFuncIds.insert(f.id).second) return;
+			SignatureInfo si;
+			si.documentation = f.description;
+			si.returnType = formatTypeMeta(f.returnType);
+			std::string label = f.name + "(";
+			si.parameters.reserve(f.params.size());
+			for (size_t i = 0; i < f.params.size(); ++i) {
+				if (i > 0) label += ", ";
+				std::string pType = formatTypeMeta(f.params[i].type);
+				std::string pLabel = f.params[i].name + ": " + pType;
+				label += pLabel;
+				si.parameters.push_back(SignatureParameterInfo{std::move(pLabel), std::move(pType), f.params[i].hasDefault});
 			}
+			label += "): " + si.returnType;
+			si.label = std::move(label);
+			res.signatures.push_back(std::move(si));
 		};
 
-		pushMatching(symbols.functions);
-		pushMatching(builtinFunctions);
+		if (isMemberCall) {
+			size_t dotStart = beforeName - 1;
+			if (dotStart > 0 && source[dotStart - 1] == '?') --dotStart;
+
+			// Locate the line and column of the receiver end
+			uint32_t recvLine = 1;
+			size_t recvLineStart = 0;
+			for (size_t i = 0; i < dotStart; ++i) {
+				if (source[i] == '\n') {
+					++recvLine;
+					recvLineStart = i + 1;
+				}
+			}
+			std::string_view recvLineView = extractLineView(source, recvLine);
+			size_t recvDotInLine = dotStart - recvLineStart;
+			size_t recvEndInLine = recvDotInLine;
+			std::string_view bareRecv = extractBareReceiverBeforeDot(recvLineView, recvDotInLine, recvEndInLine);
+
+			uint32_t recvCol = Lexer::byteOffsetToCol(recvLineView.data(), static_cast<uint32_t>(recvEndInLine > 0 ? recvEndInLine - 1 : 0));
+
+			// Static class receiver check
+			if (!bareRecv.empty() && !hasVariableInScope(file, recvLine, recvCol + 1, bareRecv)) {
+				const ClassMeta *staticCls = findClassByName(bareRecv);
+				if (staticCls) {
+					auto it = staticCls->functions.find(std::string(funcName));
+					if (it != staticCls->functions.end()) {
+						for (const auto &f : it->second) {
+							if (f.isStatic && !isConstructorFunc(f, *staticCls)) {
+								appendSignature(f);
+							}
+						}
+					}
+					if (!res.signatures.empty()) {
+						res.activeParameter = static_cast<uint32_t>(commaCount);
+						return res;
+					}
+				}
+			}
+
+			// Instance receiver type lookup (with recovery if unfinished)
+			std::optional<TypeMeta> recvType;
+			std::shared_ptr<AnalysisSnapshot> recoverySnap;
+			if (recvEndInLine > 0 && ok) {
+				recvType = typeAt(file, recvLine, recvCol);
+			}
+			if (!recvType.has_value() && allowRecovery && recvEndInLine > 0) {
+				std::string repaired = buildRepairedCallCode(source, dotStart);
+				recoverySnap = buildRecoverySnapshot(repaired);
+				if (recoverySnap) {
+					recvType = recoverySnap->typeAt(file, recvLine, recvCol);
+				}
+			}
+			if (!recvType.has_value() && recvEndInLine > 0) {
+				recvType = typeAt(file, recvLine, recvCol);
+			}
+			if (recvType.has_value()) {
+				const ClassMeta *cls = findClassByName(recvType->name, recoverySnap.get());
+				if (cls) {
+					auto it = cls->functions.find(std::string(funcName));
+					if (it != cls->functions.end()) {
+						for (const auto &f : it->second) {
+							if (!f.isStatic && !isConstructorFunc(f, *cls, recoverySnap.get())) {
+								appendSignature(f);
+							}
+						}
+					}
+				}
+			}
+			res.activeParameter = static_cast<uint32_t>(commaCount);
+			return res;
+		}
+
+		// Top-level function call (deduplicated across symbols.functions and builtinFunctions)
+		for (const auto &f : symbols.functions) {
+			if (f.name == funcName) appendSignature(f);
+		}
+		for (const auto &f : builtinFunctions) {
+			if (f.name == funcName) appendSignature(f);
+		}
+		// Constructor call (e.g. P(1, 2))
+		if (res.signatures.empty()) {
+			const ClassMeta *cls = findClassByName(funcName);
+			if (cls) {
+				auto it = cls->functions.find(cls->name);
+				if (it != cls->functions.end()) {
+					for (const auto &f : it->second) {
+						appendSignature(f);
+					}
+				}
+			}
+		}
 		res.activeParameter = static_cast<uint32_t>(commaCount);
 		return res;
 	}
@@ -639,23 +1246,39 @@ class LanguageIntelligenceEngine {
 		return r;
 	}
 
+	static SourceRange makeRangeExclusive(const std::string &file, uint32_t line, uint32_t col,
+	                                      uint32_t endLine, uint32_t endColExclusive) {
+		SourceRange r;
+		r.file = file;
+		r.line = line > 0 ? line : 1;
+		r.col = col > 0 ? col : 1;
+		r.endLine = endLine > 0 ? endLine : r.line;
+		r.endCol = endColExclusive > r.col ? endColExclusive : (r.col + 1);
+		return r;
+	}
+
 	static SourceRange makeSelectionFromToken(const ACompiler &compiler, uint32_t tokenIndex,
 	                                          const std::string &fallbackFile, uint32_t fallbackLine,
 	                                          uint32_t fallbackCol, std::string_view name) {
 		if (tokenIndex < compiler.parserContext.tokens.size()) {
 			uint32_t resolvedIdx = tokenIndex;
 			// Advance past leading keywords like `fun` or `@override` to match the symbol name token
-			for (uint32_t offset = 0; offset < 4 && tokenIndex + offset < compiler.parserContext.tokens.size(); ++offset) {
+			for (uint32_t offset = 0; offset < 8 && tokenIndex + offset < compiler.parserContext.tokens.size(); ++offset) {
 				const auto &cand = compiler.parserContext.tokens[tokenIndex + offset];
 				if (cand.type == Lexer::TokenType::IDENTIFIER &&
 				    cand.indexData < compiler.parserContext.lexerString.size() &&
-				    compiler.parserContext.lexerString[cand.indexData] == name) {
+				    compiler.parserContext.lexerString[cand.indexData] == name &&
+				    (fallbackLine == 0 || cand.line == fallbackLine) &&
+				    (fallbackCol == 0 || cand.col >= fallbackCol)) {
 					resolvedIdx = tokenIndex + offset;
 					break;
 				}
 			}
 			const auto &tok = compiler.parserContext.tokens[resolvedIdx];
-			if (tok.line > 0 && tok.col > 0) {
+			bool tokMatchesName = (tok.type == Lexer::TokenType::IDENTIFIER &&
+			                       tok.indexData < compiler.parserContext.lexerString.size() &&
+			                       compiler.parserContext.lexerString[tok.indexData] == name);
+			if (tok.line > 0 && tok.col > 0 && (tokMatchesName || fallbackCol == 0)) {
 				SourceRange r;
 				r.file = fallbackFile;
 				r.line = tok.line;
@@ -678,19 +1301,184 @@ class LanguageIntelligenceEngine {
 		std::string sig = "fun " + f.name + "(";
 		for (size_t i = 0; i < f.params.size(); ++i) {
 			if (i > 0) sig += ", ";
-			sig += f.params[i].name + ": " + f.params[i].type.name + (f.params[i].type.nullable ? "?" : "");
+			sig += f.params[i].name + ": " + formatTypeMeta(f.params[i].type);
 		}
-		sig += "): " + f.returnType.name + (f.returnType.nullable ? "?" : "");
+		sig += "): " + formatTypeMeta(f.returnType);
 		return sig;
+	}
+
+	static SourceRange blockToRange(const std::string &file, const BlockNode &block, const SourceRange &fallback) {
+		if (block.line > 0 && block.endLine > 0) {
+			SourceRange r;
+			r.file = file;
+			r.line = block.line;
+			r.col = block.col > 0 ? block.col : 1;
+			r.endLine = block.endLine;
+			r.endCol = block.endCol > 0 ? block.endCol : 100000;
+			return r;
+		}
+		return fallback;
+	}
+
+	static void collectScopeVarsInBlock(const ACompiler &compiler,
+	                                    const std::string &file,
+	                                    const BlockNode &block,
+	                                    const SourceRange &blockRange,
+	                                    uint32_t depth,
+	                                    const HashMap<const void *, std::string> &declIdMap,
+	                                    std::vector<ScopeVarEntry> &out) {
+		auto pushDecl = [&](DeclarationNode *decl, const char *defaultKind, const SourceRange &scopeR, uint32_t d, bool allowGlobal = false) {
+			if (!decl || (!allowGlobal && decl->isGlobal)) return;
+			std::string name = ReflectionEngine::getDeclName(compiler, decl);
+			if (name.empty() || name == "this" || name[0] == '.') return;
+			auto itId = declIdMap.find(decl);
+			std::string symId = (itId != declIdMap.end()) ? itId->second : ("local:" + file + ":" + name + ":" + std::to_string(decl->line) + ":" + std::to_string(decl->col));
+			std::string typeStr;
+			if (ReflectionEngine::hasResolvedType(compiler, decl)) {
+				auto tm = decl->classDeclaration
+				              ? ReflectionEngine::buildTypeMeta<NativeReflectionAdapter>(compiler, decl->classDeclaration)
+				              : ReflectionEngine::buildTypeMetaFromClassId<NativeReflectionAdapter>(compiler, decl->classId, decl->nullable);
+				typeStr = formatTypeMeta(tm);
+			}
+			SourceRange dRange = makeRange(file, decl->line, decl->col, decl->line,
+			                               decl->col + static_cast<uint32_t>(name.size() - 1));
+			out.push_back(ScopeVarEntry{
+				std::move(symId), std::move(name), defaultKind, std::move(typeStr), "", "",
+				dRange, scopeR, false, decl->isVal, false, false, d
+			});
+		};
+
+		for (auto *stmt : block.nodes) {
+			if (!stmt) continue;
+			switch (stmt->kind) {
+				case NodeType::DECLARATION: {
+					pushDecl(static_cast<DeclarationNode *>(stmt), "local", blockRange, depth);
+					break;
+				}
+				case NodeType::SET: {
+					auto *sn = static_cast<SetNode *>(stmt);
+					if (sn->detach && sn->detach->kind == NodeType::VAR) {
+						auto *vn = static_cast<VarNode *>(sn->detach);
+						if (vn->declaration) {
+							pushDecl(vn->declaration, "local", blockRange, depth);
+						}
+					}
+					break;
+				}
+				case NodeType::DESTRUCTURE: {
+					auto *dn = static_cast<DestructureNode *>(stmt);
+					for (auto *t : dn->targets) {
+						if (t) pushDecl(t, "local", blockRange, depth);
+					}
+					break;
+				}
+				case NodeType::FOR: {
+					auto *fn = static_cast<ForNode *>(stmt);
+					SourceRange fRange = blockToRange(file, fn->body,
+					                                  makeRange(file, fn->line, fn->col > 0 ? fn->col : 1,
+					                                            fn->endLine > 0 ? fn->endLine : fn->line,
+					                                            fn->endCol > 0 ? fn->endCol : 100000));
+					if (fn->detach && fn->detach->declaration) {
+						pushDecl(fn->detach->declaration, "local", fRange, depth + 1);
+					}
+					if (fn->detachValue && fn->detachValue->declaration) {
+						pushDecl(fn->detachValue->declaration, "local", fRange, depth + 1);
+					}
+					for (auto *dt : fn->destructureTargets) {
+						if (dt) pushDecl(dt, "local", fRange, depth + 1);
+					}
+					collectScopeVarsInBlock(compiler, file, fn->body, fRange, depth + 1, declIdMap, out);
+					break;
+				}
+				case NodeType::IF: {
+					auto *ifn = static_cast<IfNode *>(stmt);
+					SourceRange tRange = blockToRange(file, ifn->ifTrue, blockRange);
+					collectScopeVarsInBlock(compiler, file, ifn->ifTrue, tRange, depth + 1, declIdMap, out);
+					if (ifn->ifFalse) {
+						SourceRange fRange = blockToRange(file, *ifn->ifFalse, blockRange);
+						collectScopeVarsInBlock(compiler, file, *ifn->ifFalse, fRange, depth + 1, declIdMap, out);
+					}
+					break;
+				}
+				case NodeType::WHILE: {
+					auto *wh = static_cast<WhileNode *>(stmt);
+					SourceRange wRange = blockToRange(file, wh->body, blockRange);
+					collectScopeVarsInBlock(compiler, file, wh->body, wRange, depth + 1, declIdMap, out);
+					break;
+				}
+				case NodeType::BLOCK: {
+					auto *bn = static_cast<BlockNode *>(stmt);
+					SourceRange bRange = blockToRange(file, *bn, blockRange);
+					collectScopeVarsInBlock(compiler, file, *bn, bRange, depth + 1, declIdMap, out);
+					break;
+				}
+				case NodeType::TRY_CATCH: {
+					auto *tcn = static_cast<TryCatchNode *>(stmt);
+					SourceRange tFallback = blockRange;
+					if (tcn->line > 0 && tcn->endLine > 0) {
+						tFallback = makeRange(file, tcn->line, tcn->col > 0 ? tcn->col : 1,
+						                      tcn->endLine, tcn->endCol > 0 ? tcn->endCol : 100000);
+					}
+					SourceRange trRange = blockToRange(file, tcn->body, tFallback);
+					collectScopeVarsInBlock(compiler, file, tcn->body, trRange, depth + 1, declIdMap, out);
+					for (const auto &clause : tcn->catchClauses) {
+						SourceRange cRange = blockToRange(file, clause.body, tFallback);
+						if (clause.exceptionDeclaration) {
+							pushDecl(clause.exceptionDeclaration, "local", cRange, depth + 1, true);
+						}
+						collectScopeVarsInBlock(compiler, file, clause.body, cRange, depth + 1, declIdMap, out);
+					}
+					if (!tcn->catchBody.nodes.empty()) {
+						SourceRange cRange = blockToRange(file, tcn->catchBody, tFallback);
+						collectScopeVarsInBlock(compiler, file, tcn->catchBody, cRange, depth + 1, declIdMap, out);
+					}
+					if (!tcn->finallyBody.nodes.empty()) {
+						SourceRange fRange = blockToRange(file, tcn->finallyBody, tFallback);
+						collectScopeVarsInBlock(compiler, file, tcn->finallyBody, fRange, depth + 1, declIdMap, out);
+					}
+					break;
+				}
+				default:
+					break;
+			}
+		}
 	}
 
 	static std::shared_ptr<AnalysisSnapshot> analyze(ACompiler &compiler,
 	                                                 const std::string &filePath,
 	                                                 const std::string &code) {
+		return analyzeInternal(compiler, filePath, code, nullptr);
+	}
+
+	static std::shared_ptr<AnalysisSnapshot> analyzeInternal(ACompiler &compiler,
+	                                                         const std::string &filePath,
+	                                                         const std::string &code,
+	                                                         const HashSet<std::string> *userProjectFiles) {
 		auto snap = std::make_shared<AnalysisSnapshot>();
 		std::string virtualPath = filePath.empty() ? "input.al" : filePath;
 		snap->filePath = virtualPath;
 		snap->source = code;
+
+		// Save compiler config and registered library headers for isolated recovery
+		snap->recoveryConfig.strictMode = compiler.getStrictMode();
+		snap->recoveryConfig.showWarnings = compiler.getShowWarnings();
+		snap->recoveryConfig.autoCloseBracketsOnEof = compiler.getAutoCloseBracketsOnEof();
+		snap->recoveryConfig.allowImplicitVarDeclaration = compiler.getAllowImplicitVarDeclaration();
+		for (size_t i = compiler.standardLibraryCount; i < compiler.builtInLibraries.size(); ++i) {
+			const auto &lib = compiler.builtInLibraries[i];
+			if (!lib || lib->rawData.empty()) continue;
+			RecoveredLibInfo info;
+			info.path = lib->path;
+			info.rawData = lib->rawData;
+			info.flags = lib->flags;
+			snap->recoveredLibs.push_back(std::move(info));
+		}
+		for (const auto &[path, lib] : compiler.autoImportMap) {
+			auto it = compiler.builtInLibrariesMap.find(path);
+			if (it != compiler.builtInLibrariesMap.end() && it->second < compiler.standardLibraryCount) {
+				snap->standardAutoImports.push_back(path);
+			}
+		}
 
 		StreamSilencer silencer;
 		compiler.parserContext.suppressErrorOutput = true;
@@ -734,29 +1522,55 @@ class LanguageIntelligenceEngine {
 			return (mode && !mode->path.empty()) ? mode->path : virtualPath;
 		};
 		auto isBuiltinLibrary = [&](const std::string &path) -> bool {
-			return !path.empty() && (path == "stdlib" || compiler.builtInLibrariesMap.find(path) != compiler.builtInLibrariesMap.end());
+			if (path.empty()) return false;
+			if (path == "stdlib") return true;
+			if (userProjectFiles && userProjectFiles->find(path) != userProjectFiles->end()) return false;
+			return compiler.builtInLibrariesMap.find(path) != compiler.builtInLibrariesMap.end();
 		};
 
-		// 2. Register built-in symbols for Go to Definition
+		// 2. Register built-in symbols (classes, their methods/static methods, and top-level functions) for Go to Definition (F)
 		for (const auto &cls : snap->builtinClasses) {
+			std::string clsMod = cls.library.empty() ? "stdlib" : cls.library;
 			std::string symId = "class:builtin:" + cls.name;
 			classIdMap[cls.classId] = symId;
 			snap->symbolTable[symId] = SymbolLocation{
 				symId, cls.name, cls.enumEntries.empty() ? "class" : "enum",
-				cls.library.empty() ? "stdlib" : cls.library, "", "", cls.description, true,
+				clsMod, "", "", cls.description, true,
 				std::nullopt, std::nullopt
 			};
+			for (const auto &[mName, overloads] : cls.functions) {
+				for (const auto &fn : overloads) {
+					if (funcIdMap.find(fn.id) != funcIdMap.end()) continue;
+					std::string mSymId = "method:builtin:" + cls.name + ":" + fn.name + ":" + std::to_string(fn.id);
+					funcIdMap[fn.id] = mSymId;
+					snap->symbolTable[mSymId] = SymbolLocation{
+						mSymId, fn.name, "method",
+						clsMod, formatTypeMeta(fn.returnType),
+						buildFunctionSignature(fn), fn.description, true,
+						std::nullopt, std::nullopt
+					};
+				}
+			}
 		}
 		for (const auto &fn : snap->builtinFunctions) {
 			std::string symId = "func:builtin:" + fn.name + ":" + std::to_string(fn.id);
-			funcIdMap[fn.id] = symId;
+			if (funcIdMap.find(fn.id) == funcIdMap.end()) {
+				funcIdMap[fn.id] = symId;
+			}
 			snap->symbolTable[symId] = SymbolLocation{
 				symId, fn.name, "function",
-				fn.library.empty() ? "stdlib" : fn.library, fn.returnType.name,
+				fn.library.empty() ? "stdlib" : fn.library, formatTypeMeta(fn.returnType),
 				buildFunctionSignature(fn), fn.description, true,
 				std::nullopt, std::nullopt
 			};
 		}
+
+		// File range for globals
+		uint32_t maxLine = 1;
+		for (char c : code) {
+			if (c == '\n') ++maxLine;
+		}
+		SourceRange fileRange{virtualPath, 1, 1, maxLine + 1, 100000};
 
 		// 3. Collect user/imported Classes, properties, and methods
 		HashSet<ClassId> seenClasses;
@@ -777,9 +1591,42 @@ class LanguageIntelligenceEngine {
 			cm.kind = isEnum ? "enum" : "class";
 			cm.module = cFile;
 			cm.symbolId = "class:" + cFile + ":" + cm.name + ":" + std::to_string(cNode->line) + ":" + std::to_string(cNode->col);
-			cm.range = makeRange(cFile, cNode->line, cNode->col, cNode->endLine, cNode->endCol);
-			cm.selectionRange = makeRange(cFile, cNode->line, cNode->col, cNode->line,
-			                              cNode->col + static_cast<uint32_t>(cm.name.empty() ? 0 : cm.name.size() - 1));
+			uint32_t classEndLine = cNode->endLine > 0 ? cNode->endLine : (cNode->body.endLine > 0 ? cNode->body.endLine : cNode->line);
+			if (cNode->body.endLine > classEndLine) classEndLine = cNode->body.endLine;
+			for (auto *mDecl : cInfo->member) {
+				if (mDecl && mDecl->line > classEndLine) classEndLine = mDecl->line;
+				if (mDecl && mDecl->endLine > classEndLine) classEndLine = mDecl->endLine;
+			}
+			for (const auto &[mName, overloads] : cm.functions) {
+				for (const auto &fm : overloads) {
+					if (fm.id < compiler.parserContext.functionInfo.size() && compiler.parserContext.functionInfo[fm.id]) {
+						auto *fi = compiler.parserContext.functionInfo[fm.id];
+						if (fi->body.endLine > classEndLine) classEndLine = fi->body.endLine;
+					}
+				}
+			}
+			if (cInfo->primaryConstructor) {
+				snap->constructorFuncIds.insert(cInfo->primaryConstructor->funcId);
+				funcIdMap[cInfo->primaryConstructor->funcId] = cm.symbolId;
+				if (cInfo->primaryConstructor->endLine > classEndLine) classEndLine = cInfo->primaryConstructor->endLine;
+			}
+			for (auto *secCtor : cInfo->secondaryConstructor) {
+				if (!secCtor) continue;
+				snap->constructorFuncIds.insert(secCtor->funcId);
+				funcIdMap[secCtor->funcId] = cm.symbolId;
+				if (secCtor->endLine > classEndLine) classEndLine = secCtor->endLine;
+			}
+			cm.range = makeRange(cFile, cNode->line, cNode->col, classEndLine,
+			                     cNode->endCol > 0 ? cNode->endCol : 100000);
+			// Use exact class/enum name token position (A1)
+			if (cNode->nameLine > 0 && cNode->nameCol > 0) {
+				cm.selectionRange = makeRangeExclusive(cFile, cNode->nameLine, cNode->nameCol,
+				                                       cNode->nameEndLine > 0 ? cNode->nameEndLine : cNode->nameLine,
+				                                       cNode->nameEndCol);
+			} else {
+				cm.selectionRange = makeRange(cFile, cNode->line, cNode->col, cNode->line,
+				                              cNode->col + static_cast<uint32_t>(cm.name.empty() ? 0 : cm.name.size() - 1));
+			}
 			classIdMap[cid] = cm.symbolId;
 
 			snap->symbolTable[cm.symbolId] = SymbolLocation{
@@ -789,6 +1636,7 @@ class LanguageIntelligenceEngine {
 				snap->occurrences.push_back({cm.symbolId, *cm.selectionRange, RefKind::Declaration});
 			}
 
+			SourceRange classScopeRange{cFile, cNode->line, 1, classEndLine, 100000};
 			cm.properties.clear();
 			HashSet<std::string_view> seenProps;
 			for (auto *mDecl : cInfo->member) {
@@ -817,16 +1665,31 @@ class LanguageIntelligenceEngine {
 				vm.selectionRange = makeRange(vm.module, mDecl->line, mDecl->col, mDecl->line,
 				                              mDecl->col + static_cast<uint32_t>(pName.empty() ? 0 : pName.size() - 1));
 
+				std::string pTypeStr = formatTypeMeta(vm.type);
 				snap->symbolTable[pId] = SymbolLocation{
-					pId, pName, "property", vm.module,
-					vm.type.name + (vm.type.nullable ? "?" : ""), "", "", false, vm.range, vm.selectionRange
+					pId, pName, "property", vm.module, pTypeStr, "", "", false, vm.range, vm.selectionRange
 				};
 				snap->occurrences.push_back({pId, *vm.selectionRange, RefKind::Declaration});
+				snap->scopeVars.push_back(ScopeVarEntry{
+					pId, pName, "property", pTypeStr, "", cm.symbolId,
+					*vm.selectionRange, classScopeRange, vm.isStatic, vm.isVal, true, false, 1
+				});
 				cm.properties.push_back(std::move(vm));
 			}
 
 			for (auto &[mName, overloads] : cm.functions) {
 				for (auto &fm : overloads) {
+					Function *vmFunc = (fm.id < compiler.vm.data.functions.size()) ? compiler.vm.data.functions[fm.id] : nullptr;
+					bool isCtor = (vmFunc && (vmFunc->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR));
+					if (isCtor) {
+						snap->constructorFuncIds.insert(fm.id);
+						// Map constructor calls directly to the owning class symbol (A1);
+						// do not let a subclass overwrite an inherited base constructor ID.
+						if (funcIdMap.find(fm.id) == funcIdMap.end()) {
+							funcIdMap[fm.id] = cm.symbolId;
+						}
+						continue;
+					}
 					fm.kind = "method";
 					fm.module = cFile;
 					fm.parentId = cm.symbolId;
@@ -840,14 +1703,54 @@ class LanguageIntelligenceEngine {
 						if (fInfo->tokenIndex < compiler.parserContext.tokens.size()) {
 							fm.selectionRange = makeSelectionFromToken(compiler, fInfo->tokenIndex, cFile, cNode->line, cNode->col, fm.name);
 						}
+						// Method parameters & body locals (D)
+						SourceRange mScope = fm.range.has_value() ? *fm.range : classScopeRange;
+						if (fInfo->parameter) {
+							size_t startPi = (!fm.isStatic && !fInfo->parameter->parameters.empty() &&
+							                  fInfo->parameter->parameters[0] &&
+							                  (fInfo->parameter->parameters[0]->name == "this" ||
+							                   fInfo->parameter->parameters[0]->baseName == lexerIdthis))
+							                     ? 1
+							                     : 0;
+							for (size_t pi = startPi; pi < fInfo->parameter->parameters.size(); ++pi) {
+								auto *pDecl = fInfo->parameter->parameters[pi];
+								if (!pDecl) continue;
+								std::string pName = ReflectionEngine::getDeclName(compiler, pDecl);
+								if (pName.empty() || pName == "this" || pName[0] == '.') continue;
+								std::string pId = "param:" + fm.symbolId + ":" + pName + ":" + std::to_string(pDecl->line) + ":" + std::to_string(pDecl->col);
+								declIdMap[pDecl] = pId;
+								auto pTypeMeta = pDecl->classDeclaration
+								                     ? ReflectionEngine::buildTypeMeta<NativeReflectionAdapter>(compiler, pDecl->classDeclaration)
+								                     : ReflectionEngine::buildTypeMetaFromClassId<NativeReflectionAdapter>(compiler, pDecl->classId, pDecl->nullable);
+								std::string pTypeStr = formatTypeMeta(pTypeMeta);
+								SourceRange pRange = makeRange(cFile, pDecl->line, pDecl->col, pDecl->endLine, pDecl->endCol);
+								SourceRange pSel = makeRange(cFile, pDecl->line, pDecl->col, pDecl->line,
+								                             pDecl->col + static_cast<uint32_t>(pName.size() - 1));
+								snap->symbolTable[pId] = SymbolLocation{
+									pId, pName, "parameter", cFile, pTypeStr, "", "", false, pRange, pSel
+								};
+								snap->occurrences.push_back({pId, pSel, RefKind::Declaration});
+								snap->scopeVars.push_back(ScopeVarEntry{
+									pId, pName, "parameter", pTypeStr, "", fm.symbolId,
+									pSel, mScope, false, pDecl->isVal, false, fm.isStatic, 2
+								});
+							}
+						}
+						collectScopeVarsInBlock(compiler, cFile, fInfo->body, mScope, 2, declIdMap, snap->scopeVars);
 					}
+					std::string sig = buildFunctionSignature(fm);
 					snap->symbolTable[fm.symbolId] = SymbolLocation{
-						fm.symbolId, fm.name, "method", cFile, fm.returnType.name,
-						buildFunctionSignature(fm), fm.description, false, fm.range, fm.selectionRange
+						fm.symbolId, fm.name, "method", cFile, formatTypeMeta(fm.returnType),
+						sig, fm.description, false, fm.range, fm.selectionRange
 					};
 					if (fm.selectionRange.has_value()) {
 						snap->occurrences.push_back({fm.symbolId, *fm.selectionRange, RefKind::Declaration});
 					}
+					snap->scopeVars.push_back(ScopeVarEntry{
+						fm.symbolId, fm.name, "method", sig, fm.description, cm.symbolId,
+						fm.selectionRange.has_value() ? *fm.selectionRange : classScopeRange,
+						classScopeRange, fm.isStatic, false, true, false, 1
+					});
 				}
 			}
 
@@ -882,6 +1785,7 @@ class LanguageIntelligenceEngine {
 			if (fid < compiler.parserContext.functionInfo.size() && compiler.parserContext.functionInfo[fid]) {
 				auto *fInfo = compiler.parserContext.functionInfo[fid];
 				fm.selectionRange = makeSelectionFromToken(compiler, fInfo->tokenIndex, fFile, fNode->line, fNode->col, fName);
+				SourceRange fScope = blockToRange(fFile, fInfo->body, fm.range.has_value() ? *fm.range : fileRange);
 				if (fInfo->parameter) {
 					for (size_t pi = 0; pi < fInfo->parameter->parameters.size() && pi < fm.params.size(); ++pi) {
 						auto *pDecl = fInfo->parameter->parameters[pi];
@@ -896,17 +1800,21 @@ class LanguageIntelligenceEngine {
 						fm.params[pi].range = makeRange(fFile, pDecl->line, pDecl->col, pDecl->endLine, pDecl->endCol);
 						fm.params[pi].selectionRange = makeRange(fFile, pDecl->line, pDecl->col, pDecl->line,
 						                                         pDecl->col + static_cast<uint32_t>(pName.empty() ? 0 : pName.size() - 1));
+						std::string pTypeStr = formatTypeMeta(fm.params[pi].type);
 						snap->symbolTable[pId] = SymbolLocation{
-							pId, pName, "parameter", fFile,
-							fm.params[pi].type.name + (fm.params[pi].type.nullable ? "?" : ""),
-							"", "", false, fm.params[pi].range, fm.params[pi].selectionRange
+							pId, pName, "parameter", fFile, pTypeStr, "", "", false, fm.params[pi].range, fm.params[pi].selectionRange
 						};
 						snap->occurrences.push_back({pId, *fm.params[pi].selectionRange, RefKind::Declaration});
+						snap->scopeVars.push_back(ScopeVarEntry{
+							pId, pName, "parameter", pTypeStr, "", fm.symbolId,
+							*fm.params[pi].selectionRange, fScope, false, pDecl->isVal, false, false, 1
+						});
 					}
 				}
+				collectScopeVarsInBlock(compiler, fFile, fInfo->body, fScope, 1, declIdMap, snap->scopeVars);
 			}
 			snap->symbolTable[fm.symbolId] = SymbolLocation{
-				fm.symbolId, fName, "function", fFile, fm.returnType.name,
+				fm.symbolId, fName, "function", fFile, formatTypeMeta(fm.returnType),
 				buildFunctionSignature(fm), fm.description, false, fm.range, fm.selectionRange
 			};
 			if (fm.selectionRange.has_value()) {
@@ -917,7 +1825,7 @@ class LanguageIntelligenceEngine {
 			}
 		}
 
-		// 5. Collect Global Variables
+		// 5. Collect Global Variables & top-level block scopes
 		if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size()) {
 			auto *mainInfo = compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId];
 			if (mainInfo && !mainInfo->scopes.scopes.empty()) {
@@ -948,17 +1856,63 @@ class LanguageIntelligenceEngine {
 					vm.selectionRange = makeRange(gFile, decl->line, decl->col, decl->line,
 					                              decl->col + static_cast<uint32_t>(vName.empty() ? 0 : vName.size() - 1));
 
+					std::string gTypeStr = formatTypeMeta(vm.type);
 					snap->symbolTable[gId] = SymbolLocation{
-						gId, vName, vm.kind, gFile,
-						vm.type.name + (vm.type.nullable ? "?" : ""),
-						"", "", false, vm.range, vm.selectionRange
+						gId, vName, vm.kind, gFile, gTypeStr, "", "", false, vm.range, vm.selectionRange
 					};
 					snap->occurrences.push_back({gId, *vm.selectionRange, RefKind::Declaration});
+					snap->scopeVars.push_back(ScopeVarEntry{
+						gId, vName, vm.kind, gTypeStr, "", "",
+						*vm.selectionRange, fileRange, false, vm.isVal, false, false, 0
+					});
 					if (gFile == virtualPath) {
 						snap->symbols.globals.push_back(std::move(vm));
 					}
 				}
 			}
+			if (mainInfo) {
+				collectScopeVarsInBlock(compiler, virtualPath, mainInfo->body, fileRange, 0, declIdMap, snap->scopeVars);
+			}
+		}
+
+		// 5b. Collect lambda/closure parameters and inner blocks (D & A4)
+		for (auto *closure : compiler.parserContext.allClosureNode) {
+			if (!closure) continue;
+			std::string clFile = fileOfMode(closure->mode);
+			if (isBuiltinLibrary(clFile)) continue;
+			SourceRange clScope = blockToRange(clFile, closure->body,
+			                                   makeRange(clFile, closure->line, closure->col > 0 ? closure->col : 1,
+			                                             closure->endLine > 0 ? closure->endLine : closure->line,
+			                                             closure->endCol > 0 ? closure->endCol : 100000));
+			if (closure->parameter) {
+				for (auto *pDecl : closure->parameter->parameters) {
+					if (!pDecl) continue;
+					std::string pName = ReflectionEngine::getDeclName(compiler, pDecl);
+					if (pName.empty() || pName == "this" || pName[0] == '.') continue;
+					std::string pId = "param:lambda:" + clFile + ":" + pName + ":" + std::to_string(pDecl->line) + ":" + std::to_string(pDecl->col);
+					if (declIdMap.find(pDecl) == declIdMap.end()) {
+						declIdMap[pDecl] = pId;
+					} else {
+						pId = declIdMap[pDecl];
+					}
+					std::string pTypeStr;
+					if (ReflectionEngine::hasResolvedType(compiler, pDecl)) {
+						auto tm = pDecl->classDeclaration
+						              ? ReflectionEngine::buildTypeMeta<NativeReflectionAdapter>(compiler, pDecl->classDeclaration)
+						              : ReflectionEngine::buildTypeMetaFromClassId<NativeReflectionAdapter>(compiler, pDecl->classId, pDecl->nullable);
+						pTypeStr = formatTypeMeta(tm);
+					}
+					SourceRange pSel = makeRange(clFile, pDecl->line > 0 ? pDecl->line : closure->line,
+					                             pDecl->col > 0 ? pDecl->col : closure->col,
+					                             pDecl->line > 0 ? pDecl->line : closure->line,
+					                             (pDecl->col > 0 ? pDecl->col : closure->col) + static_cast<uint32_t>(pName.size() - 1));
+					snap->scopeVars.push_back(ScopeVarEntry{
+						pId, pName, "parameter", pTypeStr, "", "",
+						pSel, clScope, false, pDecl->isVal, false, false, 3
+					});
+				}
+			}
+			collectScopeVarsInBlock(compiler, clFile, closure->body, clScope, 3, declIdMap, snap->scopeVars);
 		}
 
 		// 6. Index AST expressions (2-pass: declarations first, references second)
@@ -969,6 +1923,44 @@ class LanguageIntelligenceEngine {
 			return node && node->line != 0 && node->col != 0 && node->endCol != 0 &&
 			       !node->isImplicitSyntaxCast() &&
 			       !(node->mode && isBuiltinLibrary(node->mode->path));
+		};
+
+		// Helper to emit RefKind::TypeReference from ClassDeclaration recursively (A2)
+		auto resolveUserClassSymId = [&](ClassId cid) -> std::string {
+			auto it = classIdMap.find(cid);
+			if (it != classIdMap.end() && it->second.rfind("class:builtin:", 0) != 0) {
+				return it->second;
+			}
+			if (cid < compiler.vm.data.classes.size() && compiler.vm.data.classes[cid]) {
+				ClassId baseCid = compiler.vm.data.classes[cid]->genericBaseClassId;
+				if (baseCid != 0 && baseCid != DefaultClass::nullClassId) {
+					auto itBase = classIdMap.find(baseCid);
+					if (itBase != classIdMap.end() && itBase->second.rfind("class:builtin:", 0) != 0) {
+						return itBase->second;
+					}
+				}
+			}
+			return {};
+		};
+
+		HashSet<const ClassDeclaration *> visitedClassDecls;
+		auto collectTypeRefsFromDecl = [&](auto &self, ClassDeclaration *cd) -> void {
+			if (!cd || !visitedClassDecls.insert(cd).second) return;
+			std::string cdFile = fileOfMode(cd->mode);
+			if (!isBuiltinLibrary(cdFile) && cd->line > 0 && cd->col > 0 && cd->endCol > cd->col) {
+				std::string symId;
+				if (cd->classId.has_value()) {
+					symId = resolveUserClassSymId(*cd->classId);
+				}
+				if (!symId.empty()) {
+					SourceRange tr = makeRangeExclusive(cdFile, cd->line, cd->col,
+					                                    cd->endLine > 0 ? cd->endLine : cd->line, cd->endCol);
+					snap->occurrences.push_back({symId, tr, RefKind::TypeReference});
+				}
+			}
+			for (auto *sub : cd->inputClassId) {
+				self(self, sub);
+			}
 		};
 
 		// Pass 6a: types and remaining local declarations
@@ -996,6 +1988,9 @@ class LanguageIntelligenceEngine {
 
 			if (node->kind == NodeType::DECLARATION) {
 				auto *decl = static_cast<DeclarationNode *>(node);
+				if (decl->classDeclaration) {
+					collectTypeRefsFromDecl(collectTypeRefsFromDecl, decl->classDeclaration);
+				}
 				if (declIdMap.find(decl) == declIdMap.end()) {
 					std::string dName = ReflectionEngine::getDeclName(compiler, decl);
 					if (!dName.empty() && dName != "this" && dName[0] != '.') {
@@ -1008,7 +2003,7 @@ class LanguageIntelligenceEngine {
 							auto dType = decl->classDeclaration
 							                 ? ReflectionEngine::buildTypeMeta<NativeReflectionAdapter>(compiler, decl->classDeclaration)
 							                 : ReflectionEngine::buildTypeMetaFromClassId<NativeReflectionAdapter>(compiler, decl->classId, decl->nullable);
-							typeStr = dType.name + (dType.nullable ? "?" : "");
+							typeStr = formatTypeMeta(dType);
 						}
 						snap->symbolTable[dId] = SymbolLocation{
 							dId, dName, "local", nFile, std::move(typeStr), "", "", false, nRange, selRange
@@ -1019,7 +2014,38 @@ class LanguageIntelligenceEngine {
 			}
 		}
 
-		// Pass 6b: references (read / write / call)
+		// Collect TypeReferences from class headers, members, function/method signatures, closures, and allClassDeclarations
+		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+			auto *cNode = compiler.parserContext.newClasses[i];
+			if (!cNode) continue;
+			if (cNode->superDeclaration) collectTypeRefsFromDecl(collectTypeRefsFromDecl, cNode->superDeclaration);
+			if (cNode->classId < compiler.parserContext.classInfo.size() && compiler.parserContext.classInfo[cNode->classId]) {
+				auto *cInfo = compiler.parserContext.classInfo[cNode->classId];
+				if (isBuiltinLibrary(fileOfMode(cInfo->mode))) continue;
+				for (auto *mDecl : cInfo->member) {
+					if (mDecl && mDecl->classDeclaration) collectTypeRefsFromDecl(collectTypeRefsFromDecl, mDecl->classDeclaration);
+				}
+			}
+		}
+		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+			auto *fNode = compiler.parserContext.newFunctions[i];
+			if (!fNode) continue;
+			if (isBuiltinLibrary(fileOfMode(fNode->mode))) continue;
+			if (fNode->id < compiler.parserContext.functionInfo.size() && compiler.parserContext.functionInfo[fNode->id]) {
+				auto *fInfo = compiler.parserContext.functionInfo[fNode->id];
+				if (fInfo->returnClass) collectTypeRefsFromDecl(collectTypeRefsFromDecl, fInfo->returnClass);
+				if (fInfo->parameter) {
+					for (auto *pDecl : fInfo->parameter->parameters) {
+						if (pDecl && pDecl->classDeclaration) collectTypeRefsFromDecl(collectTypeRefsFromDecl, pDecl->classDeclaration);
+					}
+				}
+			}
+		}
+		for (auto *cd : compiler.parserContext.allClassDeclarations) {
+			collectTypeRefsFromDecl(collectTypeRefsFromDecl, cd);
+		}
+
+		// Pass 6b: references (read / write / call / type_reference)
 		for (auto *node : exprs) {
 			if (!isIndexableUserNode(node)) continue;
 			std::string nFile = fileOfMode(node->mode);
@@ -1042,7 +2068,7 @@ class LanguageIntelligenceEngine {
 						auto it = declIdMap.find(gp->declaration);
 						if (it != declIdMap.end()) {
 							SourceRange mRange = (gp->memberLine > 0 && gp->memberCol > 0)
-							                         ? makeRange(nFile, gp->memberLine, gp->memberCol, gp->memberEndLine, gp->memberEndCol)
+							                         ? makeRangeExclusive(nFile, gp->memberLine, gp->memberCol, gp->memberEndLine, gp->memberEndCol)
 							                         : nRange;
 							snap->occurrences.push_back({it->second, mRange, gp->isStore ? RefKind::Write : RefKind::Read});
 						}
@@ -1059,7 +2085,78 @@ class LanguageIntelligenceEngine {
 							                             : std::string_view{};
 							SourceRange callRange = makeSelectionFromToken(compiler, cn->tokenIndex, nFile, cn->line, cn->col, cName);
 							snap->occurrences.push_back({it->second, callRange, RefKind::Call});
+						} else if (cn->caller && cn->caller->kind == NodeType::CLASS_ACCESS &&
+						           cn->nameId < compiler.parserContext.lexerString.size() &&
+						           cn->caller->classId < compiler.vm.data.classes.size() &&
+						           compiler.vm.data.classes[cn->caller->classId] &&
+						           compiler.parserContext.lexerString[cn->nameId] ==
+						               compiler.vm.data.classes[cn->caller->classId]->getName(compiler.vm.data)) {
+							// Fallback for constructor CallNode whose funcId was not matched in funcIdMap
+							std::string ctorSymId = resolveUserClassSymId(cn->caller->classId);
+							if (!ctorSymId.empty()) {
+								std::string_view cName = compiler.parserContext.lexerString[cn->nameId];
+								SourceRange callRange = makeSelectionFromToken(compiler, cn->tokenIndex, nFile, cn->line, cn->col, cName);
+								snap->occurrences.push_back({ctorSymId, callRange, RefKind::Call});
+							}
 						}
+						// Static receiver `ClassName.method(...)` where caller ClassAccessNode may lack span (A2)
+						if (cn->caller && cn->caller->kind == NodeType::CLASS_ACCESS &&
+						    !snap->constructorFuncIds.count(cn->funcId)) {
+							std::string recvSymId = resolveUserClassSymId(cn->caller->classId);
+							if (!recvSymId.empty()) {
+								if (cn->caller->line > 0 && cn->caller->col > 0 && cn->caller->endCol > 0) {
+									snap->occurrences.push_back({recvSymId, makeRange(nFile, cn->caller->line, cn->caller->col, cn->caller->endLine, cn->caller->endCol), RefKind::TypeReference});
+								} else if (cn->tokenIndex >= 2 && cn->tokenIndex < compiler.parserContext.tokens.size()) {
+									// Walk back past '.' to find the receiver identifier token
+									uint32_t ti = cn->tokenIndex;
+									// Find the actual method identifier token first
+									std::string_view cName = (cn->nameId < compiler.parserContext.lexerString.size())
+									                             ? compiler.parserContext.lexerString[cn->nameId]
+									                             : std::string_view{};
+									for (uint32_t off = 0; off < 4 && ti + off < compiler.parserContext.tokens.size(); ++off) {
+										const auto &cand = compiler.parserContext.tokens[ti + off];
+										if (cand.type == Lexer::TokenType::IDENTIFIER &&
+										    cand.indexData < compiler.parserContext.lexerString.size() &&
+										    compiler.parserContext.lexerString[cand.indexData] == cName) {
+											ti += off;
+											break;
+										}
+									}
+									if (ti >= 2 && compiler.parserContext.tokens[ti - 1].type == Lexer::TokenType::DOT &&
+									    compiler.parserContext.tokens[ti - 2].type == Lexer::TokenType::IDENTIFIER) {
+										const auto &rTok = compiler.parserContext.tokens[ti - 2];
+										snap->occurrences.push_back({recvSymId, makeRangeExclusive(nFile, rTok.line, rTok.col, rTok.endLine > 0 ? rTok.endLine : rTok.line, rTok.endCol), RefKind::TypeReference});
+									}
+								}
+							}
+						}
+					}
+					break;
+				}
+				case NodeType::BINARY: {
+					auto *bn = static_cast<BinaryNode *>(node);
+					if ((bn->op == Lexer::TokenType::IS || bn->op == Lexer::TokenType::NOT_IS) &&
+					    bn->right && bn->right->kind == NodeType::CLASS_ACCESS) {
+						std::string symId = resolveUserClassSymId(bn->right->classId);
+						if (!symId.empty() && bn->right->line > 0 && bn->right->col > 0 && bn->right->endCol > 0) {
+							snap->occurrences.push_back({symId, makeRange(nFile, bn->right->line, bn->right->col, bn->right->endLine, bn->right->endCol), RefKind::TypeReference});
+						}
+					}
+					break;
+				}
+				case NodeType::CLASS_ACCESS: {
+					std::string symId = resolveUserClassSymId(node->classId);
+					if (!symId.empty()) {
+						snap->occurrences.push_back({symId, nRange, RefKind::TypeReference});
+					}
+					break;
+				}
+				case NodeType::RUNTIME_CAST: {
+					auto *rcn = static_cast<RuntimeCastNode *>(node);
+					std::string symId = resolveUserClassSymId(rcn->classId);
+					if (!symId.empty() && rcn->targetLine > 0 && rcn->targetCol > 0 && rcn->targetEndCol > 0) {
+						SourceRange tRange = makeRange(nFile, rcn->targetLine, rcn->targetCol, rcn->targetEndLine, rcn->targetEndCol);
+						snap->occurrences.push_back({symId, tRange, RefKind::TypeReference});
 					}
 					break;
 				}
@@ -1110,17 +2207,43 @@ class LanguageIntelligenceEngine {
 		ACompiler projectCompiler(cfg);
 		projectCompiler.setIgnoreForeignImports(true);
 
+		HashSet<std::string> userFiles;
+		userFiles.insert(entryPath);
 		std::string entrySource;
 		for (const auto &[path, content] : files) {
 			if (path == entryPath) {
 				entrySource = content;
 				continue;
 			}
+			userFiles.insert(path);
 			projectCompiler.registerBuiltInLibrary(path, content, LibraryConfig(false, true, true));
 		}
-		return analyze(projectCompiler, entryPath, entrySource);
+		return analyzeInternal(projectCompiler, entryPath, entrySource, &userFiles);
 	}
 };
+
+inline std::shared_ptr<AnalysisSnapshot> AnalysisSnapshot::buildRecoverySnapshot(const std::string &repairedCode) const {
+	ACompiler recCompiler(recoveryConfig);
+	recCompiler.setIgnoreForeignImports(true);
+	recCompiler.autoImportMap.clear();
+	for (const auto &path : standardAutoImports) {
+		auto it = recCompiler.builtInLibrariesMap.find(path);
+		if (it != recCompiler.builtInLibrariesMap.end()) {
+			recCompiler.autoImportMap[path] = recCompiler.builtInLibraries[it->second].get();
+		}
+	}
+	for (const auto &lib : recoveredLibs) {
+		// The recovery copy is only checked, never run, so it needs no native functions
+		LibraryConfig lCfg(
+			(lib.flags & LibraryFlags::AUTO_IMPORT) != 0,
+			(lib.flags & LibraryFlags::ALLOW_LATEINIT_KEYWORD) != 0,
+			(lib.flags & LibraryFlags::ALLOW_NON_NULL_ASSERTION) != 0,
+			true
+		);
+		recCompiler.registerBuiltInLibrary(lib.path, lib.rawData, lCfg);
+	}
+	return LanguageIntelligenceEngine::analyze(recCompiler, filePath, repairedCode);
+}
 
 } // namespace Autolang
 

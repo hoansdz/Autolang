@@ -126,8 +126,7 @@ ExprNode *SetNode::resolve(in_func) {
 
 		HasClassIdNode *getCaller = nullptr;
 		if (!isCallerSimple) {
-			static uint32_t tempCounter = 0;
-			std::string tempName = ".temp_target_" + std::to_string(++tempCounter);
+			std::string tempName = ".temp_target_" + std::to_string(++context.tempVariableCount);
 			auto targetDecl = context.makeDeclarationNode(
 			    in_data, line,
 			    context.createLexerStringIfNotExists(tempName), tempName,
@@ -150,8 +149,7 @@ ExprNode *SetNode::resolve(in_func) {
 		for (size_t k = 0; k < result->arguments.size(); ++k) {
 			auto *arg = result->arguments[k];
 			if (!isSimple(arg)) {
-				static uint32_t tempCounter = 0;
-				std::string tempName = ".temp_idx_" + std::to_string(++tempCounter);
+				std::string tempName = ".temp_idx_" + std::to_string(++context.tempVariableCount);
 				auto argDecl = context.makeDeclarationNode(
 				    in_data, line,
 				    context.createLexerStringIfNotExists(tempName), tempName,

@@ -148,6 +148,7 @@ struct AObject {
 			}
 #elif __PYBIND11__
 			case Autolang::DefaultClass::pyObjectClassId: {
+				pybind11::gil_scoped_acquire gil;
 				delete pyObject;
 				flags = AObject::Flags::OBJ_IS_FREE;
 				return;
@@ -194,6 +195,7 @@ struct AObject {
 		}
 #elif __PYBIND11__
 		if (flags & Flags::OBJ_IS_PY_OBJECT) {
+			pybind11::gil_scoped_acquire gil;
 			delete pyObject;
 			flags = AObject::Flags::OBJ_IS_FREE;
 			return;

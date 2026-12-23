@@ -611,6 +611,10 @@ struct RuntimeCastNode : NullableNode { // #
 	HasClassIdNode *value;
 	bool isSafeCast;
 	bool isTargetNullable;
+	uint32_t targetLine = 0;
+	uint32_t targetCol = 0;
+	uint32_t targetEndLine = 0;
+	uint32_t targetEndCol = 0;
 	RuntimeCastNode(HasClassIdNode *value, ClassId classId, bool isSafeCast,
 	                bool isTargetNullable = false)
 	    : NullableNode(NodeType::RUNTIME_CAST, classId,

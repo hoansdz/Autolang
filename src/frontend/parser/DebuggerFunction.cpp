@@ -817,14 +817,14 @@ createFunc:;
 		auto &token =
 		    context.annotationMetadata[AnnotationMetadataIndex::AMI_NATIVE];
 		const auto &name = context.lexerString[token.indexData];
-		auto it = context.mode->nativeFuncMap.find(std::string(name));
-		if (it == context.mode->nativeFuncMap.end()) {
+		auto *native = context.mode->findNativeFunction(std::string(name));
+		if (!native) {
 			throw ParserError(firstLine,
 			                  std::string("Native function name '") + std::string(name) +
 			                      "' could not be found", "Register native "
 			                      "function binding in host environment");
 		}
-		node->pushNativeFunction(in_data, &it->second);
+		node->pushNativeFunction(in_data, native);
 		auto func = compile.functions[node->id];
 		auto funcInfo = context.functionInfo[node->id];
 		if (context.preloadGenericData) {

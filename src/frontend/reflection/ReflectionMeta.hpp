@@ -173,6 +173,30 @@ struct CheckResult {
 	std::vector<Diagnostic> diagnostics;
 };
 
+// Chẩn đoán của mã chưa viết xong. provisional: lỗi có thể tự hết khi khối còn mở được viết tiếp
+struct PartialDiagnostic : Diagnostic {
+	bool provisional = false;
+};
+
+struct BlockPosition {
+	uint32_t line = 0; // 1-based
+	uint32_t col = 0;  // 1-based, Unicode code point
+};
+
+struct BlockSpan {
+	uint32_t line = 0;    // dòng của '{'
+	uint32_t endLine = 0; // dòng của '}'
+};
+
+struct PartialCheckResult {
+	std::string state;  // "incomplete" | "checked"
+	std::string reason; // "" | "paren" | "bracket" | "string" | "template" | "comment"
+	bool ok = true;     // không có lỗi nào ngoài lỗi provisional
+	std::vector<PartialDiagnostic> diagnostics;
+	std::vector<BlockPosition> openBlocks; // khối ngoài đứng trước
+	std::vector<BlockSpan> closedBlocks;   // theo thứ tự đóng
+};
+
 struct ScriptSymbols {
 	std::vector<ClassMeta> classes;
 	std::vector<FunctionMeta> functions;
