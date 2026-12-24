@@ -571,6 +571,182 @@ inline bool run(size_t &totalCount, size_t &passedCount) {
 	}
 	end();
 
+	begin("testFieldReassignReleasesOldValue");
+	{
+		ACompiler c;
+		c.setKeepAliveAfterRun(true);
+		check(c.compileAndRun("a.atl", R"ATL(class In(var v: Int) {}
+class Node(var v: Int) {
+    var next: Node? = null
+}
+class H {
+    var text: String = ""
+    var o: In = In(0)
+    var n: In? = null
+    var arr: Array<Int> = [0]
+    fun put(v: String) { this.text = v }
+}
+val hh = H()
+var k = 0
+fun setText() { hh.text = "abc" + k.toString() }
+fun setByMethod() { hh.put("abc" + k.toString()) }
+fun setObject() { hh.o = In(k) }
+fun setNullable() {
+    hh.n = In(k)
+    hh.n = null
+    hh.n = In(k)
+}
+fun setArray() { hh.arr = [k, k] }
+fun setLocal() {
+    val z = H()
+    z.text = "a" + k.toString()
+    z.text = "b" + k.toString()
+    z.o = In(k)
+}
+fun setSelf() {
+    hh.o = hh.o
+    hh.text = hh.text
+    hh.arr = hh.arr
+}
+fun setFromOld() { hh.text = hh.text.substring(0, 1) + k.toString() }
+fun many(which: Int, times: Int) {
+    for (i in 0..<times) {
+        k += 1
+        when (which) {
+            0 -> setText()
+            1 -> setByMethod()
+            2 -> setObject()
+            3 -> setNullable()
+            4 -> setArray()
+            5 -> setLocal()
+            6 -> setSelf()
+            else -> setFromOld()
+        }
+    }
+}
+fun state(): String {
+    val n = hh.n
+    var last = "null"
+    if (n != null) { last = n.v.toString() }
+    return hh.text + "|" + hh.o.v.toString() + "|" + last + "|" + hh.arr[0].toString()
+}
+fun oldValueSurvives(): String {
+    hh.o = In(7)
+    hh.text = "old" + k.toString()
+    val o = hh.o
+    val text = hh.text
+    hh.o = In(8)
+    hh.text = "new"
+    for (i in 0..<50) { val junk = In(i) }
+    return o.v.toString() + (text == "old" + k.toString()).toString() + hh.o.v.toString() + hh.text
+}
+fun unlink(): Int {
+    val head = Node(1)
+    head.next = Node(2)
+    val second = head.next
+    if (second != null) {
+        second.next = Node(3)
+        head.next = second.next
+    }
+    for (i in 0..<50) { val junk = Node(i) }
+    val now = head.next
+    if (now == null) { return -1 }
+    return now.v
+}
+)ATL"), "runs");
+		// Text, method, object, nullable, array, local object, itself, from the old value
+		for (int way = 0; way < 8; ++way) {
+			call(c, "many", {way, 10});
+			c.collectGarbage();
+			size_t before = c.getCurrentManagedMemory();
+			HOST_CHECK(call(c, "many", {way, 10000}), isVoid());
+			c.collectGarbage();
+			check(c.getCurrentManagedMemory() <= before + 256, "memory grows, way " + std::to_string(way));
+		}
+		// Giá trị cũ còn nơi khác giữ thì không được giải phóng nhầm
+		for (int i = 0; i < 100; ++i) {
+			HOST_CHECK(call(c, "oldValueSurvives"), is("7true8new"));
+			HOST_CHECK(call(c, "unlink"), is("3"));
+		}
+	}
+	end();
+
+	begin("testCaughtExceptionIsReleased");
+	{
+		ACompiler c;
+		c.setKeepAliveAfterRun(true);
+		check(c.compileAndRun("a.atl", R"ATL(var keep: Exception? = null
+fun bad(n: Int): Int {
+    if (n > 0) { throw Exception("m" + n.toString()) }
+    return n
+}
+fun plain() {
+    try { bad(1) } catch (e) { keep = null }
+}
+fun again() {
+    try {
+        try { bad(1) } catch (e) { throw e }
+    } catch (e2) { keep = null }
+}
+fun last() {
+    try {
+        try { bad(1) } finally { keep = null }
+    } catch (e) { keep = null }
+}
+fun hold() {
+    try { bad(3) } catch (e) { keep = e }
+}
+fun many(which: Int, times: Int) {
+    for (i in 0..<times) {
+        when (which) {
+            0 -> plain()
+            1 -> again()
+            2 -> last()
+            else -> hold()
+        }
+    }
+}
+fun kept(): String {
+    val e = keep
+    if (e == null) { return "null" }
+    return e.message
+}
+)ATL"), "runs");
+		for (int way = 0; way < 4; ++way) {
+			call(c, "many", {way, 10});
+			c.collectGarbage();
+			size_t before = c.getCurrentManagedMemory();
+			HOST_CHECK(call(c, "many", {way, 10000}), isVoid());
+			c.collectGarbage();
+			check(c.getCurrentManagedMemory() <= before + 256, "memory grows, way " + std::to_string(way));
+		}
+		// Ngoại lệ còn nơi giữ thì vẫn đọc được
+		HOST_CHECK(call(c, "kept"), is("m3"));
+	}
+	end();
+
+	begin("testFunctionFieldAndObjectArguments");
+	{
+		const std::string head = R"ATL(class In(var v: Int) {}
+class H {
+    var f: (Int) -> Int = { x: Int -> x }
+}
+val hh = H()
+val g: (In) -> Int = { x: In -> x.v }
+fun viaField(n: Int): Int { return hh.f(n) }
+)ATL";
+		ACompiler c;
+		c.setKeepAliveAfterRun(true);
+		check(c.compileAndRun("a.atl", head.c_str()), "runs");
+		HOST_CHECK(call(c, "viaField", {2}), is("2"));
+		// Sai kiểu đối số phải bị từ chối lúc biên dịch, không được chạy
+		for (const char *line : {"println(hh.f(\"a\"))\n", "println(g(5))\n", "println(hh.f(1, 2))\n"}) {
+			ACompiler wrong;
+			check(!wrong.compileAndRun("b.atl", (head + line).c_str()), std::string("accepted: ") + line);
+		}
+	}
+	end();
+
 #undef HOST_CHECK
 	return allOk;
 }

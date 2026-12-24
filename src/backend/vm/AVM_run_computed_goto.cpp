@@ -2189,7 +2189,11 @@ resumeCallFrame:;
 			notifier->throwException("Variable is used before initialization");
 			goto resumeCallFrame;
 		}
-		obj->member->data[get_u32(bytecodes, ip)] = stack.pop();
+		AObject *&slot = obj->member->data[get_u32(bytecodes, ip)];
+		AObject *last = slot;
+		// Store first: releasing the old value must not leave a dangling field
+		slot = stack.pop();
+		data.manager.release(last);
 		DISPATCH();
 	}
 
@@ -2199,7 +2203,11 @@ resumeCallFrame:;
 		// std::cerr<<currentFunction->getName(compile)<<"
 		// "<<DefaultFunction::to_string(*notifier, obj)<<"
 		// "<<pos<<" "<<obj->member->size<<"\n";
-		obj->member->data[get_u32(bytecodes, ip)] = stack.pop();
+		AObject *&slot = obj->member->data[get_u32(bytecodes, ip)];
+		AObject *last = slot;
+		// Store first: releasing the old value must not leave a dangling field
+		slot = stack.pop();
+		data.manager.release(last);
 		DISPATCH();
 	}
 
@@ -2518,8 +2526,8 @@ resumeCallFrame:;
 	}
 
 	do_LOAD_EXCEPTION: {
+		// The frame hands its reference over to the stack
 		stack.push(currentCallFrame->exception);
-		currentCallFrame->exception->retain();
 		currentCallFrame->exception = nullptr;
 		DISPATCH();
 	}

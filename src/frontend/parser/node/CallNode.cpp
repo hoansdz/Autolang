@@ -1334,12 +1334,25 @@ ExprNode *CallNode::optimize(in_func) {
 						    false, nullable, accessNullable);
 						return getPropNode->optimize(in_data);
 					}
-					funcObject = context.getPropPool.push(
-					    line, member, caller->classId,
-					    context.varPool.push(line,
-					                         callerClassInfo->declarationThis,
-					                         false, false),
-					    nameId, true, true, false);
+					if (accessNullable && caller->isNullable()) {
+						throwError("Cannot call function field '" +
+						               std::string(name) +
+						               "' with '?.'",
+						           "Check that the object is not null, "
+						           "then call it with '.'.",
+						           "NULLABLE_NOT_CHECKED");
+					}
+					// The field belongs to the caller, which is not an argument
+					auto getPropNode = context.getPropPool.push(
+					    line, member, contextCallClassId, caller, nameId, true,
+					    true, false);
+					getPropNode->copySpanFrom(this);
+					getPropNode->memberLine = nameLine;
+					getPropNode->memberCol = nameCol;
+					getPropNode->memberEndLine = nameEndLine;
+					getPropNode->memberEndCol = nameEndCol;
+					funcObject = getPropNode;
+					caller = nullptr;
 					matchFunction(in_data, mustInferenceGenericType);
 					return this;
 				}
@@ -2209,7 +2222,7 @@ void CallNode::matchFunction(in_func, ClassDeclaration *detach,
                              ClassDeclaration *value) {
 	detach->template load<true>(in_data);
 	size_t size = detach->inputClassId.size();
-	if (size == detach->inputClassId.size()) {
+	if (size == value->inputClassId.size()) {
 		for (int i = 0; i < size; ++i) {
 			// if (!detach->inputClassId[i]->classId) {
 			// 	std::cerr << "WTF1\n";
@@ -2332,7 +2345,6 @@ void CallNode::matchFunction(in_func, bool mustInferenceGenericType) {
 						break;
 					}
 				}
-				break;
 			}
 			continue;
 		}
@@ -2432,6 +2444,12 @@ void CallNode::matchFunction(in_func, bool mustInferenceGenericType) {
 				break;
 			}
 		}
+		// The types differ: convert the argument or reject the call
+		auto converted = tryImplicitConversion(in_data, funcExpectClassId, argument, line);
+		if (!converted) {
+			goto err;
+		}
+		argument = converted;
 	}
 
 	return;
@@ -2456,7 +2474,7 @@ err:;
 	}
 	auto argumentClassId = argument->classId;
 	throwError("Object " + std::string(context.lexerString[nameId]) + ": At argument " +
-	           std::to_string(j) + " expected " +
+	           std::to_string(j + 1) + " expected " +
 	           compile.classes[*inputClass[j + 1]->classId]->getName(compile) +
 	           " but " + compile.classes[argumentClassId]->getName(compile) +
 	           " found", "Ensure argument type matches the expected "
