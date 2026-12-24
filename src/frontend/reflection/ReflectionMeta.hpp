@@ -1,6 +1,7 @@
 #ifndef REFLECTION_META_HPP
 #define REFLECTION_META_HPP
 
+#include "frontend/reflection/DiagnosticDetails.hpp"
 #include "shared/Type.hpp"
 #include <cstdint>
 #include <optional>
@@ -23,7 +24,7 @@ struct SourceRange {
 	uint32_t endCol = 0;  // 1-based, exclusive
 };
 
-struct Diagnostic {
+struct Diagnostic : DiagnosticDetails {
 	std::string file;
 	uint32_t line = 0;
 	uint32_t col = 0;

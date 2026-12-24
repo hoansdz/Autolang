@@ -367,7 +367,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 						              compile.classes[targetExpectedClassId]->getName(compile) +
 						              "' but found '" +
 						              compile.classes[targetNode->classId]->getName(compile) + "'",
-						              "Assigned expression type does not match target type.", "TYPE_MISMATCH");
+						              "Assigned expression type does not match target type.", "TYPE_MISMATCH",
+						    DiagnosticDetails::typeMismatch(compile.classes[targetExpectedClassId]->getName(compile),
+						                                    compile.classes[targetNode->classId]->getName(compile)));
 					}
 				}
 			};
@@ -450,7 +452,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 						              compile.classes[targetExpectedClassId]->getName(compile) +
 						              "' but found '" +
 						              compile.classes[targetNode->classId]->getName(compile) + "'",
-						              "Assigned expression type does not match target type.", "TYPE_MISMATCH");
+						              "Assigned expression type does not match target type.", "TYPE_MISMATCH",
+						    DiagnosticDetails::typeMismatch(compile.classes[targetExpectedClassId]->getName(compile),
+						                                    compile.classes[targetNode->classId]->getName(compile)));
 					}
 				}
 			};
@@ -500,7 +504,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 				n->throwError(
 				    "Cannot cast 'Function' to '" +
 				    compile.classes[*currentClassId]->getName(compile) + "'" +
-				    "", "A closure expression cannot be assigned or returned as a non-Function type.");
+				    "", "A closure expression cannot be assigned or returned as a non-Function type.", "",
+				    DiagnosticDetails::typeMismatch(compile.classes[*currentClassId]->getName(compile),
+				                                    "Function"));
 			}
 			if (newClassDeclaration) {
 				// if (n->mustInfer) {
@@ -513,7 +519,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 					              newClassDeclaration->getName(in_data) +
 					              "' to '" +
 					              n->classDeclaration->getName(in_data) + "'" +
-					              "", "Ensure closure parameter and return signatures match the expected Function declaration.");
+					              "", "Ensure closure parameter and return signatures match the expected Function declaration.", "",
+					    DiagnosticDetails::typeMismatch(n->classDeclaration->getName(in_data),
+					                                    newClassDeclaration->getName(in_data)));
 				}
 			} else {
 				node = node->optimize(in_data);
@@ -769,7 +777,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 						        .classes[**context.currentClosureCurrentClassId]
 						        ->getName(compile) +
 						    "' to 'Void'" +
-						    "", "Function with 'Void' return type cannot return a value.");
+						    "", "Function with 'Void' return type cannot return a value.", "",
+						    DiagnosticDetails::typeMismatch("Void",
+						                                    compile.classes[**context.currentClosureCurrentClassId]->getName(compile)));
 					}
 				} else {
 					*context.currentClosureCurrentClassId =
@@ -790,7 +800,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 						    "Cannot cast '" +
 						    compile.classes[*currentClassId]->getName(compile) +
 						    "' to 'Void'" +
-						    "", "Function with 'Void' return type cannot return a value.");
+						    "", "Function with 'Void' return type cannot return a value.", "",
+						    DiagnosticDetails::typeMismatch("Void",
+						                                    compile.classes[*currentClassId]->getName(compile)));
 					}
 				} else {
 					currentClassId = DefaultClass::voidClassId;
@@ -814,7 +826,9 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 					throwError(
 					    "Cannot cast 'Void' to '" +
 					    compile.classes[*prevClassId]->getName(compile) + "'",
-					    "Closure body must return a value matching the declared function return type.");
+					    "Closure body must return a value matching the declared function return type.", "",
+					    DiagnosticDetails::typeMismatch(compile.classes[*prevClassId]->getName(compile),
+					                                    "Void"));
 				}
 				if (!currentClassId) {
 					currentClassId = DefaultClass::voidClassId;
@@ -1017,7 +1031,9 @@ void BlockNode::loadClassAndOptimize(in_func) {
 					throwError("Cannot cast '" +
 					           newClassDeclaration->getName<true>(in_data) +
 					           "' to '" + returnClass->getName<true>(in_data) +
-					           "'", "Closure return type must match or inherit from the target Function signature.");
+					           "'", "Closure return type must match or inherit from the target Function signature.", "",
+					    DiagnosticDetails::typeMismatch(returnClass->getName<true>(in_data),
+					                                    newClassDeclaration->getName<true>(in_data)));
 				}
 				n->classDeclaration->inputClassId[0] = newClassDeclaration;
 				return;
@@ -1037,7 +1053,9 @@ void BlockNode::loadClassAndOptimize(in_func) {
 				throwError("Cannot cast '" +
 				           classDeclaration->getName<true>(in_data) + "' to '" +
 				           returnClass->getName<true>(in_data) +
-				           "'", "Closure return type must match or inherit from the expected return type.");
+				           "'", "Closure return type must match or inherit from the expected return type.", "",
+				    DiagnosticDetails::typeMismatch(returnClass->getName<true>(in_data),
+				                                    classDeclaration->getName<true>(in_data)));
 			}
 			n->classDeclaration->inputClassId[0] = classDeclaration;
 			return;

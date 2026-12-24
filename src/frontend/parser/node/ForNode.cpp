@@ -206,7 +206,9 @@ ExprNode *ForNode::optimize(in_func) {
 						throwError(
 						    "Type mismatch: expected 'String' but '" +
 						    compile.classes[detach->classId]->getName(compile) +
-						    "' found", "Loop control variable for String must be of type String.");
+						    "' found", "Loop control variable for String must be of type String.", "",
+						    DiagnosticDetails::typeMismatch("String",
+						                                    compile.classes[detach->classId]->getName(compile)));
 						break;
 					}
 				}
@@ -256,7 +258,9 @@ handleCollectionArray:
 							    "' but '" +
 							    compile.classes[detach->classId]->getName(
 							        compile) +
-							    "' found", "Ensure the loop control variable type matches the collection element type.");
+							    "' found", "Ensure the loop control variable type matches the collection element type.", "",
+							    DiagnosticDetails::typeMismatch(compile.classes[target]->getName(compile),
+							                                    compile.classes[detach->classId]->getName(compile)));
 							break;
 						}
 					}
@@ -448,7 +452,9 @@ handleCollectionArray:
 							    compile.classes[keyTarget]->getName(compile) +
 							    "' but '" +
 							    compile.classes[detach->classId]->getName(compile) +
-							    "' found", "Ensure the loop key variable type matches the map key type.");
+							    "' found", "Ensure the loop key variable type matches the map key type.", "",
+							    DiagnosticDetails::typeMismatch(compile.classes[keyTarget]->getName(compile),
+							                                    compile.classes[detach->classId]->getName(compile)));
 							break;
 						}
 					}
@@ -479,7 +485,9 @@ handleCollectionArray:
 								    compile.classes[valTarget]->getName(compile) +
 								    "' but '" +
 								    compile.classes[detachValue->classId]->getName(compile) +
-								    "' found", "Ensure the loop value variable type matches the map value type.");
+								    "' found", "Ensure the loop value variable type matches the map value type.", "",
+								    DiagnosticDetails::typeMismatch(compile.classes[valTarget]->getName(compile),
+								                                    compile.classes[detachValue->classId]->getName(compile)));
 								break;
 							}
 						}

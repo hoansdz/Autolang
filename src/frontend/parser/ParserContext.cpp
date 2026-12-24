@@ -568,7 +568,8 @@ static std::string escapeJsonString(const std::string& str) {
 }
 
 void ParserContext::logError(uint32_t line, const std::string &message, const std::string &providedHint,
-                             uint32_t col, uint32_t endLine, uint32_t endCol, const std::string &code) {
+                             uint32_t col, uint32_t endLine, uint32_t endCol, const std::string &code,
+                             const DiagnosticDetails &details) {
 	std::string msg = message;
 	std::string hint = providedHint;
 	if (hint.empty()) {
@@ -597,6 +598,7 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 	d.code = errCode;
 	d.message = msg;
 	d.severity = "error";
+	static_cast<DiagnosticDetails &>(d) = details;
 	diagnostics.push_back(std::move(d));
 
 	if (!suppressErrorOutput && outputJsonDiagnostics) {
@@ -628,7 +630,7 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 }
 
 void ParserContext::logError(const Lexer::LexerError &err) {
-	logError(err.line, err.message, err.hint, err.col, err.endLine, err.endCol, err.code);
+	logError(err.line, err.message, err.hint, err.col, err.endLine, err.endCol, err.code, err.details);
 }
 
 void ParserContext::warning(uint32_t line, const std::string &message) {

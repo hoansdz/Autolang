@@ -29,10 +29,6 @@ def test_all():
     compiler.setShowWarnings(False)
     assert compiler.getShowWarnings() == False
     
-    compiler.setAutoCloseBracketsOnEof(True)
-    assert compiler.getAutoCloseBracketsOnEof() == True
-    compiler.setAutoCloseBracketsOnEof(False)
-    assert compiler.getAutoCloseBracketsOnEof() == False
     
     compiler.setAllowImplicitVarDeclaration(True)
     assert compiler.getAllowImplicitVarDeclaration() == True
@@ -61,7 +57,6 @@ def test_all():
         "compatibility": {
             "strictMode": False,
             "enableKotlinCompat": True,
-            "autoCloseBracketsOnEof": False,
             "allowImplicitVarDeclaration": True
         },
         "libraries": {
@@ -75,7 +70,6 @@ def test_all():
     assert c2.getMaxManagedMemory() == 10485760
     assert c2.getStrictMode() == False
     assert c2.getShowWarnings() == True
-    assert c2.getAutoCloseBracketsOnEof() == False
     assert c2.getAllowImplicitVarDeclaration() == True
     print("Test 2 Passed!")
 

@@ -41,7 +41,7 @@ static void parseLambdaDestructurePattern(
 			} else {
 				std::string message = context.checkValidDeclarationName(token->indexData);
 				if (!message.empty()) {
-					throw ParserError(token->line, message);
+					throw ParserError(*token, message);
 				}
 				auto *targetNode = context.makeDeclarationNode(
 				    in_data, token->line, token->indexData, context.lexerString[token->indexData],
@@ -95,7 +95,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 		case Lexer::TokenType::VAL: {
 			if (!allowVar)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    token->toString(context) +
 				        " can't be allowed here", "Do not use 'var' or "
 				        "'val' keywords in function parameters unless in "
@@ -152,7 +152,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 					}
 					default: {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Unexpected token '" + token->toString(context) +
 						        "'", "Expected ',' or '->' after destructuring parameter");
 					}
@@ -181,7 +181,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 		if (!expect(token, Lexer::TokenType::IDENTIFIER) &&
 		    !expect(token, Lexer::TokenType::TO)) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Expected identifier but not found", "Parameter name "
 			    "must be a valid identifier");
 		}
@@ -199,7 +199,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 		if (!expect(token, Lexer::TokenType::COLON)) {
 			if constexpr (mustHaveColon) {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Expected ':' after parameter name but not found", ""
 				    "Parameter type annotation requires ':'");
 			}
@@ -228,7 +228,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 		if (expect(token, Lexer::TokenType::EQUAL)) {
 			if constexpr (!allowDefaultValue) {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Unexpected default value", "Default parameter values "
 				    "are not allowed in this declaration");
 			}
@@ -251,7 +251,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 			}
 		} else if (addedDefaultValue) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Parameter with default value cannot precede parameter "
 			    "without default value", "Place all parameters with "
 			    "default values at the end of parameter list");
@@ -269,7 +269,7 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 			}
 			default: {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Unexpected token '" + token->toString(context) +
 				        "'", "Expected ',' or closing bracket in parameter "
 				        "list");

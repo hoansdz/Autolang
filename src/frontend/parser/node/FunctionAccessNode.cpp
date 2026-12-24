@@ -183,7 +183,9 @@ ExprNode *FunctionAccessNode::optimize(in_func) {
 	if (*classDeclaration->classId != DefaultClass::functionClassId) {
 		throwError("Expected Function type, but '" +
 		           compile.classes[*classDeclaration->classId]->getName(compile) +
-		           "' found", "Ensure the expression resolves to a Function type before referencing or invoking it.");
+		           "' found", "Ensure the expression resolves to a Function type before referencing or invoking it.", "",
+		    DiagnosticDetails::typeMismatch("Function",
+		                                    compile.classes[*classDeclaration->classId]->getName(compile)));
 	}
 
 	{

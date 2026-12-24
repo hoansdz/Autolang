@@ -87,8 +87,43 @@ void estimate(in_func, Lexer::Context &lexerContext) {
 	           std::to_string(estimateAllFunctions));
 }
 
+void locateParserError(const std::vector<Lexer::Token> &tokens,
+                       ParserError &err, size_t at) {
+	if (err.col)
+		return;
+	if (parserCursor.line == err.line && parserCursor.col) {
+		err.col = parserCursor.col;
+		err.endLine = parserCursor.endLine ? parserCursor.endLine : err.line;
+		err.endCol = parserCursor.endCol;
+		return;
+	}
+	// Nearest token of the reported line. `tokens` can hold several files, so
+	// search outwards from the current position instead of from the start.
+	const Lexer::Token *found = nullptr;
+	const size_t size = tokens.size();
+	auto matches = [&](size_t index) {
+		return tokens[index].line == err.line && tokens[index].col;
+	};
+	for (size_t j = at < size ? at + 1 : size; j-- > 0;) {
+		if (matches(j)) {
+			found = &tokens[j];
+			break;
+		}
+	}
+	for (size_t j = at + 1; !found && j < size; ++j) {
+		if (matches(j))
+			found = &tokens[j];
+	}
+	if (!found)
+		return;
+	err.col = found->col;
+	err.endLine = found->endLine ? found->endLine : err.line;
+	err.endCol = found->endCol;
+}
+
 ExprNode *loadLine(in_func, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
+	parserCursor.mark(*token);
 	context.modifierflags = 0;
 	context.annotationFlags = 0;
 initial:;
@@ -155,19 +190,19 @@ initial:;
 					i = peek;
 					token = nextToken;
 					if (context.currentClassId) {
-						throw ParserError(token->line,
+						throw ParserError(*token,
 						                  "Error: Class declarations are not "
 						                  "allowed inside other class", "Move "
 						                  "class declaration to top-level scope");
 					}
 					if (context.currentFunctionId != context.mainFunctionId) {
-						throw ParserError(token->line,
+						throw ParserError(*token,
 						                  "Error: Class declarations are not "
 						                  "allowed inside function", "Move class "
 						                  "declaration to top-level scope");
 					}
 					if (context.currentClosureNode) {
-						throw ParserError(token->line,
+						throw ParserError(*token,
 						                  "Error: Class declarations are not "
 						                  "allowed inside closure", "Move class "
 						                  "declaration to top-level scope");
@@ -192,7 +227,7 @@ initial:;
 				goto err_call_func;
 			if (!context.canBreakContinue)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "'" + Lexer::Token(0, token->type).toString(context) +
 				        "' only allowed inside a loop", "Move 'break' or "
 				        "'continue' inside a 'for' or 'while' loop");
@@ -238,14 +273,14 @@ initial:;
 		}
 		case Lexer::TokenType::FUNC: {
 			if (context.currentFunctionId != context.mainFunctionId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Function declarations are not "
 				                  "allowed inside another function", "Move "
 				                  "function declaration out to top-level or "
 				                  "class scope");
 			}
 			if (context.currentClosureNode) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Function declarations are not "
 				                  "allowed inside closure", "Move function "
 				                  "declaration out of closure");
@@ -263,20 +298,20 @@ initial:;
 		case Lexer::TokenType::CONSTRUCTOR: {
 			if (context.currentFunctionId != context.mainFunctionId) {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: Constructor declarations are not "
 				    "allowed inside another function", ""
 				    "Declare constructors directly inside a class");
 			}
 			if (!context.currentClassId) {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: Constructor declarations are not "
 				    "allowed outside class", "Move constructor "
 				    "inside a class definition");
 			}
 			if (context.currentClosureNode) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Constructor declarations are not "
 				                  "allowed inside closure", "Declare "
 				                  "constructors directly inside a class body");
@@ -286,7 +321,7 @@ initial:;
 		}
 		case Lexer::TokenType::ENUM: {
 			if (context.currentClassId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Cannot declare enum in class", "Declare "
 				                  "enums at file/top-level scope, not inside a "
 				                  "class");
@@ -296,19 +331,19 @@ initial:;
 		}
 		case Lexer::TokenType::CLASS: {
 			if (context.currentClassId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Class declarations are not "
 				                  "allowed inside other class", "Move "
 				                  "class declaration to top-level scope");
 			}
 			if (context.currentFunctionId != context.mainFunctionId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Class declarations are not "
 				                  "allowed inside function", "Move class "
 				                  "declaration to top-level scope");
 			}
 			if (context.currentClosureNode) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Class declarations are not "
 				                  "allowed inside closure", "Move class "
 				                  "declaration to top-level scope");
@@ -321,7 +356,7 @@ initial:;
 		}
 		case Lexer::TokenType::AT_SIGN: {
 			if (context.currentFunctionId != context.mainFunctionId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Annotation declaration are not "
 				                  "allowed inside function", "Place "
 				                  "annotations on top-level or class members");
@@ -336,16 +371,16 @@ initial:;
 		case Lexer::TokenType::PUBLIC: {
 			if (context.modifierflags & ModifierFlags::MF_PUBLIC)
 				throw ParserError(
-				    token->line, "Duplicate modifier 'public'", "Use "
+				    *token, "Duplicate modifier 'public'", "Use "
 				                 "'public' modifier only once per declaration");
 			if (context.modifierflags & ModifierFlags::MF_PRIVATE)
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Invalid modifier combination: "
 				                  "'public' and 'private'", "Choose either "
 				                  "'public' or 'private', not both");
 			if (context.modifierflags & ModifierFlags::MF_PROTECTED)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: Invalid modifier combination: "
 				    "'public' and 'protected'", "Choose either "
 				    "'public' or 'protected', not both");
@@ -362,17 +397,17 @@ initial:;
 		}
 		case Lexer::TokenType::PRIVATE: {
 			if (context.modifierflags & ModifierFlags::MF_PRIVATE)
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Duplicate modifier 'private'", ""
 				                  "Use 'private' modifier only once per "
 				                  "declaration");
 			if (context.modifierflags & ModifierFlags::MF_PUBLIC)
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Invalid modifier combination: "
 				                  "'private' and 'public'", "Choose either "
 				                  "'private' or 'public', not both");
 			if (context.modifierflags & ModifierFlags::MF_PROTECTED)
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Invalid modifier combination: "
 				                  "'private' and 'protected'", "Choose "
 				                  "either 'private' or 'protected', not both");
@@ -389,19 +424,19 @@ initial:;
 		}
 		case Lexer::TokenType::PROTECTED: {
 			if (context.modifierflags & ModifierFlags::MF_PROTECTED)
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Duplicate modifier 'protected'", "Use "
 				                  "'protected' modifier only once per "
 				                  "declaration");
 			if (context.modifierflags & ModifierFlags::MF_PUBLIC)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: Invalid modifier combination: "
 				    "'protected' and 'public'", "Choose either "
 				    "'protected' or 'public', not both");
 			if (context.modifierflags & ModifierFlags::MF_PRIVATE)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: Invalid modifier combination: "
 				    "'protected' and 'private'", "Choose either "
 				    "'protected' or 'private', not both");
@@ -420,7 +455,7 @@ initial:;
 		case Lexer::TokenType::STATIC: {
 			if (context.modifierflags & ModifierFlags::MF_STATIC)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: Duplicate modifier 'static'", "Use "
 				    "'static' modifier only once per declaration");
 			if (!nextTokenSameLine(&token, context.tokens, i, token->line)) {
@@ -435,7 +470,7 @@ initial:;
 		}
 		case Lexer::TokenType::OVERRIDE: {
 			if (context.currentFunctionId != context.mainFunctionId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: 'override' is not allowed inside a function"
 				                  "", "Place 'override' on top-level or class member functions");
 			}
@@ -451,7 +486,7 @@ initial:;
 		}
 		case Lexer::TokenType::OPERATOR: {
 			if (context.currentFunctionId != context.mainFunctionId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: 'operator' is not allowed inside a function"
 				                  "", "Place 'operator' on top-level or class member functions");
 			}
@@ -467,7 +502,7 @@ initial:;
 		}
 		case Lexer::TokenType::IMPLICIT: {
 			if (context.currentFunctionId != context.mainFunctionId) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: 'implicit' is not allowed inside a function"
 				                  "", "Place 'implicit' on constructor or method declaration");
 			}
@@ -488,12 +523,12 @@ initial:;
 		case Lexer::TokenType::LATEINIT: {
 			if (!(context.mode->flags & LibraryFlags::ALLOW_LATEINIT_KEYWORD)) {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: 'lateinit' keyword is disabled. "
 				    "\nNote: Enable 'allowLateinitKeyword' to use it.");
 			}
 			if (context.modifierflags & ModifierFlags::MF_LATEINIT)
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: Duplicate modifier 'lateinit'", ""
 				                  "Use 'lateinit' modifier only once per "
 				                  "declaration");
@@ -512,7 +547,7 @@ initial:;
 		}
 		default:
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Unexpected token " + token->toString(context) +
 			        "", "Ensure correct syntax or remove unexpected token");
 	}
@@ -520,11 +555,11 @@ initial:;
 	return nullptr;
 err_call_func:;
 	throw ParserError(
-	    token->line,
+	    *token,
 	    "Command are not allowed outside a function ", "Move statements or "
 	    "expressions inside a function body");
 	// err_call_class:;
-	// 	throw ParserError(token->line, "Command are not allowed outside class
+	// 	throw ParserError(*token, "Command are not allowed outside class
 	// ");
 }
 
@@ -532,6 +567,7 @@ template <bool loadedLBrace>
 bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
               bool createScope, BlockNode *block) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token firstToken = *token;
 	uint32_t firstLine = token->line;
 	uint32_t firstCol = token->col;
 	if (createScope)
@@ -586,12 +622,13 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 				continue;
 			if (context.annotationFlags || context.modifierflags) {
 				throw ParserError(
-				    node->line,
+				    *node,
 				    "Bug: Annotations and modifiers hasn't reset yet");
 			}
 			nodes.push_back(node);
-		} catch (const ParserError &err) {
+		} catch (ParserError &err) {
 			context.hasError = true;
+			locateParserError(context.tokens, err, i);
 			context.logError(err);
 			Lexer::Token *token;
 			uint32_t countScope = 1;
@@ -622,19 +659,18 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 			}
 		}
 	}
-	if (context.autoCloseBracketsOnEof && !context.hasError) {
-		if (block && !context.tokens.empty()) {
-			block->endLine = context.tokens.back().endLine ? context.tokens.back().endLine : context.tokens.back().line;
-			block->endCol = ExprNode::tokenLastCol(context.tokens.back());
-		}
-		if (createScope)
-			context.getCurrentFunctionInfo(in_data)->popBackScope();
-		return true;
-	}
+	throwIfBracketUnclosed(context);
 	throw ParserError(
-	    firstLine,
+	    firstToken,
 	    "Expected } but not found", "Close the block with a matching '}' "
 	    "bracket");
+}
+
+void throwIfBracketUnclosed(ParserContext &context) {
+	if (!context.mainLexerContext || !context.mainLexerContext->unclosedBracket) return;
+	Lexer::LexerError err = std::move(*context.mainLexerContext->unclosedBracket);
+	context.mainLexerContext->unclosedBracket.reset();
+	throw ParserError(err.line, err.col, err.endLine, err.endCol, err.message, err.hint, err.code);
 }
 
 void ensureEndline(in_func, size_t &i) {
@@ -658,6 +694,7 @@ void ensureEndline(in_func, size_t &i) {
 			--i;
 			return;
 		}
+		Lexer::Token extraToken = *token;
 		std::string line = token->toString(context);
 		while (nextTokenSameLine(&token, context.tokens, i, token->line)) {
 			line += " " + token->toString(context);
@@ -665,7 +702,7 @@ void ensureEndline(in_func, size_t &i) {
 		}
 		--i;
 		throw ParserError(
-		    context.tokens[i].line,
+		    extraToken,
 		    "Multiple commands are not allowed on a single line: " + line +
 		        "", "Separate commands onto distinct lines or use ';'");
 	}

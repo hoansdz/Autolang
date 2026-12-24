@@ -119,7 +119,6 @@ Autolang incorporates deliberate compiler tolerances so minor generation habits 
 
 - **Type Absorption**: Zero-cost typealiases transparently accept cross-language habits (`List<T>`, `ArrayList<T>`, `Vector<T>` → `Array<T>`; `HashMap<K, V>`, `dict` → `Map<K, V>`; `int`, `string`, `bool`, `Double`).
 - **Method Aliasing**: Hallucinated `.push()` or `.append()` calls on arrays automatically normalize to `.add()` with a compiler warning.
-- **EOF Recovery**: If an LLM response gets truncated by token limits, `autoCloseBracketsOnEof` balances unclosed braces to salvage valid blocks.
 - **Import Normalization**: Automatically handles `import crm.*` by resolving via internal `@import("crm")`.
 
 ---

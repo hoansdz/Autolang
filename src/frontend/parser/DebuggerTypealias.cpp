@@ -28,6 +28,7 @@ void loadTypealias(in_func, size_t &i) {
 		                  "identfier after typealias");
 	}
 	LexerStringId className = token->indexData;
+	Lexer::Token nameToken = *token;
 	std::string leftName = std::string(context.lexerString[className]);
 	bool hasDotLeft = false;
 
@@ -180,7 +181,7 @@ void loadTypealias(in_func, size_t &i) {
 						       std::to_string(prevClassInfo->line) + ". " + hint;
 					}
 				}
-				throw ParserError(firstLine,
+				throw ParserError(nameToken,
 				                  "Class " + std::string(context.lexerString[className]) +
 				                      " already exists", hint);
 			}
@@ -197,7 +198,7 @@ void loadTypealias(in_func, size_t &i) {
 					       ". " + hint;
 				}
 				throw ParserError(
-				    firstLine,
+				    nameToken,
 				    "Typealias '" + std::string(context.lexerString[className]) +
 				        "' already exists", hint);
 			}
@@ -212,6 +213,7 @@ void loadTypealias(in_func, size_t &i) {
 			}
 		}
 	} catch (ParserError &error) {
+		locateParserError(context.tokens, error, i);
 		if (context.preloadGenericData) {
 			context.preloadGenericData = nullptr;
 		}

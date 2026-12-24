@@ -41,7 +41,9 @@ ExprNode *CreateArrayNode::optimize(in_func) {
 				           compile.classes[targetExpectedId]->getName(compile) +
 				           " but '" +
 				           compile.classes[classId]->getName(compile) +
-				           "' found", "Ensure target variable type is compatible with Array.");
+				           "' found", "Ensure target variable type is compatible with Array.", "",
+				    DiagnosticDetails::typeMismatch(compile.classes[targetExpectedId]->getName(compile),
+				                                    compile.classes[classId]->getName(compile)));
 			}
 		}
 		return this;
@@ -52,7 +54,9 @@ ExprNode *CreateArrayNode::optimize(in_func) {
 		throwError("Type mismatch, expected Array<> but '" +
 		           compile.classes[classId]->getName(compile) +
 		           "' found", "Ensure target variable type is an Array<T> "
-		           "instance.");
+		           "instance.", "",
+		    DiagnosticDetails::typeMismatch("Array<>",
+		                                    compile.classes[classId]->getName(compile)));
 	}
 	auto genericType = classInfo->genericTypeId[0];
 	auto valueMustBeClassId = *genericType->classId;
@@ -133,7 +137,9 @@ ExprNode *CreateArrayNode::optimize(in_func) {
 		           compile.classes[value->classId]->getName(compile) + " to " +
 		           compile.classes[valueMustBeClassId]->getName(compile) +
 		           "", "Ensure all elements in the Array match the "
-		           "expected element type or provide an explicit conversion.");
+		           "expected element type or provide an explicit conversion.", "",
+		    DiagnosticDetails::typeMismatch(compile.classes[valueMustBeClassId]->getName(compile),
+		                                    compile.classes[value->classId]->getName(compile)));
 	}
 	return this;
 }

@@ -125,7 +125,7 @@ struct ExprNode {
 	inline bool isImplicitSyntaxCast() const {
 		return kind == NodeType::CAST && col == 0;
 	}
-	[[noreturn]] void throwError(std::string message, std::string hint = "", std::string code = "");
+	[[noreturn]] void throwError(std::string message, std::string hint = "", std::string code = "", DiagnosticDetails details = {});
 	void warning(in_func, std::string message);
 	static inline void deleteNode(ExprNode *node) {};
 	void loadOpcodeLine(in_func, std::vector<uint8_t> &bytecodes);
@@ -553,6 +553,7 @@ struct BinaryNode : HasClassIdNode {
 	    : HasClassIdNode(NodeType::BINARY, 0, line),
 	      contextCallClassId(contextCallClassId), left(left), right(right),
 	      tokenIndex(tokenIndex), op(op) {}
+	ExprNode *nullableOperand();
 	ExprNode *leftOpRight(in_func, ConstValueNode *l, ConstValueNode *r);
 	ExprNode *resolve(in_func) override;
 	ExprNode *optimize(in_func) override;
@@ -661,7 +662,7 @@ struct GetPropNode : AccessNode {
 	      contextCallClassId(contextCallClassId), caller(caller),
 	      nameId(nameId), isInitial(isInitial), isStatic(false),
 	      accessNullable(accessNullable) {}
-	[[noreturn]] void throwMemberError(std::string message, std::string hint = "", std::string code = "");
+	[[noreturn]] void throwMemberError(std::string message, std::string hint = "", std::string code = "", DiagnosticDetails details = {});
 	ExprNode *resolve(in_func) override;
 	bool optimizeSkipIfNotFoundMember(in_func);
 	ExprNode *optimize(in_func) override;
@@ -947,6 +948,11 @@ struct CallNode : NullableNode {
 	bool accessNullable;
 	bool isSuper = false;
 	bool optimized = false;
+	// Position of the called name after '.', 0 when the call has no receiver
+	uint32_t nameLine = 0;
+	uint32_t nameCol = 0;
+	uint32_t nameEndLine = 0;
+	uint32_t nameEndCol = 0;
 	CallNode(uint32_t line, uint32_t tokenIndex,
 	         std::optional<ClassId> contextCallClassId, HasClassIdNode *caller,
 	         LexerStringId nameId, std::vector<HasClassIdNode *> arguments,
@@ -972,6 +978,7 @@ struct CallNode : NullableNode {
 	      argumentNames(std::move(argumentNames)),
 	      justFindStatic(justFindStatic),
 	      accessNullable(accessNullable) {}
+	[[noreturn]] void throwNameError(std::string message, std::string code, DiagnosticDetails details);
 	ExprNode *resolve(in_func) override;
 	ExprNode *optimize(in_func) override;
 	bool putBytecodesIfMustBeCalled(in_func,

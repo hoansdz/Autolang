@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/cgo"
+	"sync"
 	"unsafe"
 )
 
@@ -40,6 +41,11 @@ const (
 // Compiler wraps an isolated AutoLang compiler and VM instance.
 type Compiler struct {
 	ptr *C.AutolangCompiler
+
+	// mu guards the fields below, and ptr against Close
+	mu         sync.Mutex
+	executions int
+	closing    bool
 }
 
 // LibraryMeta describes a registered AutoLang library.
@@ -241,6 +247,11 @@ type Diagnostic struct {
 	Code     string `json:"code"`
 	Message  string `json:"message"`
 	Severity string `json:"severity"`
+	// Suggestions lists existing names close to a misspelled one, closest first.
+	Suggestions []string `json:"suggestions"`
+	// ExpectedType and ActualType are set for type mismatches only.
+	ExpectedType string `json:"expectedType"`
+	ActualType   string `json:"actualType"`
 }
 
 // CheckResult holds the output of CheckScript.
@@ -290,13 +301,26 @@ func NewCompilerWithConfig(cfg map[string]any) (*Compiler, error) {
 }
 
 // Close releases all native resources associated with this compiler and VM instance.
+// While the compiler is executing, they are released as soon as it finishes.
 func (c *Compiler) Close() {
-	if c == nil || c.ptr == nil {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.ptr == nil || c.closing {
+		c.mu.Unlock()
 		return
 	}
 	runtime.SetFinalizer(c, nil)
-	C.al_compiler_destroy(c.ptr)
+	c.closing = true
+	if c.executions > 0 {
+		c.mu.Unlock()
+		return
+	}
+	ptr := c.ptr
 	c.ptr = nil
+	c.mu.Unlock()
+	C.al_compiler_destroy(ptr)
 }
 
 func boolToInt(b bool) C.int {
@@ -323,7 +347,12 @@ func (c *Compiler) Compile(path, code string) bool {
 }
 
 func (c *Compiler) Run() bool {
-	return C.al_compiler_run(c.ptr) != 0
+	ptr := c.enter()
+	if ptr == nil {
+		return false
+	}
+	defer c.leave()
+	return C.al_compiler_run(ptr) != 0
 }
 
 func (c *Compiler) CompileAndRun(path, code string) bool {
@@ -331,7 +360,12 @@ func (c *Compiler) CompileAndRun(path, code string) bool {
 	cCode := C.CString(code)
 	defer C.free(unsafe.Pointer(cPath))
 	defer C.free(unsafe.Pointer(cCode))
-	return C.al_compiler_compile_and_run(c.ptr, cPath, cCode) != 0
+	ptr := c.enter()
+	if ptr == nil {
+		return false
+	}
+	defer c.leave()
+	return C.al_compiler_compile_and_run(ptr, cPath, cCode) != 0
 }
 
 func (c *Compiler) Refresh() {
@@ -439,12 +473,6 @@ func (c *Compiler) SetShowWarnings(enable bool) {
 	C.al_compiler_set_show_warnings(c.ptr, boolToInt(enable))
 }
 func (c *Compiler) GetShowWarnings() bool { return C.al_compiler_get_show_warnings(c.ptr) != 0 }
-func (c *Compiler) SetAutoCloseBracketsOnEof(enable bool) {
-	C.al_compiler_set_auto_close_brackets_on_eof(c.ptr, boolToInt(enable))
-}
-func (c *Compiler) GetAutoCloseBracketsOnEof() bool {
-	return C.al_compiler_get_auto_close_brackets_on_eof(c.ptr) != 0
-}
 func (c *Compiler) SetAllowImplicitVarDeclaration(enable bool) {
 	C.al_compiler_set_allow_implicit_var_declaration(c.ptr, boolToInt(enable))
 }

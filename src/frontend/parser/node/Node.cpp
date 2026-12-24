@@ -32,14 +32,16 @@ void ExprNode::loadOpcodeLine(in_func, std::vector<uint8_t> &bytecodes) {
 	    line, bytecodes.size() - context.currentBytecodePos);
 }
 
-void ExprNode::throwError(std::string message, std::string hint, std::string code) {
+void ExprNode::throwError(std::string message, std::string hint, std::string code, DiagnosticDetails details) {
 	ParserContext::mode = mode;
 	if (code.empty()) {
 		code = classifyErrorCode(message);
 	}
-	throw ParserError(line, col ? col : 1, endLine ? endLine : line,
+	ParserError error(line, col ? col : 1, endLine ? endLine : line,
 	                  (col > 0 && endCol >= col) ? (endCol + 1) : (col ? col + 1 : 2),
 	                  std::move(message), std::move(hint), std::move(code));
+	error.details = std::move(details);
+	throw error;
 }
 
 void ExprNode::warning(in_func, std::string message) {

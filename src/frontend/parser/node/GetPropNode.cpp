@@ -6,11 +6,11 @@
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/ClassFlags.hpp"
 #include "shared/Type.hpp"
-#include <rapidfuzz/fuzz.hpp>
+#include "frontend/parser/NameSuggestions.hpp"
 
 namespace Autolang {
 
-void GetPropNode::throwMemberError(std::string message, std::string hint, std::string code) {
+void GetPropNode::throwMemberError(std::string message, std::string hint, std::string code, DiagnosticDetails details) {
 	if (memberCol > 0) {
 		ParserContext::mode = mode;
 		if (code.empty()) {
@@ -19,10 +19,12 @@ void GetPropNode::throwMemberError(std::string message, std::string hint, std::s
 		uint32_t errLine = memberLine ? memberLine : line;
 		uint32_t errEndLine = memberEndLine ? memberEndLine : errLine;
 		uint32_t errEndCol = (memberEndCol > memberCol) ? memberEndCol : (memberCol + 1);
-		throw ParserError(errLine, memberCol, errEndLine, errEndCol,
+		ParserError error(errLine, memberCol, errEndLine, errEndCol,
 		                  std::move(message), std::move(hint), std::move(code));
+		error.details = std::move(details);
+		throw error;
 	}
-	throwError(std::move(message), std::move(hint), std::move(code));
+	throwError(std::move(message), std::move(hint), std::move(code), std::move(details));
 }
 
 ExprNode *GetPropNode::resolve(in_func) {
@@ -250,30 +252,16 @@ ExprNode *GetPropNode::optimize(in_func) {
 					return res;
 				}
 			}
-			std::string bestSuggestion;
-			std::string bestSuggestionDesc;
-			bool isFunctionSuggestion = false;
-			double bestScore = 0.0;
-			auto checkSuggestion = [&](std::string_view candidate,
-			                           bool isFunc = false,
-			                           const std::string &desc = "") {
-				double score = rapidfuzz::fuzz::ratio(name, candidate);
-				if (score > bestScore && score >= 60.0) {
-					bestScore = score;
-					bestSuggestion = candidate;
-					bestSuggestionDesc = desc;
-					isFunctionSuggestion = isFunc;
-				}
-			};
+			NameSuggestions suggestions{std::string(name)};
 			for (auto *decl : classInfo->member) {
 				if (decl) {
-					checkSuggestion(decl->name, false);
+					suggestions.add(decl->name);
 				}
 			}
 			for (const auto [nameId, declarationNode] :
 			     classInfo->staticMember) {
 				if (declarationNode) {
-					checkSuggestion(declarationNode->name, false);
+					suggestions.add(declarationNode->name);
 				}
 			}
 			for (const auto &[funcNameId, funcVec] : classInfo->allFunction) {
@@ -283,7 +271,7 @@ ExprNode *GetPropNode::optimize(in_func) {
 					if (funcInfo)
 						desc = funcInfo->description;
 				}
-				checkSuggestion(context.lexerString[funcNameId], true, desc);
+				suggestions.add(context.lexerString[funcNameId], true, desc);
 			}
 
 			std::string errorMsg = "Cannot find member name '" + std::string(name) +
@@ -298,21 +286,21 @@ ExprNode *GetPropNode::optimize(in_func) {
 						errorMsg += " (" + fInfo->description + ")";
 					}
 				}
-			} else if (!bestSuggestion.empty() && bestSuggestion != name) {
-				if (isFunctionSuggestion) {
-					errorMsg += "\nDid you mean function: '" + bestSuggestion +
+			} else if (suggestions.hasBest()) {
+				if (suggestions.isFunction()) {
+					errorMsg += "\nDid you mean function: '" + suggestions.best() +
 					            "()' ?";
 				} else {
-					errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
+					errorMsg += suggestions.didYouMean();
 				}
-				if (!bestSuggestionDesc.empty()) {
-					errorMsg += " (" + bestSuggestionDesc + ")";
+				if (!suggestions.description().empty()) {
+					errorMsg += " (" + suggestions.description() + ")";
 				}
 			}
 			errorMsg += "\nHint: Check member name spelling or verify whether "
 			            "it is declared in class '" +
 			            clazz->getName(compile) + "'.";
-			throwMemberError(errorMsg);
+			throwMemberError(errorMsg, "", "", suggestions.details());
 		}
 		declaration = it_->second;
 		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&

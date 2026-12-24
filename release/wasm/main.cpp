@@ -4,6 +4,7 @@
 
 #include "backend/vm/ANotifier.hpp"
 #include "shared/ANativeFunctionData.hpp"
+#include "shared/JSFunction.hpp"
 #include <Autolang.hpp>
 #include "frontend/reflection/LanguageIntelligenceJson.hpp"
 #include <cstdio>
@@ -40,25 +41,21 @@ static Autolang::ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 			cfg.enableKotlinCompat = compat["enableKotlinCompat"].get<bool>();
 		}
 	}
-	cfg.autoCloseBracketsOnEof = !cfg.strictMode;
 	cfg.allowImplicitVarDeclaration = !cfg.strictMode;
 	if (j.contains("compatibility") && j["compatibility"].is_object()) {
 		const auto &compat = j["compatibility"];
-		if (compat.contains("autoCloseBracketsOnEof") && compat["autoCloseBracketsOnEof"].is_boolean()) {
-			cfg.autoCloseBracketsOnEof = compat["autoCloseBracketsOnEof"].get<bool>();
-		}
 		if (compat.contains("allowImplicitVarDeclaration") && compat["allowImplicitVarDeclaration"].is_boolean()) {
 			cfg.allowImplicitVarDeclaration = compat["allowImplicitVarDeclaration"].get<bool>();
 		}
-	}
-	if (j.contains("autoCloseBracketsOnEof") && j["autoCloseBracketsOnEof"].is_boolean()) {
-		cfg.autoCloseBracketsOnEof = j["autoCloseBracketsOnEof"].get<bool>();
 	}
 	if (j.contains("allowImplicitVarDeclaration") && j["allowImplicitVarDeclaration"].is_boolean()) {
 		cfg.allowImplicitVarDeclaration = j["allowImplicitVarDeclaration"].get<bool>();
 	}
 	if (j.contains("enableGC") && j["enableGC"].is_boolean()) {
 		cfg.enableGC = j["enableGC"].get<bool>();
+	}
+	if (j.contains("keepAliveAfterRun") && j["keepAliveAfterRun"].is_boolean()) {
+		cfg.keepAliveAfterRun = j["keepAliveAfterRun"].get<bool>();
 	}
 	if (j.contains("limits") && j["limits"].is_object()) {
 		const auto &limits = j["limits"];
@@ -212,6 +209,9 @@ static nlohmann::json diagnosticToJson(const Autolang::Diagnostic &d) {
 	j["code"] = d.code;
 	j["message"] = d.message;
 	j["severity"] = d.severity;
+	j["suggestions"] = d.suggestions;
+	j["expectedType"] = d.expectedType;
+	j["actualType"] = d.actualType;
 	return j;
 }
 
@@ -238,6 +238,7 @@ class CompilerWrapper {
 			return parseCompilerConfig(j);
 		}()) {
 		setvbuf(stderr, NULL, _IONBF, 0);
+		compiler.vm.hostContext = this;
 		nlohmann::json j;
 		try {
 			if (!configJson.empty()) {
@@ -302,15 +303,9 @@ class CompilerWrapper {
 		compiler.setStrictMode(strictMode);
 		if (j.contains("compatibility") && j["compatibility"].is_object()) {
 			const auto &compat = j["compatibility"];
-			if (compat.contains("autoCloseBracketsOnEof") && compat["autoCloseBracketsOnEof"].is_boolean()) {
-				compiler.setAutoCloseBracketsOnEof(compat["autoCloseBracketsOnEof"].get<bool>());
-			}
 			if (compat.contains("allowImplicitVarDeclaration") && compat["allowImplicitVarDeclaration"].is_boolean()) {
 				compiler.setAllowImplicitVarDeclaration(compat["allowImplicitVarDeclaration"].get<bool>());
 			}
-		}
-		if (j.contains("autoCloseBracketsOnEof") && j["autoCloseBracketsOnEof"].is_boolean()) {
-			compiler.setAutoCloseBracketsOnEof(j["autoCloseBracketsOnEof"].get<bool>());
 		}
 		if (j.contains("allowImplicitVarDeclaration") && j["allowImplicitVarDeclaration"].is_boolean()) {
 			compiler.setAllowImplicitVarDeclaration(j["allowImplicitVarDeclaration"].get<bool>());
@@ -462,14 +457,6 @@ class CompilerWrapper {
 		return compiler.getShowWarnings();
 	}
 
-	void setAutoCloseBracketsOnEof(bool enable) {
-		compiler.setAutoCloseBracketsOnEof(enable);
-	}
-
-	bool getAutoCloseBracketsOnEof() {
-		return compiler.getAutoCloseBracketsOnEof();
-	}
-
 	void setAllowImplicitVarDeclaration(bool enable) {
 		compiler.setAllowImplicitVarDeclaration(enable);
 	}
@@ -499,6 +486,112 @@ class CompilerWrapper {
 	bool getEnableGC() { return compiler.getEnableGC(); }
 
 	size_t collectGarbage() { return compiler.collectGarbage(); }
+
+	void setKeepAliveAfterRun(bool enable) {
+		compiler.setKeepAliveAfterRun(enable);
+	}
+
+	bool getKeepAliveAfterRun() { return compiler.getKeepAliveAfterRun(); }
+
+	bool isProgramAlive() { return compiler.isProgramAlive(); }
+
+	void releaseProgram() { compiler.releaseProgram(); }
+
+	// Creates the callable JS sees for a function object
+	val functionFactory = val::undefined();
+	void setFunctionFactory(val factory) { functionFactory = factory; }
+
+	void dropFunction(double handle) {
+		compiler.dropFunction(static_cast<Autolang::HostFunctionHandle>(handle));
+	}
+
+	bool isFunctionHeld(double handle) {
+		return compiler.isFunctionHeld(
+		    static_cast<Autolang::HostFunctionHandle>(handle));
+	}
+
+	static val exceptionToJs(const Autolang::ExceptionInfo &ex) {
+		val obj = val::object();
+		obj.set("message", ex.message);
+		if (!ex.type.empty()) obj.set("type", ex.type);
+		if (!ex.file.empty()) obj.set("file", ex.file);
+		if (ex.line > 0) obj.set("line", ex.line);
+		if (ex.col > 0) obj.set("col", ex.col);
+		val frames = val::array();
+		for (size_t i = 0; i < ex.stackTrace.size(); ++i) {
+			const auto &sf = ex.stackTrace[i];
+			val f = val::object();
+			f.set("functionName", sf.functionName);
+			if (!sf.file.empty()) f.set("file", sf.file);
+			if (sf.line > 0) f.set("line", sf.line);
+			if (sf.col > 0) f.set("col", sf.col);
+			f.set("native", sf.isNative);
+			frames.set(i, f);
+		}
+		obj.set("stackTrace", frames);
+		return obj;
+	}
+
+	// {status: "ok", value} | {status: "exception", error, info} | {status: "invalid", error}
+	template <typename Invoke> val callFromJs(const val &args, Invoke invoke) {
+		val value = val::undefined();
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		Autolang::HostCallResult result;
+		try {
+			result = invoke(
+			    args["length"].as<uint32_t>(),
+			    [&](Autolang::ANotifier &notifier, uint32_t index,
+			        ClassId expected) -> Autolang::AObject * {
+				    return Autolang::jsValueToAObject(notifier, args[index], expected);
+			    },
+			    [&](Autolang::ANotifier &notifier, Autolang::AObject *returned) {
+				    if (returned) {
+					    value = Autolang::aobjectToJs(notifier, returned);
+				    }
+			    });
+		} catch (const std::exception &e) {
+			result.status = Autolang::HostCallResult::Status::INVALID;
+			result.error = e.what();
+		}
+		std::cerr.rdbuf(old);
+		val out = val::object();
+		if (result) {
+			out.set("status", std::string("ok"));
+			out.set("value", value);
+			return out;
+		}
+		const bool threw =
+		    result.status == Autolang::HostCallResult::Status::EXCEPTION;
+		out.set("status", std::string(threw ? "exception" : "invalid"));
+		out.set("error", result.error);
+		if (result.info) {
+			out.set("info", exceptionToJs(*result.info));
+		}
+		return out;
+	}
+
+	val callFunction(std::string name, val args) {
+		return callFromJs(args, [&](uint32_t count, const Autolang::HostArgument &argument,
+		                            const Autolang::HostReturn &onReturn) {
+			return compiler.callFunction(name, count, argument, onReturn);
+		});
+	}
+
+	val callFunctionById(uint32_t functionId, val args) {
+		return callFromJs(args, [&](uint32_t count, const Autolang::HostArgument &argument,
+		                            const Autolang::HostReturn &onReturn) {
+			return compiler.callFunctionById(functionId, count, argument, onReturn);
+		});
+	}
+
+	val callHeldFunction(double handle, val args) {
+		return callFromJs(args, [&](uint32_t count, const Autolang::HostArgument &argument,
+		                            const Autolang::HostReturn &onReturn) {
+			return compiler.callHeldFunction(
+			    static_cast<Autolang::HostFunctionHandle>(handle), count, argument,
+			    onReturn);
+		});
+	}
 
 	void setExecutionTimeoutMs(uint32_t ms) {
 		compiler.setExecutionTimeoutMs(ms);
@@ -588,6 +681,9 @@ class CompilerWrapper {
 			    path.c_str(), data.c_str(), mainSourceConfig);
 			std::cerr.rdbuf(old);
 			return result && !compiler.hasException();
+		} catch (const Autolang::HostCallError &) {
+			std::cerr.rdbuf(old);
+			throw;
 		} catch (const std::exception &e) {
 			std::cerr << e.what() << "\n";
 		}
@@ -608,6 +704,9 @@ class CompilerWrapper {
 			    compiler.compile(path.c_str(), data.c_str(), mainSourceConfig);
 			std::cerr.rdbuf(old);
 			return result;
+		} catch (const Autolang::HostCallError &) {
+			std::cerr.rdbuf(old);
+			throw;
 		} catch (const std::exception &e) {
 			std::cerr.rdbuf(old);
 			return false;
@@ -620,6 +719,8 @@ class CompilerWrapper {
 		try {
 			compiler.run();
 			return !compiler.hasException();
+		} catch (const Autolang::HostCallError &) {
+			throw;
 		} catch (const std::exception &e) {
 			return false;
 		}
@@ -661,25 +762,7 @@ class CompilerWrapper {
 	val getException() {
 		const auto &ex = compiler.getExceptionInfo();
 		if (ex.has_value()) {
-			val obj = val::object();
-			obj.set("message", ex->message);
-			if (!ex->type.empty()) obj.set("type", ex->type);
-			if (!ex->file.empty()) obj.set("file", ex->file);
-			if (ex->line > 0) obj.set("line", ex->line);
-			if (ex->col > 0) obj.set("col", ex->col);
-			val frames = val::array();
-			for (size_t i = 0; i < ex->stackTrace.size(); ++i) {
-				const auto &sf = ex->stackTrace[i];
-				val f = val::object();
-				f.set("functionName", sf.functionName);
-				if (!sf.file.empty()) f.set("file", sf.file);
-				if (sf.line > 0) f.set("line", sf.line);
-				if (sf.col > 0) f.set("col", sf.col);
-				f.set("native", sf.isNative);
-				frames.set(i, f);
-			}
-			obj.set("stackTrace", frames);
-			return obj;
+			return exceptionToJs(*ex);
 		}
 		if (compiler.hasException()) {
 			val obj = val::object();
@@ -914,7 +997,21 @@ class CompilerWrapper {
 	}
 };
 
+static val exportFunction(Autolang::ANotifier &notifier, Autolang::AObject *object) {
+	auto *wrapper = static_cast<CompilerWrapper *>(notifier.vm->hostContext);
+	if (!wrapper || wrapper->functionFactory.isUndefined()) {
+		return val::undefined();
+	}
+	auto handle = wrapper->compiler.holdFunction(object);
+	if (!handle) {
+		return val::undefined();
+	}
+	return wrapper->functionFactory(static_cast<double>(handle),
+	                                wrapper->compiler.getHeldFunctionParamCount(handle));
+}
+
 EMSCRIPTEN_BINDINGS(autolang_module) {
+	Autolang::jsFunctionExporter = exportFunction;
 	class_<CompilerWrapper>("ACompiler")
 	    .constructor<std::string>()
 	    .function("compileAndRun", &CompilerWrapper::compileAndRun)
@@ -928,8 +1025,6 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("getStrictMode", &CompilerWrapper::getStrictMode)
 	    .function("setShowWarnings", &CompilerWrapper::setShowWarnings)
 	    .function("getShowWarnings", &CompilerWrapper::getShowWarnings)
-	    .function("setAutoCloseBracketsOnEof", &CompilerWrapper::setAutoCloseBracketsOnEof)
-	    .function("getAutoCloseBracketsOnEof", &CompilerWrapper::getAutoCloseBracketsOnEof)
 	    .function("setAllowImplicitVarDeclaration", &CompilerWrapper::setAllowImplicitVarDeclaration)
 	    .function("getAllowImplicitVarDeclaration", &CompilerWrapper::getAllowImplicitVarDeclaration)
 	    .function("setMainSourceConfig", &CompilerWrapper::setMainSourceConfig)
@@ -942,6 +1037,16 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("setEnableGC", &CompilerWrapper::setEnableGC)
 	    .function("getEnableGC", &CompilerWrapper::getEnableGC)
 	    .function("collectGarbage", &CompilerWrapper::collectGarbage)
+	    .function("setKeepAliveAfterRun", &CompilerWrapper::setKeepAliveAfterRun)
+	    .function("getKeepAliveAfterRun", &CompilerWrapper::getKeepAliveAfterRun)
+	    .function("isProgramAlive", &CompilerWrapper::isProgramAlive)
+	    .function("releaseProgram", &CompilerWrapper::releaseProgram)
+	    .function("setFunctionFactory", &CompilerWrapper::setFunctionFactory)
+	    .function("dropFunction", &CompilerWrapper::dropFunction)
+	    .function("isFunctionHeld", &CompilerWrapper::isFunctionHeld)
+	    .function("callFunction", &CompilerWrapper::callFunction)
+	    .function("callFunctionById", &CompilerWrapper::callFunctionById)
+	    .function("callHeldFunction", &CompilerWrapper::callHeldFunction)
 	    .function("setExecutionTimeoutMs",
 	              &CompilerWrapper::setExecutionTimeoutMs)
 	    .function("getExecutionTimeoutMs",

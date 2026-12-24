@@ -23,11 +23,40 @@ struct ParserError : Autolang::Lexer::LexerError {
 	ParserError(uint32_t line, uint32_t col, uint32_t endLine, uint32_t endCol,
 	            std::string msg, std::string hint = "", std::string code = "")
 	    : Autolang::Lexer::LexerError(line, col, endLine, endCol, std::move(msg), std::move(hint), std::move(code)) {}
+	// Points at the whole node
+	ParserError(const ExprNode &node, std::string msg, std::string hint = "", std::string code = "")
+	    : Autolang::Lexer::LexerError(node.line, node.col, node.endLine ? node.endLine : node.line,
+	                                  // Node columns include the last character
+	                                  node.endCol ? node.endCol + 1 : node.col + (node.col > 0),
+	                                  std::move(msg), std::move(hint), std::move(code)) {}
 	ParserError(const Lexer::Token &tok, std::string msg, std::string hint = "", std::string code = "")
 	    : Autolang::Lexer::LexerError(tok.line, tok.col ? tok.col : 1, tok.endLine ? tok.endLine : tok.line,
 	                                  tok.endCol ? tok.endCol : (tok.col ? tok.col + 1 : 2),
 	                                  std::move(msg), std::move(hint), std::move(code)) {}
 };
+
+// Position of the last token the parser looked at. A syntax error that only
+// knows its line is reported there.
+struct ParserCursor {
+	uint32_t line = 0;
+	uint32_t col = 0;
+	uint32_t endLine = 0;
+	uint32_t endCol = 0;
+	// Tokens made up by the lexer (string interpolation) have column 0
+	inline void mark(const Lexer::Token &token) {
+		if (token.col == 0)
+			return;
+		line = token.line;
+		col = token.col;
+		endLine = token.endLine;
+		endCol = token.endCol;
+	}
+};
+inline thread_local ParserCursor parserCursor;
+
+// Fills the column of an error raised while parsing when only its line is known
+void locateParserError(const std::vector<Lexer::Token> &tokens,
+                       ParserError &err, size_t at);
 
 inline void lexerData(in_func, ACompiler &compiler, LibraryData *library,
                       std::vector<Offset> *importOffset) {
@@ -60,6 +89,8 @@ void ensureNoKeyword(in_func, size_t &i);
 void ensureNoAnnotations(in_func, size_t &i);
 Lexer::TokenType getAndEnsureOneAccessModifier(in_func, size_t &i);
 void ensureEndline(in_func, size_t &i);
+// Throws the missing bracket found by the lexer, if it is not reported yet
+void throwIfBracketUnclosed(ParserContext &context);
 ExprNode *loadLine(in_func, size_t &i);
 template <bool hasParams = true>
 CreateClosureNode *loadClosure(in_func, size_t &i);
@@ -142,6 +173,7 @@ inline bool nextToken(Lexer::Token **token, std::vector<Lexer::Token> &tokens,
 	if (i >= tokens.size())
 		return false;
 	*token = &tokens[i];
+	parserCursor.mark(tokens[i]);
 	return true;
 }
 
@@ -152,7 +184,10 @@ inline bool nextTokenSameLine(Lexer::Token **token,
 	if (i >= tokens.size())
 		return false;
 	*token = &tokens[i];
-	return (*token)->line == line;
+	if ((*token)->line != line)
+		return false;
+	parserCursor.mark(tokens[i]);
+	return true;
 }
 
 } // namespace Autolang

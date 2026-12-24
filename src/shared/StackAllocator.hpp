@@ -107,6 +107,13 @@ class StackAllocator {
         setTop(newTop); 
     }
 
+    // Empties every slot from `from` up without releasing what it points to
+    inline void forget(size_t from) {
+        for (size_t i = from; i < chunks.size() * CHUNK_SIZE; ++i) {
+            chunks[i >> CHUNK_SHIFT][i & CHUNK_MASK] = nullptr;
+        }
+    }
+
     inline void restart() {
         if (!chunks.empty()) {
             std::memset(chunks[0], 0, CHUNK_SIZE * sizeof(AObject *));

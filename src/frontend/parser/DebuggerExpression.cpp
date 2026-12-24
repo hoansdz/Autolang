@@ -226,6 +226,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 	size_t startPrimaryToken = i;
 	bool wasParenthesized = false;
 	Lexer::Token *token = &context.tokens[i];
+	parserCursor.mark(*token);
 	uint32_t firstLine = token->line;
 	HasClassIdNode *node;
 	switch (token->type) {
@@ -246,7 +247,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 		case Lexer::TokenType::TO: {
 			node = loadIdentifier(in_data, i);
 			if (!node) {
-				throw ParserError(token->line, "Unexpected identifier expression");
+				throw ParserError(*token, "Unexpected identifier expression");
 			}
 			if (node->kind != NodeType::CALL ||
 			    (context.currentClassId &&
@@ -322,7 +323,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				case Lexer::TokenType::LBRACKET: {
 					if (inputVecs.size() != 1) {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "'Array' expects 1 type argument but " +
 						        std::to_string(inputVecs.size()) +
 						        " were given");
@@ -388,7 +389,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 		case Lexer::TokenType::CONTINUE: {
 			if (!context.canBreakContinue)
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "'" + Lexer::Token(0, token->type).toString(context) +
 				        "' only allowed inside a loop", "Move 'break' or "
 				        "'continue' inside a 'for' or 'while' loop");
@@ -627,6 +628,10 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 						auto callNode = static_cast<CallNode *>(temp);
 						callNode->caller = node;
 						callNode->accessNullable = accessNullable;
+						callNode->nameLine = token->line;
+						callNode->nameCol = token->col;
+						callNode->nameEndLine = token->endLine ? token->endLine : token->line;
+						callNode->nameEndCol = token->endCol ? token->endCol : (token->col + 1);
 						if (startPrimaryToken < context.tokens.size() && i < context.tokens.size()) {
 							callNode->setSpan(context.tokens[startPrimaryToken], context.tokens[i]);
 						}
@@ -655,7 +660,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				if (addOptionalNode) {
 					--i;
 					throw ParserError(
-					    firstLine,
+					    context.tokens[startPrimaryToken],
 					    "Invalid assignment target, you must use non "
 					    "null variables to assignment");
 				}
@@ -686,7 +691,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 								} else {
 									ExprNode::deleteNode(value);
 									throw ParserError(
-									    token->line,
+									    *token,
 									    std::string(varNode->declaration->name) +
 									        " cannot be changed because it's val");
 								}
@@ -714,7 +719,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 						break;
 				}
 				ExprNode::deleteNode(value);
-				throw ParserError(firstLine, "Invalid assignment target");
+				throw ParserError(context.tokens[startPrimaryToken], "Invalid assignment target");
 			}
 			default:
 				goto ret;
@@ -740,7 +745,7 @@ bool nextTokenIfMarkNonNull(in_func, size_t &i) {
 	    expect(token, Lexer::TokenType::EXMARK)) {
 		if (!(context.mode->flags & LibraryFlags::ALLOW_NON_NULL_ASSERTION)) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Non-null assertion operator '!' is disabled (enable "
 			    "'allowNonNullAssertion' option to use it)");
 		}
@@ -1056,11 +1061,11 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			switch (identifier->indexData) {
 				case lexerIdInt: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Int does not support named arguments");
 					}
 					if (arguments.size() != 1) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Int expects 1 "
 						                  "argument, but " +
 						                      std::to_string(arguments.size()) +
@@ -1075,11 +1080,11 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				}
 				case lexerIdChar: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Char does not support named arguments");
 					}
 					if (arguments.size() != 1) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Char expects 1 "
 						                  "argument, but " +
 						                      std::to_string(arguments.size()) +
@@ -1094,11 +1099,11 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				}
 				case lexerIdFloat: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Float does not support named arguments");
 					}
 					if (arguments.size() != 1) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Float expects 1 "
 						                  "argument, but " +
 						                      std::to_string(arguments.size()) +
@@ -1113,11 +1118,11 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				}
 				case lexerIdBool: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Bool does not support named arguments");
 					}
 					if (arguments.size() != 1) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Bool expects 1 "
 						                  "argument, but " +
 						                      std::to_string(arguments.size()) +
@@ -1132,11 +1137,11 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				}
 				case lexerIdgetClassId: {
 					if (!argumentNames.empty() && argumentNames[0] != 0) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: getClassId does not support named arguments");
 					}
 					if (arguments.size() != 1) {
-						throw ParserError(firstLine,
+						throw ParserError(*identifier,
 						                  "Invalid call: Bool expects 1 "
 						                  "argument, but " +
 						                      std::to_string(arguments.size()) +
@@ -1231,7 +1236,7 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 		case Lexer::TokenType::EXMARK: {
 			if (!(context.mode->flags &
 			      LibraryFlags::ALLOW_NON_NULL_ASSERTION)) {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Non-null assertion operator '!' is "
 				                  "disabled (enable 'allowNonNullAssertion' "
 				                  "option to use it)");
@@ -1495,7 +1500,7 @@ foundFlag:
 			}
 		}
 	} catch (const std::exception &) {
-		throw ParserError(token->line, "Invalid numeric literal: " + std::string(data));
+		throw ParserError(*token, "Invalid numeric literal: " + std::string(data));
 	}
 }
 

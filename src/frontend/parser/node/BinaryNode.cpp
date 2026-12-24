@@ -14,6 +14,12 @@ namespace Autolang {
 	case Lexer::TokenType::token:                                              \
 		return func(l, r);
 
+// The operand an error about null should point at
+ExprNode *BinaryNode::nullableOperand() {
+	ExprNode *operand = left->isNullable() ? left : right;
+	return operand->col ? operand : this;
+}
+
 ExprNode *BinaryNode::leftOpRight(in_func, ConstValueNode *l,
                                   ConstValueNode *r) {
 	switch (op) {
@@ -257,7 +263,7 @@ ExprNode *BinaryNode::resolve(in_func) {
 		//            " operator with " +
 		//            compile.classes[l->classId]->getName(compile) + " and " +
 		//            compile.classes[r->classId]->getName(compile));
-		throw ParserError(line, err.what());
+		throw ParserError(*this, err.what());
 	}
 }
 
@@ -344,7 +350,7 @@ ExprNode *BinaryNode::optimize(in_func) {
 		case Lexer::TokenType::NOT_IN: {
 			if (right->isNullable() ||
 			    (left->isNullable() && right->kind != NodeType::RANGE)) {
-				throwError(
+				nullableOperand()->throwError(
 				    "Cannot use operator '" +
 				    Lexer::Token(0, op).toString(context) +
 				    "' with nullable value: " + left->getClassName(in_data) +
@@ -360,7 +366,9 @@ ExprNode *BinaryNode::optimize(in_func) {
 				throwError("Type mismatch: expected 'Int' but '" +
 				           left->getClassName(in_data) +
 				           "' found", "Range membership checks require an "
-				           "integer index value on the left side.");
+				           "integer index value on the left side.", "",
+				    DiagnosticDetails::typeMismatch("Int",
+				                                    left->getClassName(in_data)));
 			}
 
 			classId = DefaultClass::boolClassId;
@@ -482,7 +490,7 @@ ExprNode *BinaryNode::optimize(in_func) {
 			if (left->classId != DefaultClass::stringClassId &&
 			    right->classId != DefaultClass::stringClassId) {
 				if (left->isNullable() || right->isNullable()) {
-					throwError(
+					nullableOperand()->throwError(
 					    "Cannot use operator '" +
 					    Lexer::Token(0, op).toString(context) +
 					    "' with nullable value: " + left->getClassName(in_data) +
@@ -516,7 +524,7 @@ ExprNode *BinaryNode::optimize(in_func) {
 				    right, Autolang::DefaultClass::intClassId);
 			}
 			if (left->isNullable() || right->isNullable()) {
-				throwError(
+				nullableOperand()->throwError(
 				    "Cannot use operator '" +
 				    Lexer::Token(0, op).toString(context) +
 				    "' with nullable value: " + left->getClassName(in_data) +
@@ -600,7 +608,7 @@ ExprNode *BinaryNode::optimize(in_func) {
 				           "not class names.");
 			}
 			if (left->isNullable() || right->isNullable())
-				throwError(
+				nullableOperand()->throwError(
 				    "Cannot use operator '" +
 				    Lexer::Token(0, op).toString(context) +
 				    "' with nullable value: " + left->getClassName(in_data) +

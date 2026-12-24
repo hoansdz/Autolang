@@ -42,25 +42,21 @@ static Autolang::ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 			cfg.enableKotlinCompat = compat["enableKotlinCompat"].get<bool>();
 		}
 	}
-	cfg.autoCloseBracketsOnEof = !cfg.strictMode;
 	cfg.allowImplicitVarDeclaration = !cfg.strictMode;
 	if (j.contains("compatibility") && j["compatibility"].is_object()) {
 		const auto &compat = j["compatibility"];
-		if (compat.contains("autoCloseBracketsOnEof") && compat["autoCloseBracketsOnEof"].is_boolean()) {
-			cfg.autoCloseBracketsOnEof = compat["autoCloseBracketsOnEof"].get<bool>();
-		}
 		if (compat.contains("allowImplicitVarDeclaration") && compat["allowImplicitVarDeclaration"].is_boolean()) {
 			cfg.allowImplicitVarDeclaration = compat["allowImplicitVarDeclaration"].get<bool>();
 		}
-	}
-	if (j.contains("autoCloseBracketsOnEof") && j["autoCloseBracketsOnEof"].is_boolean()) {
-		cfg.autoCloseBracketsOnEof = j["autoCloseBracketsOnEof"].get<bool>();
 	}
 	if (j.contains("allowImplicitVarDeclaration") && j["allowImplicitVarDeclaration"].is_boolean()) {
 		cfg.allowImplicitVarDeclaration = j["allowImplicitVarDeclaration"].get<bool>();
 	}
 	if (j.contains("enableGC") && j["enableGC"].is_boolean()) {
 		cfg.enableGC = j["enableGC"].get<bool>();
+	}
+	if (j.contains("keepAliveAfterRun") && j["keepAliveAfterRun"].is_boolean()) {
+		cfg.keepAliveAfterRun = j["keepAliveAfterRun"].get<bool>();
 	}
 	if (j.contains("limits") && j["limits"].is_object()) {
 		const auto &limits = j["limits"];
@@ -145,6 +141,7 @@ class CompilerWrapper {
 			return parseCompilerConfig(j);
 		}()) {
 		setvbuf(stderr, NULL, _IONBF, 0);
+		compiler.vm.hostContext = this;
 		nlohmann::json j;
 		try {
 			if (!configJson.empty()) {
@@ -209,15 +206,9 @@ class CompilerWrapper {
 		compiler.setStrictMode(strictMode);
 		if (j.contains("compatibility") && j["compatibility"].is_object()) {
 			const auto &compat = j["compatibility"];
-			if (compat.contains("autoCloseBracketsOnEof") && compat["autoCloseBracketsOnEof"].is_boolean()) {
-				compiler.setAutoCloseBracketsOnEof(compat["autoCloseBracketsOnEof"].get<bool>());
-			}
 			if (compat.contains("allowImplicitVarDeclaration") && compat["allowImplicitVarDeclaration"].is_boolean()) {
 				compiler.setAllowImplicitVarDeclaration(compat["allowImplicitVarDeclaration"].get<bool>());
 			}
-		}
-		if (j.contains("autoCloseBracketsOnEof") && j["autoCloseBracketsOnEof"].is_boolean()) {
-			compiler.setAutoCloseBracketsOnEof(j["autoCloseBracketsOnEof"].get<bool>());
 		}
 		if (j.contains("allowImplicitVarDeclaration") && j["allowImplicitVarDeclaration"].is_boolean()) {
 			compiler.setAllowImplicitVarDeclaration(j["allowImplicitVarDeclaration"].get<bool>());
@@ -407,14 +398,6 @@ class CompilerWrapper {
 		return compiler.getShowWarnings();
 	}
 
-	void setAutoCloseBracketsOnEof(bool enable) {
-		compiler.setAutoCloseBracketsOnEof(enable);
-	}
-
-	bool getAutoCloseBracketsOnEof() {
-		return compiler.getAutoCloseBracketsOnEof();
-	}
-
 	void setAllowImplicitVarDeclaration(bool enable) {
 		compiler.setAllowImplicitVarDeclaration(enable);
 	}
@@ -444,6 +427,73 @@ class CompilerWrapper {
 	bool getEnableGC() { return compiler.getEnableGC(); }
 
 	size_t collectGarbage() { return compiler.collectGarbage(); }
+
+	void setKeepAliveAfterRun(bool enable) {
+		compiler.setKeepAliveAfterRun(enable);
+	}
+
+	bool getKeepAliveAfterRun() { return compiler.getKeepAliveAfterRun(); }
+
+	bool isProgramAlive() { return compiler.isProgramAlive(); }
+
+	void releaseProgram() { compiler.releaseProgram(); }
+
+	// Shared with the functions handed to Python, cleared when this object goes away
+	std::shared_ptr<CompilerWrapper *> self =
+	    std::make_shared<CompilerWrapper *>(this);
+
+	~CompilerWrapper() { *self = nullptr; }
+
+	using HostInvoke = std::function<Autolang::HostCallResult(
+	    uint32_t, const Autolang::HostArgument &, const Autolang::HostReturn &)>;
+
+	py::object callFromPython(const py::args &args, const HostInvoke &invoke) {
+		py::object result = py::none();
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		Autolang::HostCallResult status;
+		try {
+			status = invoke(
+			    static_cast<uint32_t>(args.size()),
+			    [&](Autolang::ANotifier &notifier, uint32_t index,
+			        ClassId expected) -> Autolang::AObject * {
+				    return Autolang::pyValueToAObject(
+				        notifier, py::object(args[index]), expected);
+			    },
+			    [&](Autolang::ANotifier &notifier, Autolang::AObject *value) {
+				    result = Autolang::aobjectToPy(notifier, value);
+			    });
+		} catch (...) {
+			std::cerr.rdbuf(old);
+			throw;
+		}
+		std::cerr.rdbuf(old);
+		if (status) {
+			return result;
+		}
+		if (status.status == Autolang::HostCallResult::Status::INVALID) {
+			throw Autolang::HostCallError(status.error);
+		}
+		py::object type = py::module_::import("autolang").attr("ProgramException");
+		py::object error = type(status.error);
+		error.attr("message") = status.error;
+		error.attr("type") = status.info ? status.info->type : "";
+		error.attr("file") = status.info ? status.info->file : "";
+		error.attr("line") = status.info ? status.info->line : 0;
+		py::list frames;
+		if (status.info) {
+			for (const auto &frame : status.info->stackTrace) {
+				py::dict item;
+				item["functionName"] = frame.functionName;
+				item["file"] = frame.file;
+				item["line"] = frame.line;
+				item["native"] = frame.isNative;
+				frames.append(item);
+			}
+		}
+		error.attr("stackTrace") = frames;
+		PyErr_SetObject(type.ptr(), error.ptr());
+		throw py::error_already_set();
+	}
 
 	void setExecutionTimeoutMs(uint32_t ms) {
 		compiler.setExecutionTimeoutMs(ms);
@@ -532,6 +582,9 @@ class CompilerWrapper {
 			    path.c_str(), data.c_str(), mainSourceConfig);
 			std::cerr.rdbuf(old);
 			return result && !compiler.hasException();
+		} catch (const Autolang::HostCallError &) {
+			std::cerr.rdbuf(old);
+			throw;
 		} catch (const std::exception &e) {
 		}
 		std::cerr.rdbuf(old);
@@ -551,6 +604,9 @@ class CompilerWrapper {
 			    compiler.compile(path.c_str(), data.c_str(), mainSourceConfig);
 			std::cerr.rdbuf(old);
 			return result;
+		} catch (const Autolang::HostCallError &) {
+			std::cerr.rdbuf(old);
+			throw;
 		} catch (const std::exception &e) {
 			std::cerr.rdbuf(old);
 			return false;
@@ -563,6 +619,8 @@ class CompilerWrapper {
 		try {
 			compiler.run();
 			return !compiler.hasException();
+		} catch (const Autolang::HostCallError &) {
+			throw;
 		} catch (const std::exception &e) {
 			return false;
 		}
@@ -759,6 +817,14 @@ class CompilerWrapper {
 		auto lock = waitForCheck();
 		return compiler.checkPartialScriptPy(code);
 	}
+	py::list getCompletions(const std::string &code, uint32_t line, uint32_t col) {
+		auto lock = waitForCheck();
+		return compiler.getCompletionsPy(code, line, col);
+	}
+	py::dict getSignatureHelp(const std::string &code, uint32_t line, uint32_t col) {
+		auto lock = waitForCheck();
+		return compiler.getSignatureHelpPy(code, line, col);
+	}
 	py::object getScriptSymbols(const std::string &code) {
 		return compiler.getScriptSymbolsPy(code);
 	}
@@ -787,7 +853,94 @@ static auto afterCheck(Result (CompilerWrapper::*method)(Args...) const) {
 	};
 }
 
+// A function object of a kept program, callable from Python
+class HeldFunction {
+  public:
+	HeldFunction(std::shared_ptr<CompilerWrapper *> owner,
+	             Autolang::HostFunctionHandle handle)
+	    : owner(std::move(owner)), handle(handle) {}
+	HeldFunction(const HeldFunction &) = delete;
+	HeldFunction &operator=(const HeldFunction &) = delete;
+	~HeldFunction() { release(); }
+
+	py::object call(const py::args &args) {
+		auto *compiler = live();
+		// The call itself may drop the last reference to the compiler
+		py::object keep = py::cast(compiler, py::return_value_policy::reference);
+		compiler->waitForCheck().unlock();
+		return compiler->callFromPython(
+		    args, [&](uint32_t count, const Autolang::HostArgument &argument,
+		              const Autolang::HostReturn &onReturn) {
+			    return compiler->compiler.callHeldFunction(handle, count, argument,
+			                                               onReturn);
+		    });
+	}
+
+	bool isAlive() const {
+		if (!*owner || !handle) {
+			return false;
+		}
+		(*owner)->waitForCheck().unlock();
+		return (*owner)->compiler.isFunctionHeld(handle);
+	}
+
+	int getParamCount() const {
+		auto *compiler = live();
+		compiler->waitForCheck().unlock();
+		int count = compiler->compiler.getHeldFunctionParamCount(handle);
+		if (count < 0) {
+			throw Autolang::HostCallError(RELEASED);
+		}
+		return count;
+	}
+
+	void release() {
+		if (handle && *owner) {
+			(*owner)->compiler.dropFunction(handle);
+		}
+		handle = 0;
+	}
+
+  private:
+	static constexpr const char *RELEASED =
+	    "This function belongs to a program that has been released";
+	std::shared_ptr<CompilerWrapper *> owner;
+	Autolang::HostFunctionHandle handle;
+
+	CompilerWrapper *live() const {
+		if (!*owner || !handle) {
+			throw Autolang::HostCallError(RELEASED);
+		}
+		return *owner;
+	}
+};
+
+static py::object exportFunction(Autolang::ANotifier &notifier,
+                                 Autolang::AObject *object) {
+	auto *wrapper = static_cast<CompilerWrapper *>(notifier.vm->hostContext);
+	if (!wrapper) {
+		return py::object();
+	}
+	auto handle = wrapper->compiler.holdFunction(object);
+	if (!handle) {
+		return py::object();
+	}
+	return py::cast(new HeldFunction(wrapper->self, handle),
+	                py::return_value_policy::take_ownership);
+}
+
 PYBIND11_MODULE(autolang, m) {
+	py::register_exception<Autolang::HostCallError>(m, "CallError",
+	                                                PyExc_RuntimeError);
+	m.attr("ProgramException") = py::reinterpret_steal<py::object>(
+	    PyErr_NewException("autolang.ProgramException", PyExc_RuntimeError,
+	                       nullptr));
+	Autolang::pyFunctionExporter = exportFunction;
+	py::class_<HeldFunction>(m, "Function")
+	    .def("__call__", &HeldFunction::call)
+	    .def("isAlive", &HeldFunction::isAlive)
+	    .def("getParamCount", &HeldFunction::getParamCount)
+	    .def("release", &HeldFunction::release);
 	py::class_<CompilerWrapper>(m, "ACompiler")
 	    .def(py::init([](py::object config) {
 		    std::string configJson = "{}";
@@ -819,9 +972,6 @@ PYBIND11_MODULE(autolang, m) {
 	    .def("setShowWarnings", afterCheck(&CompilerWrapper::setShowWarnings),
 	         py::arg("enable"))
 	    .def("getShowWarnings", afterCheck(&CompilerWrapper::getShowWarnings))
-	    .def("setAutoCloseBracketsOnEof", afterCheck(&CompilerWrapper::setAutoCloseBracketsOnEof),
-	         py::arg("enable"))
-	    .def("getAutoCloseBracketsOnEof", afterCheck(&CompilerWrapper::getAutoCloseBracketsOnEof))
 	    .def("setAllowImplicitVarDeclaration", afterCheck(&CompilerWrapper::setAllowImplicitVarDeclaration),
 	         py::arg("enable"))
 	    .def("getAllowImplicitVarDeclaration", afterCheck(&CompilerWrapper::getAllowImplicitVarDeclaration))
@@ -838,6 +988,34 @@ PYBIND11_MODULE(autolang, m) {
 	         py::arg("enable"))
 	    .def("getEnableGC", afterCheck(&CompilerWrapper::getEnableGC))
 	    .def("collectGarbage", afterCheck(&CompilerWrapper::collectGarbage))
+	    .def("setKeepAliveAfterRun",
+	         afterCheck(&CompilerWrapper::setKeepAliveAfterRun), py::arg("enable"))
+	    .def("getKeepAliveAfterRun",
+	         afterCheck(&CompilerWrapper::getKeepAliveAfterRun))
+	    .def("isProgramAlive", afterCheck(&CompilerWrapper::isProgramAlive))
+	    .def("releaseProgram", afterCheck(&CompilerWrapper::releaseProgram))
+	    .def("callFunction",
+	         [](CompilerWrapper &self, const std::string &name, py::args args) {
+		         self.waitForCheck().unlock();
+		         return self.callFromPython(
+		             args, [&](uint32_t count, const Autolang::HostArgument &argument,
+		                       const Autolang::HostReturn &onReturn) {
+			             return self.compiler.callFunction(name, count, argument,
+			                                               onReturn);
+		             });
+	         },
+	         py::arg("name"))
+	    .def("callFunctionById",
+	         [](CompilerWrapper &self, uint32_t functionId, py::args args) {
+		         self.waitForCheck().unlock();
+		         return self.callFromPython(
+		             args, [&](uint32_t count, const Autolang::HostArgument &argument,
+		                       const Autolang::HostReturn &onReturn) {
+			             return self.compiler.callFunctionById(functionId, count,
+			                                                   argument, onReturn);
+		             });
+	         },
+	         py::arg("functionId"))
 	    .def("setExecutionTimeoutMs", afterCheck(&CompilerWrapper::setExecutionTimeoutMs),
 	         py::arg("ms"))
 	    .def("getExecutionTimeoutMs", afterCheck(&CompilerWrapper::getExecutionTimeoutMs))
@@ -956,6 +1134,8 @@ PYBIND11_MODULE(autolang, m) {
 	    // P13. API hỏi ngữ nghĩa cho mã người dùng
 	    .def("checkScript", &CompilerWrapper::checkScript, py::arg("code"))
 	    .def("checkPartialScript", &CompilerWrapper::checkPartialScript, py::arg("code"))
+	    .def("getCompletions", &CompilerWrapper::getCompletions, py::arg("code"), py::arg("line"), py::arg("col"))
+	    .def("getSignatureHelp", &CompilerWrapper::getSignatureHelp, py::arg("code"), py::arg("line"), py::arg("col"))
 	    .def("getScriptSymbols", afterCheck(&CompilerWrapper::getScriptSymbols), py::arg("code"))
 	    .def("typeOf", afterCheck(&CompilerWrapper::typeOf), py::arg("code"), py::arg("line"), py::arg("col"))
 	    .def("scopeAt", afterCheck(&CompilerWrapper::scopeAt), py::arg("code"), py::arg("line"), py::arg("col"));

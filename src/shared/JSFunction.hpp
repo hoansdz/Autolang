@@ -27,6 +27,10 @@ inline AObject *jsArrayToAObject(ANotifier &notifier, const val &jsArray,
                                  ClassId arrayClassId, ClassId elemClassId,
                                  bool elemNullable);
 
+// Turns a function object into something JS can call. Set by the module,
+// returns undefined when the program is not kept alive
+inline emscripten::val (*jsFunctionExporter)(ANotifier &notifier, AObject *obj) = nullptr;
+
 inline emscripten::val aobjectSetToJS(ANotifier &notifier, AObject *obj) {
 	using namespace emscripten;
 
@@ -152,6 +156,12 @@ inline val aobjectToJs(ANotifier &notifier, AObject *obj) {
 			return val::null();
 		}
 		case DefaultClass::functionClassId: {
+			if (jsFunctionExporter) {
+				val exported = jsFunctionExporter(notifier, obj);
+				if (!exported.isUndefined()) {
+					return exported;
+				}
+			}
 			notifier.throwException(
 			    "Unsupported JS conversion: Cannot cast Function to JS Object");
 			return val::undefined();
@@ -766,25 +776,9 @@ inline AObject *returnJsObjectToAObject(ANotifier &notifier, val value) {
 	}
 }
 
-EM_ASYNC_JS(emscripten::EM_VAL, call_and_await_js,
-            (EM_VAL func_handle, EM_VAL this_handle, EM_VAL args_handle), {
-	            let js_func = Emval.toValue(func_handle);
-	            let js_this = Emval.toValue(this_handle);
-	            let js_args = Emval.toValue(args_handle);
-
-	            try {
-		            let result =
-		                await Promise.resolve(js_func.apply(js_this, js_args));
-		            return Emval.toHandle({success : true, value : result});
-	            } catch (error) {
-		            let fullErrorLog = (error instanceof Error && error.stack)
-		                                   ? error.stack
-		                                   : String(error);
-
-		            return Emval.toHandle(
-		                {success : false, error : fullErrorLog});
-	            }
-            });
+// Calls a JS function, returns {success, value} or {success, error}. Defined in
+// ANativeFunctionData.cpp: EM_JS functions must live in one .cpp file only
+emscripten::val callAndAwaitJs(const val &func, const val &self, const val &args);
 
 inline AObject *callJSFunction(val *jsFunction, NativeFuncInData) {
 	val jsArgsArray = val::array();
@@ -799,11 +793,7 @@ inline AObject *callJSFunction(val *jsFunction, NativeFuncInData) {
 
 		val jsUndefined = val::undefined();
 
-		emscripten::EM_VAL raw_handle =
-		    call_and_await_js(jsFunction->as_handle(), jsUndefined.as_handle(),
-		                      jsArgsArray.as_handle());
-
-		val response = emscripten::val::take_ownership(raw_handle);
+		val response = callAndAwaitJs(*jsFunction, jsUndefined, jsArgsArray);
 
 		if (!response["success"].as<bool>()) {
 			notifier.throwException("JSException: " +
@@ -824,10 +814,7 @@ inline AObject *callJSFunction(val *jsFunction, NativeFuncInData) {
 	if (notifier.hasException())
 		return nullptr;
 
-	emscripten::EM_VAL raw_handle = call_and_await_js(
-	    jsFunction->as_handle(), jsThis.as_handle(), jsArgsArray.as_handle());
-
-	val response = emscripten::val::take_ownership(raw_handle);
+	val response = callAndAwaitJs(*jsFunction, jsThis, jsArgsArray);
 
 	if (!response["success"].as<bool>()) {
 		notifier.throwException("JSException: " +

@@ -218,7 +218,9 @@ void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
 	}
 	if (!from->classId || *from->classId != DefaultClass::functionClassId) {
 		throwError("Cannot cast Function to '" + from->getName(in_data) +
-		           "'", "Closures can only be assigned or cast to Function or compatible signature types.");
+		           "'", "Closures can only be assigned or cast to Function or compatible signature types.", "",
+		    DiagnosticDetails::typeMismatch(from->getName(in_data),
+		                                    "Function"));
 	}
 	if (canImplicitIt && parameter->parameters.size() == objects.size() &&
 	    classDeclaration->inputClassId.size() == 1 && from->inputClassId.size() == 2) {
@@ -278,7 +280,9 @@ void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
 					}
 					throwError("Cannot cast '" + fromClass->getName(in_data) +
 					           "' to '" + toClass->getName(in_data) +
-					           "'", "The closure return type must be assignable or castable to the expected return type.");
+					           "'", "The closure return type must be assignable or castable to the expected return type.", "",
+					    DiagnosticDetails::typeMismatch(toClass->getName(in_data),
+					                                    fromClass->getName(in_data)));
 				}
 				auto currentParameter =
 				    parameter
@@ -287,7 +291,9 @@ void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
 				throwError(std::string("Parameter '") + std::string(currentParameter->name) +
 				           "' expected type '" + toClass->getName(in_data) +
 				           "' but '" + fromClass->getName(in_data) +
-				           "' found", "Align the parameter type in the closure with the expected parameter type of the target signature.");
+				           "' found", "Align the parameter type in the closure with the expected parameter type of the target signature.", "",
+				    DiagnosticDetails::typeMismatch(toClass->getName(in_data),
+				                                    fromClass->getName(in_data)));
 			}
 			continue;
 		}

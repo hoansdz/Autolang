@@ -15,14 +15,12 @@ loadListArgument(in_func, size_t &i,
 	char openBracket = getOpenBracket(token->type);
 	if (openBracket == '\0')
 		throw ParserError(
-		    token->line,
+		    *token,
 		    "Unexpected token " + token->toString(context) +
 		        "", "Ensure arguments list opens with a valid bracket '('");
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
-		if (context.autoCloseBracketsOnEof && !context.hasError) {
-			return {};
-		}
+		throwIfBracketUnclosed(context);
 		throw ParserError(0, "Expected closing bracket but reached end of file");
 	}
 	std::vector<HasClassIdNode *> nodes;
@@ -36,14 +34,14 @@ loadListArgument(in_func, size_t &i,
 			argName = tok->indexData;
 			i += 2;
 			if (i >= context.tokens.size()) {
-				throw ParserError(tok->line,
+				throw ParserError(*tok,
 				                  "Expected expression after '=' in named argument\n"
 				                  "Hint: Provide a valid value expression.");
 			}
 			tok = &context.tokens[i];
 			hasSeenNamed = true;
 		} else if (hasSeenNamed) {
-			throw ParserError(tok->line,
+			throw ParserError(*tok,
 			                  "Positional arguments cannot follow named arguments\n"
 			                  "Hint: Use named arguments for all arguments following the first named argument.");
 		}
@@ -51,7 +49,7 @@ loadListArgument(in_func, size_t &i,
 			if (argName != 0) {
 				for (auto prevName : *argumentNames) {
 					if (prevName != 0 && prevName == argName) {
-						throw ParserError(tok->line,
+						throw ParserError(*tok,
 						                  "Duplicate argument '" +
 						                      std::string(context.lexerString[argName]) +
 						                      "' in function call\n"
@@ -72,7 +70,7 @@ loadListArgument(in_func, size_t &i,
 				for (auto *node : nodes)
 					ExprNode::deleteNode(node);
 				throw ParserError(
-				    token->line, "Bug: Lexer did not ensure a closing bracket");
+				    *token, "Bug: Lexer did not ensure a closing bracket");
 			}
 			return nodes;
 		}
@@ -97,7 +95,7 @@ loadListArgument(in_func, size_t &i,
 					// for (auto *node : nodes)
 					// 	ExprNode::deleteNode(node);
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Bug: Lexer did not ensure a closing bracket");
 				}
 				return nodes;
@@ -113,7 +111,7 @@ loadListArgument(in_func, size_t &i,
 							if (!isCloseBracket(openBracket, token->type)) {
 								for (auto *node : nodes)
 									ExprNode::deleteNode(node);
-								throw ParserError(token->line,
+								throw ParserError(*token,
 								                  "Bug: Lexer did not ensure a "
 								                  "closing bracket");
 							}
@@ -128,7 +126,7 @@ loadListArgument(in_func, size_t &i,
 			}
 			default: {
 				--i;
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Unknown token " + token->toString(context) +
 				                      "", "Provide a valid argument "
 				                      "expression or closing "
@@ -137,12 +135,10 @@ loadListArgument(in_func, size_t &i,
 		}
 	}
 expectedCloseBracket:
-	if (context.autoCloseBracketsOnEof && !context.hasError) {
-		return nodes;
-	}
 	for (auto *node : nodes)
 		ExprNode::deleteNode(node);
-	throw ParserError(token->line,
+	throwIfBracketUnclosed(context);
+	throw ParserError(*token,
 	                  "Expected closing bracket but reached end of file");
 }
 template std::vector<HasClassIdNode *>
@@ -162,7 +158,7 @@ HasClassIdNode *loadMapEntries(
 			case Lexer::TokenType::RPAREN:
 			case Lexer::TokenType::RBRACKET: {
 				throw ParserError(
-				    token->line, "Bug: Lexer did not ensure a closing bracket");
+				    *token, "Bug: Lexer did not ensure a closing bracket");
 			}
 			case Lexer::TokenType::RBRACE: {
 				return context.createMapPool.push(token->line, nullptr,
@@ -204,7 +200,7 @@ HasClassIdNode *loadMapEntries(
 			default: {
 				--i;
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Unknown token " + token->toString(context) +
 				        "", "Expected map entry 'key: value', 'key to value', or closing "
 				        "bracket '}'");
@@ -238,7 +234,7 @@ HasClassIdNode *loadSet(in_func, size_t &i, HasClassIdNode *firstExpression) {
 			case Lexer::TokenType::RPAREN:
 			case Lexer::TokenType::RBRACKET: {
 				throw ParserError(
-				    token->line, "Bug: Lexer did not ensure a closing bracket");
+				    *token, "Bug: Lexer did not ensure a closing bracket");
 			}
 			case Lexer::TokenType::RBRACE: {
 				return context.createSetPool.push(token->line, nullptr,
@@ -261,7 +257,7 @@ HasClassIdNode *loadSet(in_func, size_t &i, HasClassIdNode *firstExpression) {
 			default: {
 				--i;
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Unknown token " + token->toString(context) +
 				        "", "Expected element expression or ',' inside set "
 				        "literal");
@@ -290,7 +286,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 	switch (token->type) {
 		case Lexer::TokenType::RPAREN:
 		case Lexer::TokenType::RBRACKET: {
-			throw ParserError(token->line,
+			throw ParserError(*token,
 			                  "Bug: Lexer did not ensure a closing bracket");
 		}
 		case Lexer::TokenType::RBRACE: {
@@ -316,13 +312,13 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 			switch (canBeNodeType) {
 				case NodeType::CREATE_SET: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Expected Set<> but closure found", "Do not pass "
 					    "closure parameters inside Set literal");
 				}
 				case NodeType::CREATE_MAP: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Expected Map<> but closure found", "Do not pass "
 					    "closure parameters inside Map literal");
 				}
@@ -336,13 +332,13 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 			switch (canBeNodeType) {
 				case NodeType::CREATE_SET: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Expected Set<> but closure found", "Do not pass "
 					    "closure parameters inside Set literal");
 				}
 				case NodeType::CREATE_MAP: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Expected Map<> but closure found", "Do not pass "
 					    "closure parameters inside Map literal");
 				}
@@ -356,13 +352,13 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 			switch (canBeNodeType) {
 				case NodeType::CREATE_SET: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Expected Set<> but closure found", "Do not pass "
 					    "closure parameters inside Set literal");
 				}
 				case NodeType::CREATE_MAP: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Expected Map<> but closure found", "Do not pass "
 					    "closure parameters inside Map literal");
 				}
@@ -377,13 +373,13 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 				switch (canBeNodeType) {
 					case NodeType::CREATE_SET: {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Expected Set<> but closure found", "Do not pass "
 						    "closure parameters inside Set literal");
 					}
 					case NodeType::CREATE_MAP: {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Expected Map<> but closure found", "Do not pass "
 						    "closure parameters inside Map literal");
 					}
@@ -421,7 +417,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 				case Lexer::TokenType::COMMA: {
 					if (canBeNodeType == NodeType::CREATE_MAP) {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Expected Map<> but Set<> found", "Map "
 						    "elements must use 'key: value' pairs");
 					}
@@ -430,7 +426,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 				case Lexer::TokenType::COLON: {
 					if (canBeNodeType == NodeType::CREATE_SET) {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Expected Set<> but Map<> found", "Set "
 						    "elements must be single values without ':'");
 					}
@@ -439,7 +435,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 				case Lexer::TokenType::RPAREN:
 				case Lexer::TokenType::RBRACKET: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Bug: Lexer did not ensure a closing bracket");
 				}
 				case Lexer::TokenType::RBRACE: {
@@ -449,7 +445,7 @@ HasClassIdNode *inferenceNodeFromLBrace(in_func, size_t &i,
 				}
 			}
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Unexpected token " + token->toString(context) +
 			        "", "Expected ',' or ':' inside literal structure");
 		}

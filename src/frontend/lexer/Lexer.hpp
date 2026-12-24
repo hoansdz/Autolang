@@ -1,9 +1,11 @@
 #ifndef LEXER_HPP
 #define LEXER_HPP
 
+#include "frontend/reflection/DiagnosticDetails.hpp"
 #include "shared/Type.hpp"
 #include "third_party/ankerl/unordered_dense.h"
 #include <exception>
+#include <optional>
 #include <fstream>
 #include <iostream>
 #include <vector>
@@ -180,8 +182,11 @@ class LexerError : public std::exception {
 	std::string message;
 	std::string hint;
 	std::string code = "SYNTAX";
+	DiagnosticDetails details;
+	// Only the line is known: col 0 means "unknown" until the parser locates it
+	// (see locateParserError); it is reported as column 1 otherwise.
 	LexerError(uint32_t line, std::string msg, std::string hint = "", std::string code = "SYNTAX")
-	    : line(line), col(1), endLine(line), endCol(1), message(std::move(msg)), hint(std::move(hint)), code(std::move(code)) {}
+	    : line(line), col(0), endLine(line), endCol(0), message(std::move(msg)), hint(std::move(hint)), code(std::move(code)) {}
 	LexerError(uint32_t line, uint32_t col, uint32_t endLine, uint32_t endCol, std::string msg, std::string hint = "", std::string code = "SYNTAX")
 	    : line(line), col(col), endLine(endLine), endCol(endCol), message(std::move(msg)), hint(std::move(hint)), code(std::move(code)) {}
 	const char *what() const noexcept override { return message.c_str(); }
@@ -262,6 +267,10 @@ struct Context {
 
 	bool hasError = false;
 
+	// The innermost bracket that is still open at the end of the code. It is reported
+	// when the parser runs out of code, unless it finds an error at an exact token
+	std::optional<LexerError> unclosedBracket;
+
 	// Khác nullptr khi chỉ quét cấu trúc khối (scanBlockStructure): dấu ngoặc được ghi
 	// vào đây, lỗi từ vựng được bỏ qua để quét tiếp tới hết mã
 	BlockStructure *structure = nullptr;
@@ -275,6 +284,7 @@ struct Context {
 		bracketStack.clear();
 		tokens.clear();
 		hasError = false;
+		unclosedBracket.reset();
 	}
 };
 
@@ -286,7 +296,9 @@ void loadFile(ParserContext *mainContext, LibraryData *library);
 void load(ParserContext *mainContext, LibraryData *library,
           std::vector<Offset> *importOffset);
 template <bool addLParen, bool isChar, bool isRawString>
-void loadQuote(Context &context, uint32_t &i);
+// openQuote* is only given when continuing a string after an interpolation
+void loadQuote(Context &context, uint32_t &i, uint32_t openQuoteLine = 0,
+               uint32_t openQuoteCol = 0);
 std::string loadIdentifier(Context &context, uint32_t &i);
 std::string_view loadIdentifierView(Context &context, uint32_t &i);
 std::string loadNumber(Context &context, uint32_t &i);

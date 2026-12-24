@@ -7,6 +7,7 @@
 #include "frontend/lexer/Lexer.hpp"
 #include "frontend/parser/ClassInfo.hpp"
 #include "frontend/parser/FunctionInfo.hpp"
+#include "frontend/parser/IntrinsicFunctions.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/ClassFlags.hpp"
 #include "shared/DefaultClass.hpp"
@@ -137,6 +138,7 @@ struct AnalysisSnapshot {
 	HashMap<std::string_view, std::vector<size_t>> refsBySymbolId;
 	std::vector<ClassMeta> builtinClasses;
 	std::vector<FunctionMeta> builtinFunctions;
+	std::vector<std::string> typealiasNames;
 	// Snapshot of compiler config & registered libraries for isolated completion/signature recovery
 	ACompilerConfig recoveryConfig;
 	std::vector<RecoveredLibInfo> recoveredLibs;
@@ -183,6 +185,7 @@ struct AnalysisSnapshot {
 		refsBySymbolId.clear();
 		builtinClasses.clear();
 		builtinFunctions.clear();
+		typealiasNames.clear();
 		recoveredLibs.clear();
 		standardAutoImports.clear();
 		source.clear();
@@ -271,6 +274,36 @@ struct AnalysisSnapshot {
 
 	std::optional<TypeMeta> typeAt(uint32_t line, uint32_t col) const {
 		return typeAt(filePath, line, col);
+	}
+
+	// Type of the receiver whose last character is at (line, col). When it ends with a trailing
+	// lambda (`xs.filter { ... }.`), the receiver is the whole call, not the lambda.
+	std::optional<TypeMeta> receiverTypeAt(const std::string &file, uint32_t line, uint32_t col) const {
+		if (disposed) return std::nullopt;
+		auto charAt = [&](uint32_t l, uint32_t c) -> char {
+			std::string_view text = extractLineView(source, l);
+			size_t offset = resolveCursorByteOffset(text, c);
+			return offset < text.size() ? text[offset] : '\0';
+		};
+		if (charAt(line, col) == '}') {
+			const AnalysisTypeEntry *best = nullptr;
+			uint64_t bestScore = UINT64_MAX;
+			auto itLine = typeByLine.find(line);
+			if (itLine != typeByLine.end()) {
+				for (size_t idx : itLine->second) {
+					const auto &entry = typeEntries[idx];
+					if (!fileMatches(file, entry.range.file) || !posInRange(entry.range, line, col)) continue;
+					if (charAt(entry.range.line, entry.range.col) == '{') continue;
+					uint64_t score = rangeSpanScore(entry.range);
+					if (!best || score < bestScore) {
+						best = &entry;
+						bestScore = score;
+					}
+				}
+			}
+			if (best) return best->type;
+		}
+		return typeAt(file, line, col);
 	}
 
 	const AnalysisTokenEntry *findOccurrenceAt(const std::string &file, uint32_t line, uint32_t col) const {
@@ -876,7 +909,7 @@ struct AnalysisSnapshot {
 
 			// If cursor is on a static call like `K.¦dem(1)` where K might be in a repaired copy, check current typeAt carefully
 			if (recvEnd > 0 && ok) {
-				recvType = typeAt(file, line, recvCol);
+				recvType = receiverTypeAt(file, line, recvCol);
 			}
 
 			// 3. Recovery for incomplete code (B)
@@ -891,7 +924,7 @@ struct AnalysisSnapshot {
 							return collectClassMemberCompletions(staticCls, prefix, true, recoverySnap.get());
 						}
 					}
-					recvType = recoverySnap->typeAt(file, line, recvCol);
+					recvType = recoverySnap->receiverTypeAt(file, line, recvCol);
 					// Fallback for statements like `return s.` inside an Int function where `s` has a scope type
 					if (!recvType.has_value() && !bareRecv.empty()) {
 						auto rVars = recoverySnap->getVisibleScopeVars(file, line, recvCol + 1);
@@ -912,7 +945,7 @@ struct AnalysisSnapshot {
 			}
 
 			if (!recvType.has_value() && recvEnd > 0) {
-				recvType = typeAt(file, line, recvCol);
+				recvType = receiverTypeAt(file, line, recvCol);
 			}
 
 			if (!recvType.has_value()) return items;
@@ -967,6 +1000,19 @@ struct AnalysisSnapshot {
 		pushClasses(symbols.classes);
 		pushFuncs(builtinFunctions);
 		pushClasses(builtinClasses);
+		for (const auto &entry : INTRINSIC_FUNCTION_TABLE) {
+			if (!matchesPrefixCI(entry.name, prefix) || seenClasses.count(entry.name)) continue;
+			if (!seenFuncs.insert(entry.name).second) continue;
+			std::string name(entry.name);
+			items.push_back(CompletionItem{
+				name, "function", std::string(entry.returnClass), "", name, false, false
+			});
+		}
+		for (const auto &name : typealiasNames) {
+			if (!matchesPrefixCI(name, prefix) || seenFuncs.count(name)) continue;
+			if (!seenClasses.insert(name).second) continue;
+			items.push_back(CompletionItem{name, "typealias", "", "", name, false, false});
+		}
 		return items;
 	}
 
@@ -1327,8 +1373,10 @@ class LanguageIntelligenceEngine {
 	                                    uint32_t depth,
 	                                    const HashMap<const void *, std::string> &declIdMap,
 	                                    std::vector<ScopeVarEntry> &out) {
-		auto pushDecl = [&](DeclarationNode *decl, const char *defaultKind, const SourceRange &scopeR, uint32_t d, bool allowGlobal = false) {
-			if (!decl || (!allowGlobal && decl->isGlobal)) return;
+		auto pushDecl = [&](DeclarationNode *decl, const char *defaultKind, const SourceRange &scopeR, uint32_t d) {
+			// File-scope variables (depth 0) are collected as globals. Variables of a
+			// top-level block also carry isGlobal but are visible only inside that block.
+			if (!decl || (d == 0 && decl->isGlobal)) return;
 			std::string name = ReflectionEngine::getDeclName(compiler, decl);
 			if (name.empty() || name == "this" || name[0] == '.') return;
 			auto itId = declIdMap.find(decl);
@@ -1424,7 +1472,7 @@ class LanguageIntelligenceEngine {
 					for (const auto &clause : tcn->catchClauses) {
 						SourceRange cRange = blockToRange(file, clause.body, tFallback);
 						if (clause.exceptionDeclaration) {
-							pushDecl(clause.exceptionDeclaration, "local", cRange, depth + 1, true);
+							pushDecl(clause.exceptionDeclaration, "local", cRange, depth + 1);
 						}
 						collectScopeVarsInBlock(compiler, file, clause.body, cRange, depth + 1, declIdMap, out);
 					}
@@ -1450,10 +1498,28 @@ class LanguageIntelligenceEngine {
 		return analyzeInternal(compiler, filePath, code, nullptr);
 	}
 
+	// Code still being typed has open brackets, which stops parsing before any symbol is known.
+	// Report that error, but take the symbols from a copy with the brackets closed at the end
+	// (positions in the original text do not move).
 	static std::shared_ptr<AnalysisSnapshot> analyzeInternal(ACompiler &compiler,
 	                                                         const std::string &filePath,
 	                                                         const std::string &code,
 	                                                         const HashSet<std::string> *userProjectFiles) {
+		auto snap = analyzeSource(compiler, filePath, code, userProjectFiles);
+		if (snap->ok) return snap;
+		std::string closed = ReflectionEngine::autoCloseUnclosedBrackets(code);
+		if (closed == code) return snap;
+		auto symbolsSnap = analyzeSource(compiler, filePath, closed, userProjectFiles);
+		symbolsSnap->source = code;
+		symbolsSnap->ok = false;
+		symbolsSnap->diagnostics = std::move(snap->diagnostics);
+		return symbolsSnap;
+	}
+
+	static std::shared_ptr<AnalysisSnapshot> analyzeSource(ACompiler &compiler,
+	                                                       const std::string &filePath,
+	                                                       const std::string &code,
+	                                                       const HashSet<std::string> *userProjectFiles) {
 		auto snap = std::make_shared<AnalysisSnapshot>();
 		std::string virtualPath = filePath.empty() ? "input.al" : filePath;
 		snap->filePath = virtualPath;
@@ -1462,7 +1528,6 @@ class LanguageIntelligenceEngine {
 		// Save compiler config and registered library headers for isolated recovery
 		snap->recoveryConfig.strictMode = compiler.getStrictMode();
 		snap->recoveryConfig.showWarnings = compiler.getShowWarnings();
-		snap->recoveryConfig.autoCloseBracketsOnEof = compiler.getAutoCloseBracketsOnEof();
 		snap->recoveryConfig.allowImplicitVarDeclaration = compiler.getAllowImplicitVarDeclaration();
 		for (size_t i = compiler.standardLibraryCount; i < compiler.builtInLibraries.size(); ++i) {
 			const auto &lib = compiler.builtInLibraries[i];
@@ -1513,6 +1578,12 @@ class LanguageIntelligenceEngine {
 
 		snap->builtinClasses = ReflectionEngine::getClasses<NativeReflectionAdapter>(compiler);
 		snap->builtinFunctions = ReflectionEngine::getFunctions<NativeReflectionAdapter>(compiler);
+		for (const auto &[aliasId, alias] : compiler.parserContext.typealiasMap) {
+			if (alias && aliasId < compiler.parserContext.lexerString.size()) {
+				snap->typealiasNames.emplace_back(compiler.parserContext.lexerString[aliasId]);
+			}
+		}
+		std::sort(snap->typealiasNames.begin(), snap->typealiasNames.end());
 
 		HashMap<const void *, std::string> declIdMap;
 		HashMap<uint32_t, std::string> funcIdMap;
@@ -2202,7 +2273,6 @@ class LanguageIntelligenceEngine {
 		ACompilerConfig cfg;
 		cfg.strictMode = compiler.getStrictMode();
 		cfg.showWarnings = compiler.getShowWarnings();
-		cfg.autoCloseBracketsOnEof = compiler.getAutoCloseBracketsOnEof();
 		cfg.allowImplicitVarDeclaration = compiler.getAllowImplicitVarDeclaration();
 		ACompiler projectCompiler(cfg);
 		projectCompiler.setIgnoreForeignImports(true);

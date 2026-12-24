@@ -94,6 +94,9 @@ void AVM::restart() {
 	pointerVariable = nullptr;
 	pointerClassId = 0;
 	timeoutCheckCounter = 0;
+	isFatalException = false;
+	data.allHandlers.clear();
+	data.allFinallyStates.clear();
 	if (globalVariables && data.main) {
 		for (size_t i = 0; i < data.main->maxDeclaration; ++i) {
 			globalVariables[i] = nullptr;
@@ -112,9 +115,10 @@ std::pair<uint32_t, const char *> AVM::searchMainLine(Function *func,
 	if (data.allMainFunctionOpcodeLines.empty()) {
 		return {0, func && func->path ? func->path : ""};
 	}
+	// opcodeIndex is already past the instruction being looked up
 	size_t i = 1;
 	while (i < data.allMainFunctionOpcodeLines.size() &&
-	       data.allMainFunctionOpcodeLines[i].opcodeIndex <= opcodeIndex) {
+	       data.allMainFunctionOpcodeLines[i].opcodeIndex < opcodeIndex) {
 		// std::cerr << data.allMainFunctionOpcodeLines[i].opcodeIndex << " "
 		//           << data.allMainFunctionOpcodeLines[i].path << ":"
 		//           << data.allMainFunctionOpcodeLines[i].line << "\n";
@@ -134,7 +138,7 @@ uint32_t AVM::searchLine(Function *func, uint32_t opcodeIndex) {
 		end = data.allOpcodeLines.size();
 	}
 	size_t i = func->opcodeIndex + 1;
-	while (i < end && data.allOpcodeLines[i].opcodeIndex <= opcodeIndex) {
+	while (i < end && data.allOpcodeLines[i].opcodeIndex < opcodeIndex) {
 		++i;
 	}
 	return data.allOpcodeLines[i - 1].line;

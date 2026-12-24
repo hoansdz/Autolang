@@ -79,9 +79,10 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 		                  "class name, e.g. 'class MyClass'");
 	}
 	LexerStringId nameId = token->indexData;
+	Lexer::Token nameToken = *token;
 	const auto &name = context.lexerString[nameId];
 	if (nameId == lexerIdUnit) {
-		throw ParserError(firstLine, "Class name 'Unit' is reserved",
+		throw ParserError(nameToken, "Class name 'Unit' is reserved",
 		                  "'Unit' is a built-in type alias for Void and cannot be used as a class name.");
 	}
 	{
@@ -97,7 +98,7 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 					       std::to_string(prevClassInfo->line) + ". " + hint;
 				}
 			}
-			throw ParserError(firstLine, "Class " + std::string(name) +
+			throw ParserError(nameToken, "Class " + std::string(name) +
 			                                 " already exists", hint);
 		}
 	}
@@ -114,7 +115,7 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 				       ". " + hint;
 			}
 			throw ParserError(
-			    firstLine,
+			    nameToken,
 			    "Cannot declare class with the same name as typealias: '" +
 			        std::string(name) + "'", hint);
 		}
@@ -276,7 +277,7 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 			    !classInfo->primaryConstructor &&
 			    classInfo->secondaryConstructor.empty()) {
 				if (classFlags & ClassFlags::CLASS_HAS_PARENT) {
-					throw ParserError(firstLine,
+					throw ParserError(nameToken,
 					                  "Extended class must declare a "
 					                  "constructor", "Declare an explicit "
 					                  "'constructor(...)' inside class body");
@@ -299,7 +300,7 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 			    !classInfo->primaryConstructor &&
 			    classInfo->secondaryConstructor.empty()) {
 				if (classFlags & ClassFlags::CLASS_HAS_PARENT) {
-					throw ParserError(firstLine,
+					throw ParserError(nameToken,
 					                  "Extended class must declare a "
 					                  "constructor", "Declare an explicit "
 					                  "'constructor(...)' inside class body");
@@ -322,7 +323,8 @@ CreateClassNode *loadClass(in_func, size_t &i) {
 		if (context.isInGeneric)
 			context.isInGeneric = false;
 		return node;
-	} catch (const ParserError &err) {
+	} catch (ParserError &err) {
+		locateParserError(context.tokens, err, i);
 		context.isInGeneric = false;
 		context.gotoClass(lastClass);
 		throw err;

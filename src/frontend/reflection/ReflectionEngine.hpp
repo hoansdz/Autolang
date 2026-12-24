@@ -235,7 +235,8 @@ struct NativeReflectionAdapter {
 	                                 uint32_t endLine, uint32_t endCol,
 	                                 const std::string &severity,
 	                                 const std::string &code,
-	                                 const std::string &message) {
+	                                 const std::string &message,
+	                                 const DiagnosticDetails &details = {}) {
 		Diagnostic d;
 		d.file = file;
 		d.line = line;
@@ -245,6 +246,7 @@ struct NativeReflectionAdapter {
 		d.severity = severity;
 		d.code = code;
 		d.message = message;
+		static_cast<DiagnosticDetails &>(d) = details;
 		return d;
 	}
 
@@ -469,7 +471,8 @@ struct PyReflectionAdapter {
 	                               uint32_t endLine, uint32_t endCol,
 	                               const std::string &severity,
 	                               const std::string &code,
-	                               const std::string &message) {
+	                               const std::string &message,
+	                               const DiagnosticDetails &details = {}) {
 		py::dict d;
 		d["file"] = file;
 		d["line"] = line;
@@ -479,6 +482,9 @@ struct PyReflectionAdapter {
 		d["severity"] = severity;
 		d["code"] = code;
 		d["message"] = message;
+		d["suggestions"] = details.suggestions;
+		d["expectedType"] = details.expectedType;
+		d["actualType"] = details.actualType;
 		return d;
 	}
 
@@ -1476,7 +1482,7 @@ class ReflectionEngine {
 			uint32_t ec = (diag.endCol > diag.col) ? diag.endCol : (diag.col + 1);
 			diagList.push_back(NativeReflectionAdapter::makeDiagnostic(
 				diag.file, diag.line, diag.col, el, ec,
-				sev, diag.code.empty() ? classifyErrorCode(diag.message) : diag.code, diag.message
+				sev, diag.code.empty() ? classifyErrorCode(diag.message) : diag.code, diag.message, diag
 			));
 		}
 		if (!ok && compiler.parserContext.diagnostics.empty()) {
@@ -1501,7 +1507,7 @@ class ReflectionEngine {
 		typename Adapter::ListDiagnostic diagList;
 		for (const auto &d : diagnostics) {
 			Adapter::appendList(diagList, Adapter::makeDiagnostic(
-				d.file, d.line, d.col, d.endLine, d.endCol, d.severity, d.code, d.message
+				d.file, d.line, d.col, d.endLine, d.endCol, d.severity, d.code, d.message, d
 			));
 		}
 		return Adapter::makeCheckResult(ok, std::move(diagList));

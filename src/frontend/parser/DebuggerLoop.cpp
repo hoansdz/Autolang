@@ -205,7 +205,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 		if (!nextTokenSameLine(&token, context.tokens, i, token->line)) {
 			--i;
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Expected loop variable name in for statement", "Declare a loop "
 			    "variable after 'for ((', e.g. for ((k, v) in ...)");
 		}
@@ -245,7 +245,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 			if (!nextTokenSameLine(&token, context.tokens, i, token->line)) {
 				--i;
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Expected ',' or ')' in destructuring loop variables", ""
 				    "Separate variables with comma and close with ')'");
 			}
@@ -263,7 +263,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 			if (!nextTokenSameLine(&token, context.tokens, i, token->line)) {
 				--i;
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Expected variable name after comma in destructuring loop variables");
 			}
 		}

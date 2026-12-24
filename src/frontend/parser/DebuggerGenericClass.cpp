@@ -6,7 +6,7 @@
 #include "frontend/parser/IntrinsicFunctions.hpp"
 #include "shared/ClassFlags.hpp"
 #include <algorithm>
-#include <rapidfuzz/fuzz.hpp>
+#include "frontend/parser/NameSuggestions.hpp"
 
 namespace Autolang {
 
@@ -115,33 +115,14 @@ ClassId loadClassGenerics(in_func, std::string &name,
 	if (it == context.defaultClassMap.end()) {
 		std::string targetName(
 		    context.lexerString[classDeclaration->baseClassLexerStringId]);
-		std::string bestSuggestion;
-		double bestScore = 0.0;
-		auto checkSuggestion = [&](std::string_view candidate) {
-			double score = rapidfuzz::fuzz::ratio(targetName, candidate);
-			if (score > bestScore && score >= 60.0) {
-				bestScore = score;
-				bestSuggestion = candidate;
-			}
-		};
-		for (const auto &pair : context.defaultClassMap) {
-			checkSuggestion(context.lexerString[pair.first]);
-		}
-		for (const auto &clazz : compile.classes) {
-			if (clazz) {
-				checkSuggestion(clazz->getName(compile));
-			}
-		}
-
+		NameSuggestions suggestions = suggestClassNames(in_data, targetName);
 		std::string errorMsg =
 		    "Cannot find class name '" + targetName + "'";
-		if (!bestSuggestion.empty() && bestSuggestion != targetName) {
-			errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-		}
+		errorMsg += suggestions.didYouMean();
 		errorMsg +=
 		    "", "Ensure base class for generic instantiation is defined "
 		    "and imported.";
-		classDeclaration->throwError(errorMsg);
+		classDeclaration->throwError(errorMsg, "", "", suggestions.details());
 	}
 	ClassId classId = it->second;
 	auto clazz = compile.classes[it->second];

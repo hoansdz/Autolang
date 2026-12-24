@@ -5,10 +5,58 @@
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/GenericData.hpp"
 #include "frontend/parser/ImplicitConversion.hpp"
+#include "frontend/parser/NameSuggestions.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "frontend/parser/node/CreateNode.hpp"
 
 namespace Autolang {
+
+// Names visible where an unresolved name was written
+static NameSuggestions suggestVisibleNames(in_func, const UnknowNode &node) {
+	NameSuggestions suggestions{std::string(context.lexerString[node.nameId])};
+	auto addScopes = [&](const Scopes &scopes, bool isMain) {
+		for (const auto &scope : scopes.scopes) {
+			for (const auto &pair : scope) {
+				// Top-level variables cannot be used before their declaration
+				if (!pair.second || (isMain && node.contextCallFuncId == context.mainFunctionId &&
+				                     pair.second->tokenIndex > node.tokenIndex)) {
+					continue;
+				}
+				suggestions.add(context.lexerString[pair.first]);
+			}
+		}
+	};
+	if (!node.forceGlobal) {
+		for (auto *closure : context.closureScopes) {
+			addScopes(closure->scopes, false);
+		}
+		auto funcInfo = context.functionInfo[node.contextCallFuncId];
+		if (funcInfo && node.contextCallFuncId != context.mainFunctionId) {
+			addScopes(funcInfo->scopes, false);
+		}
+		if (node.contextCallClassId) {
+			if (auto classInfo = context.classInfo[*node.contextCallClassId]) {
+				for (auto *decl : classInfo->member) {
+					if (decl && !node.justFindStaticMember) suggestions.add(decl->name);
+				}
+				for (const auto &pair : classInfo->staticMember) {
+					if (pair.second) suggestions.add(pair.second->name);
+				}
+			}
+		}
+		for (const auto &pair : context.defaultClassMap) {
+			suggestions.add(context.lexerString[pair.first]);
+		}
+	}
+	addScopes(context.getMainFunctionInfo(in_data)->scopes, true);
+	for (const auto &pair : context.globalFunction) {
+		suggestions.add(context.lexerString[pair.first], true);
+	}
+	for (const auto &pair : context.constValue) {
+		suggestions.add(context.lexerString[pair.first]);
+	}
+	return suggestions;
+}
 
 ExprNode *UnknowNode::resolve(in_func) {
 	if (forceGlobal) {
@@ -51,7 +99,8 @@ ExprNode *UnknowNode::resolve(in_func) {
 
 		throwError("Cannot find global variable or function '" +
 		           std::string(context.lexerString[nameId]) +
-		           "'", "Check symbol spelling or verify whether it is declared in global scope.");
+		           "'", "Check symbol spelling or verify whether it is declared in global scope.", "",
+		           suggestVisibleNames(in_data, *this).details());
 	}
 
 	{
@@ -285,10 +334,12 @@ ExprNode *UnknowNode::resolve(in_func) {
 	uint32_t errEndLine = (tokenIndex < context.tokens.size()) ? context.tokens[tokenIndex].endLine : (endLine ? endLine : errLine);
 	uint32_t errEndCol = (tokenIndex < context.tokens.size()) ? context.tokens[tokenIndex].endCol : (endCol ? endCol : errCol + 1);
 	ParserContext::mode = mode;
-	throw ParserError(errLine, errCol, errEndLine, errEndCol,
+	ParserError error(errLine, errCol, errEndLine, errEndCol,
 	    "Cannot find variable or symbol '" + std::string(context.lexerString[nameId]) + "'",
 	    "Check symbol spelling, ensure it is in scope or declared before usage.",
 	    "UNRESOLVED_NAME");
+	error.details = suggestVisibleNames(in_data, *this).details();
+	throw error;
 }
 
 ExprNode *UnknowNode::copy(in_func) {
@@ -399,7 +450,9 @@ ExprNode *WhileNode::optimize(in_func) {
 	if (condition->classId != Autolang::DefaultClass::boolClassId)
 		throwError("Cannot use expression of type '" +
 		           condition->getClassName(in_data) +
-		           "' as a condition, expected 'Bool'", "Ensure the loop condition evaluates to a 'Bool' value.");
+		           "' as a condition, expected 'Bool'", "Ensure the loop condition evaluates to a 'Bool' value.", "",
+		    DiagnosticDetails::typeMismatch("Bool",
+		                                    condition->getClassName(in_data)));
 	for (auto &cast : trueCasts) cast.apply();
 	body.optimize(in_data);
 	for (auto &cast : trueCasts) cast.restore();
@@ -644,7 +697,9 @@ ExprNode *ReturnNode::optimize(in_func) {
 				if (value->classId == DefaultClass::voidClassId &&
 				    !value->isNeverReturns()) {
 					throwError("Cannot cast Void to Any",
-					           "Ensure returned expression type matches or can be cast to the declared function return type.");
+					           "Ensure returned expression type matches or can be cast to the declared function return type.", "",
+					    DiagnosticDetails::typeMismatch("Any",
+					                                    "Void"));
 				}
 				return this;
 			}
@@ -714,7 +769,9 @@ ExprNode *ReturnNode::optimize(in_func) {
 		throwError("Cannot cast " +
 		           compile.classes[value->classId]->getName(compile) + " to " +
 		           compile.classes[func->returnId]->getName(compile) +
-		           "", "Ensure returned expression type matches or can be cast to the declared function return type.");
+		           "", "Ensure returned expression type matches or can be cast to the declared function return type.", "",
+		    DiagnosticDetails::typeMismatch(compile.classes[func->returnId]->getName(compile),
+		                                    compile.classes[value->classId]->getName(compile)));
 	}
 	if (func->returnId != Autolang::DefaultClass::voidClassId) {
 		throwError("Function with non-Void return type must return a value", "Ensure all execution paths return a value matching the function return type, or change return type to Void.");

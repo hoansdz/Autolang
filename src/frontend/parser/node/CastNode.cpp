@@ -89,7 +89,9 @@ ExprNode *CastNode::resolve(in_func) {
 errCast:;
 	throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) + " to " +
 	           compile.classes[classId]->getName(compile) +
-	           "", "Ensure the expression can be cast to the target type or use safe cast 'as?'.");
+	           "", "Ensure the expression can be cast to the target type or use safe cast 'as?'.", "",
+	    DiagnosticDetails::typeMismatch(compile.classes[classId]->getName(compile),
+	                                    compile.classes[value->classId]->getName(compile)));
 }
 
 ExprNode *CastNode::optimize(in_func) {
@@ -127,7 +129,9 @@ ExprNode *CastNode::optimize(in_func) {
 					throwError("Cannot cast " +
 					           compile.classes[value->classId]->getName(compile) + " to " +
 					           compile.classes[classId]->getName(compile) +
-					           "", "Only numeric or boolean types can be converted to Float.");
+					           "", "Only numeric or boolean types can be converted to Float.", "",
+					    DiagnosticDetails::typeMismatch(compile.classes[classId]->getName(compile),
+					                                    compile.classes[value->classId]->getName(compile)));
 				}
 			}
 			break;
@@ -148,7 +152,9 @@ ExprNode *CastNode::optimize(in_func) {
 					throwError("Cannot cast " +
 					           compile.classes[value->classId]->getName(compile) + " to " +
 					           compile.classes[classId]->getName(compile) +
-					           "", "Only compatible types can be converted to Bool.");
+					           "", "Only compatible types can be converted to Bool.", "",
+					    DiagnosticDetails::typeMismatch(compile.classes[classId]->getName(compile),
+					                                    compile.classes[value->classId]->getName(compile)));
 				}
 			}
 			break;
@@ -173,12 +179,16 @@ ExprNode *CastNode::optimize(in_func) {
 			}
 			throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) +
 			           " to " + compile.classes[classId]->getName(compile) +
-			           "", "Class casting requires an inheritance hierarchy relationship between source and target classes.");
+			           "", "Class casting requires an inheritance hierarchy relationship between source and target classes.", "",
+			    DiagnosticDetails::typeMismatch(compile.classes[classId]->getName(compile),
+			                                    compile.classes[value->classId]->getName(compile)));
 	}
 errCast:;
 	throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) + " to " +
 	           compile.classes[classId]->getName(compile) +
-	           "", "Ensure source type is compatible with target cast type.");
+	           "", "Ensure source type is compatible with target cast type.", "",
+	    DiagnosticDetails::typeMismatch(compile.classes[classId]->getName(compile),
+	                                    compile.classes[value->classId]->getName(compile)));
 }
 
 void CastNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
@@ -276,7 +286,9 @@ ExprNode *RuntimeCastNode::optimize(in_func) {
 	}
 	throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) + " to " +
 	           compile.classes[classId]->getName(compile) +
-	           ": no inheritance relationship", "Runtime cast 'as' requires source and target types to share an inheritance relationship.");
+	           ": no inheritance relationship", "Runtime cast 'as' requires source and target types to share an inheritance relationship.", "",
+	    DiagnosticDetails::typeMismatch(compile.classes[classId]->getName(compile),
+	                                    compile.classes[value->classId]->getName(compile)));
 }
 
 void RuntimeCastNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {

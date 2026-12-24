@@ -1,6 +1,7 @@
 #ifndef ACOMPILER_HPP
 #define ACOMPILER_HPP
 
+#include "frontend/HostCall.hpp"
 #include "frontend/lexer/Lexer.hpp"
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/FunctionEvent.hpp"
@@ -108,10 +109,11 @@ struct ACompilerConfig {
 	bool enableKotlinCompat = true;
 	bool strictMode = false;
 	bool showWarnings = false;
-	bool autoCloseBracketsOnEof = true;
 	bool allowImplicitVarDeclaration = true;
 	bool outputJsonDiagnostics = false;
 	bool enableGC = false;
+	// Keep globals and objects after a successful run, see setKeepAliveAfterRun
+	bool keepAliveAfterRun = false;
 };
 
 class ACompiler {
@@ -234,6 +236,32 @@ class ACompiler {
 	bool getEnableGC() const;
 	size_t collectGarbage();
 
+	// Gọi vào chương trình từ phía host sau khi chạy xong.
+	// Khi bật, một lần chạy thành công giữ nguyên biến toàn cục và object để host
+	// gọi tiếp. Chương trình được dọn khi run/compile/refresh lần sau, khi gọi
+	// releaseProgram, hoặc khi một lời gọi vượt giới hạn (opcode, thời gian, bộ nhớ).
+	inline void setKeepAliveAfterRun(bool enable) { host.keepAliveAfterRun = enable; }
+	inline bool getKeepAliveAfterRun() const { return host.keepAliveAfterRun; }
+	inline bool isProgramAlive() const { return host.alive; }
+	void releaseProgram();
+	// Mỗi lời gọi có giới hạn opcode và thời gian riêng, giới hạn bộ nhớ thì cộng dồn.
+	// `name` là hàm toàn cục hoặc biến toàn cục đang giữ một function object
+	HostCallResult callFunction(const std::string &name, uint32_t argumentCount,
+	                            const HostArgument &argument,
+	                            const HostReturn &onReturn);
+	HostCallResult callFunctionById(uint32_t functionId, uint32_t argumentCount,
+	                                const HostArgument &argument,
+	                                const HostReturn &onReturn);
+	// Giữ một function object cho host; trả về 0 nếu không giữ được
+	HostFunctionHandle holdFunction(AObject *function);
+	// Gọi được từ mọi luồng; object được nhả ở lời gọi hoặc lần gom rác kế tiếp
+	void dropFunction(HostFunctionHandle handle);
+	bool isFunctionHeld(HostFunctionHandle handle) const;
+	int getHeldFunctionParamCount(HostFunctionHandle handle) const;
+	HostCallResult callHeldFunction(HostFunctionHandle handle, uint32_t argumentCount,
+	                                const HostArgument &argument,
+	                                const HostReturn &onReturn);
+
 	void setExecutionTimeoutMs(uint32_t executionTimeoutMs);
 	uint32_t getExecutionTimeoutMs() const;
 
@@ -305,13 +333,7 @@ class ACompiler {
 	}
 	inline void setStrictMode(bool enable) {
 		parserContext.strictMode = enable;
-		if (enable) {
-			parserContext.autoCloseBracketsOnEof = false;
-			parserContext.allowImplicitVarDeclaration = false;
-		} else {
-			parserContext.autoCloseBracketsOnEof = true;
-			parserContext.allowImplicitVarDeclaration = true;
-		}
+		parserContext.allowImplicitVarDeclaration = !enable;
 	}
 	inline bool getStrictMode() const {
 		return parserContext.strictMode;
@@ -321,12 +343,6 @@ class ACompiler {
 	}
 	inline bool getShowWarnings() const {
 		return parserContext.showWarnings;
-	}
-	inline void setAutoCloseBracketsOnEof(bool enable) {
-		parserContext.autoCloseBracketsOnEof = enable;
-	}
-	inline bool getAutoCloseBracketsOnEof() const {
-		return parserContext.autoCloseBracketsOnEof;
 	}
 	inline void setAllowImplicitVarDeclaration(bool enable) {
 		parserContext.allowImplicitVarDeclaration = enable;
@@ -426,13 +442,35 @@ class ACompiler {
 
 	py::dict checkScriptPy(const std::string &code);
 	py::dict checkPartialScriptPy(const std::string &code);
+	py::list getCompletionsPy(const std::string &code, uint32_t line, uint32_t col);
+	py::dict getSignatureHelpPy(const std::string &code, uint32_t line, uint32_t col);
 	py::object getScriptSymbolsPy(const std::string &code);
 	py::object typeOfPy(const std::string &code, uint32_t line, uint32_t col);
 	py::list scopeAtPy(const std::string &code, uint32_t line, uint32_t col);
 #endif
 
   private:
+	// Marks the current thread as being inside the program
+	struct ExecutionScope {
+		HostCallState &host;
+		explicit ExecutionScope(ACompiler &compiler);
+		~ExecutionScope();
+		ExecutionScope(const ExecutionScope &) = delete;
+		ExecutionScope &operator=(const ExecutionScope &) = delete;
+	};
+	HostCallState host;
+
 	uint32_t getMemberIdByTypeId(uint32_t type_id, LexerStringId name_id) const;
+	void requireIdle(const char *action) const;
+	void setException(std::optional<ExceptionInfo> info);
+	void discardProgram();
+	void flushDroppedFunctions();
+	std::string checkHostCall();
+	bool isHostCallable(Function *function) const;
+	HostCallResult invokeFromHost(Function *function, AObject *closure,
+	                              const std::string &name, uint32_t argumentCount,
+	                              const HostArgument &argument,
+	                              const HostReturn &onReturn);
 };
 
 } // namespace Autolang

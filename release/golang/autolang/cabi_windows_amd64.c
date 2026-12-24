@@ -32,8 +32,6 @@ typedef int (*pfn_al_compiler_get_strict_mode)(AutolangCompiler *);
 typedef void (*pfn_al_compiler_set_kotlin_compat)(AutolangCompiler *, int);
 typedef void (*pfn_al_compiler_set_show_warnings)(AutolangCompiler *, int);
 typedef int (*pfn_al_compiler_get_show_warnings)(AutolangCompiler *);
-typedef void (*pfn_al_compiler_set_auto_close_brackets_on_eof)(AutolangCompiler *, int);
-typedef int (*pfn_al_compiler_get_auto_close_brackets_on_eof)(AutolangCompiler *);
 typedef void (*pfn_al_compiler_set_allow_implicit_var_declaration)(AutolangCompiler *, int);
 typedef int (*pfn_al_compiler_get_allow_implicit_var_declaration)(AutolangCompiler *);
 typedef void (*pfn_al_compiler_set_main_source_config)(AutolangCompiler *, int, int);
@@ -46,6 +44,18 @@ typedef size_t (*pfn_al_compiler_get_current_managed_memory)(AutolangCompiler *)
 typedef void (*pfn_al_compiler_set_enable_gc)(AutolangCompiler *, int);
 typedef int (*pfn_al_compiler_get_enable_gc)(AutolangCompiler *);
 typedef size_t (*pfn_al_compiler_collect_garbage)(AutolangCompiler *);
+typedef void (*pfn_al_compiler_set_keep_alive_after_run)(AutolangCompiler *, int);
+typedef int (*pfn_al_compiler_get_keep_alive_after_run)(AutolangCompiler *);
+typedef int (*pfn_al_compiler_is_program_alive)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_release_program)(AutolangCompiler *);
+typedef AlCallStatus (*pfn_al_compiler_call_function)(AutolangCompiler *, const char *, uint32_t, uintptr_t, AlHostArgumentCallback, AlHostReturnCallback, char **, char **);
+typedef AlCallStatus (*pfn_al_compiler_call_function_by_id)(AutolangCompiler *, uint32_t, uint32_t, uintptr_t, AlHostArgumentCallback, AlHostReturnCallback, char **, char **);
+typedef AlCallStatus (*pfn_al_compiler_call_held_function)(AutolangCompiler *, uint64_t, uint32_t, uintptr_t, AlHostArgumentCallback, AlHostReturnCallback, char **, char **);
+typedef uint64_t (*pfn_al_notifier_hold_function)(AutolangNotifier *, AutolangObject *);
+typedef void (*pfn_al_compiler_drop_function)(AutolangCompiler *, uint64_t);
+typedef int (*pfn_al_compiler_is_function_held)(AutolangCompiler *, uint64_t);
+typedef int (*pfn_al_compiler_get_held_function_param_count)(AutolangCompiler *, uint64_t);
+typedef AutolangCompiler *(*pfn_al_notifier_get_compiler)(AutolangNotifier *);
 typedef void (*pfn_al_compiler_set_execution_timeout_ms)(AutolangCompiler *, uint32_t);
 typedef uint32_t (*pfn_al_compiler_get_execution_timeout_ms)(AutolangCompiler *);
 
@@ -174,8 +184,6 @@ typedef char *(*pfn_al_compiler_get_signature_help_json)(AutolangCompiler *, con
     X(al_compiler_set_kotlin_compat) \
     X(al_compiler_set_show_warnings) \
     X(al_compiler_get_show_warnings) \
-    X(al_compiler_set_auto_close_brackets_on_eof) \
-    X(al_compiler_get_auto_close_brackets_on_eof) \
     X(al_compiler_set_allow_implicit_var_declaration) \
     X(al_compiler_get_allow_implicit_var_declaration) \
     X(al_compiler_set_main_source_config) \
@@ -187,6 +195,18 @@ typedef char *(*pfn_al_compiler_get_signature_help_json)(AutolangCompiler *, con
     X(al_compiler_set_enable_gc) \
     X(al_compiler_get_enable_gc) \
     X(al_compiler_collect_garbage) \
+    X(al_compiler_set_keep_alive_after_run) \
+    X(al_compiler_get_keep_alive_after_run) \
+    X(al_compiler_is_program_alive) \
+    X(al_compiler_release_program) \
+    X(al_compiler_call_function) \
+    X(al_compiler_call_function_by_id) \
+    X(al_compiler_call_held_function) \
+    X(al_notifier_hold_function) \
+    X(al_compiler_drop_function) \
+    X(al_compiler_is_function_held) \
+    X(al_compiler_get_held_function_param_count) \
+    X(al_notifier_get_compiler) \
     X(al_compiler_set_execution_timeout_ms) \
     X(al_compiler_get_execution_timeout_ms) \
     X(al_compiler_clear_domain_rules) \
@@ -319,8 +339,6 @@ int al_compiler_get_strict_mode(AutolangCompiler *a) { return g_al_compiler_get_
 void al_compiler_set_kotlin_compat(AutolangCompiler *a, int b) { if (g_al_compiler_set_kotlin_compat) g_al_compiler_set_kotlin_compat(a, b); }
 void al_compiler_set_show_warnings(AutolangCompiler *a, int b) { if (g_al_compiler_set_show_warnings) g_al_compiler_set_show_warnings(a, b); }
 int al_compiler_get_show_warnings(AutolangCompiler *a) { return g_al_compiler_get_show_warnings ? g_al_compiler_get_show_warnings(a) : 0; }
-void al_compiler_set_auto_close_brackets_on_eof(AutolangCompiler *a, int b) { if (g_al_compiler_set_auto_close_brackets_on_eof) g_al_compiler_set_auto_close_brackets_on_eof(a, b); }
-int al_compiler_get_auto_close_brackets_on_eof(AutolangCompiler *a) { return g_al_compiler_get_auto_close_brackets_on_eof ? g_al_compiler_get_auto_close_brackets_on_eof(a) : 0; }
 void al_compiler_set_allow_implicit_var_declaration(AutolangCompiler *a, int b) { if (g_al_compiler_set_allow_implicit_var_declaration) g_al_compiler_set_allow_implicit_var_declaration(a, b); }
 int al_compiler_get_allow_implicit_var_declaration(AutolangCompiler *a) { return g_al_compiler_get_allow_implicit_var_declaration ? g_al_compiler_get_allow_implicit_var_declaration(a) : 0; }
 void al_compiler_set_main_source_config(AutolangCompiler *a, int b, int c) { if (g_al_compiler_set_main_source_config) g_al_compiler_set_main_source_config(a, b, c); }
@@ -333,6 +351,18 @@ size_t al_compiler_get_current_managed_memory(AutolangCompiler *a) { return g_al
 void al_compiler_set_enable_gc(AutolangCompiler *a, int b) { if (g_al_compiler_set_enable_gc) g_al_compiler_set_enable_gc(a, b); }
 int al_compiler_get_enable_gc(AutolangCompiler *a) { return g_al_compiler_get_enable_gc ? g_al_compiler_get_enable_gc(a) : 0; }
 size_t al_compiler_collect_garbage(AutolangCompiler *a) { return g_al_compiler_collect_garbage ? g_al_compiler_collect_garbage(a) : 0; }
+void al_compiler_set_keep_alive_after_run(AutolangCompiler *a, int b) { if (g_al_compiler_set_keep_alive_after_run) g_al_compiler_set_keep_alive_after_run(a, b); }
+int al_compiler_get_keep_alive_after_run(AutolangCompiler *a) { return g_al_compiler_get_keep_alive_after_run ? g_al_compiler_get_keep_alive_after_run(a) : 0; }
+int al_compiler_is_program_alive(AutolangCompiler *a) { return g_al_compiler_is_program_alive ? g_al_compiler_is_program_alive(a) : 0; }
+char *al_compiler_release_program(AutolangCompiler *a) { return g_al_compiler_release_program ? g_al_compiler_release_program(a) : NULL; }
+AlCallStatus al_compiler_call_function(AutolangCompiler *a, const char *b, uint32_t c, uintptr_t d, AlHostArgumentCallback e, AlHostReturnCallback f, char **g, char **h) { return g_al_compiler_call_function ? g_al_compiler_call_function(a, b, c, d, e, f, g, h) : AL_CALL_INVALID; }
+AlCallStatus al_compiler_call_function_by_id(AutolangCompiler *a, uint32_t b, uint32_t c, uintptr_t d, AlHostArgumentCallback e, AlHostReturnCallback f, char **g, char **h) { return g_al_compiler_call_function_by_id ? g_al_compiler_call_function_by_id(a, b, c, d, e, f, g, h) : AL_CALL_INVALID; }
+AlCallStatus al_compiler_call_held_function(AutolangCompiler *a, uint64_t b, uint32_t c, uintptr_t d, AlHostArgumentCallback e, AlHostReturnCallback f, char **g, char **h) { return g_al_compiler_call_held_function ? g_al_compiler_call_held_function(a, b, c, d, e, f, g, h) : AL_CALL_INVALID; }
+uint64_t al_notifier_hold_function(AutolangNotifier *a, AutolangObject *b) { return g_al_notifier_hold_function ? g_al_notifier_hold_function(a, b) : 0; }
+void al_compiler_drop_function(AutolangCompiler *a, uint64_t b) { if (g_al_compiler_drop_function) g_al_compiler_drop_function(a, b); }
+int al_compiler_is_function_held(AutolangCompiler *a, uint64_t b) { return g_al_compiler_is_function_held ? g_al_compiler_is_function_held(a, b) : 0; }
+int al_compiler_get_held_function_param_count(AutolangCompiler *a, uint64_t b) { return g_al_compiler_get_held_function_param_count ? g_al_compiler_get_held_function_param_count(a, b) : -1; }
+AutolangCompiler *al_notifier_get_compiler(AutolangNotifier *a) { return g_al_notifier_get_compiler ? g_al_notifier_get_compiler(a) : NULL; }
 void al_compiler_set_execution_timeout_ms(AutolangCompiler *a, uint32_t b) { if (g_al_compiler_set_execution_timeout_ms) g_al_compiler_set_execution_timeout_ms(a, b); }
 uint32_t al_compiler_get_execution_timeout_ms(AutolangCompiler *a) { return g_al_compiler_get_execution_timeout_ms ? g_al_compiler_get_execution_timeout_ms(a) : 0; }
 

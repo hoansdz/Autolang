@@ -142,24 +142,14 @@ static ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 			cfg.enableKotlinCompat = compat["enableKotlinCompat"].get<bool>();
 		}
 	}
-	cfg.autoCloseBracketsOnEof = !cfg.strictMode;
 	cfg.allowImplicitVarDeclaration = !cfg.strictMode;
 	if (j.contains("compatibility") && j["compatibility"].is_object()) {
 		const auto &compat = j["compatibility"];
-		if (compat.contains("autoCloseBracketsOnEof") &&
-		    compat["autoCloseBracketsOnEof"].is_boolean()) {
-			cfg.autoCloseBracketsOnEof =
-			    compat["autoCloseBracketsOnEof"].get<bool>();
-		}
 		if (compat.contains("allowImplicitVarDeclaration") &&
 		    compat["allowImplicitVarDeclaration"].is_boolean()) {
 			cfg.allowImplicitVarDeclaration =
 			    compat["allowImplicitVarDeclaration"].get<bool>();
 		}
-	}
-	if (j.contains("autoCloseBracketsOnEof") &&
-	    j["autoCloseBracketsOnEof"].is_boolean()) {
-		cfg.autoCloseBracketsOnEof = j["autoCloseBracketsOnEof"].get<bool>();
 	}
 	if (j.contains("allowImplicitVarDeclaration") &&
 	    j["allowImplicitVarDeclaration"].is_boolean()) {
@@ -168,6 +158,9 @@ static ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 	}
 	if (j.contains("enableGC") && j["enableGC"].is_boolean()) {
 		cfg.enableGC = j["enableGC"].get<bool>();
+	}
+	if (j.contains("keepAliveAfterRun") && j["keepAliveAfterRun"].is_boolean()) {
+		cfg.keepAliveAfterRun = j["keepAliveAfterRun"].get<bool>();
 	}
 	if (j.contains("limits") && j["limits"].is_object()) {
 		const auto &limits = j["limits"];
@@ -263,6 +256,27 @@ static AlValueKind classIdToKind(ANotifier *notifier, ClassId classId) {
 		return AL_KIND_MAP;
 	}
 	return AL_KIND_CLASS_OBJECT;
+}
+
+static nlohmann::json exceptionToJson(const Autolang::ExceptionInfo &ex) {
+	nlohmann::json j;
+	j["message"] = ex.message;
+	if (!ex.type.empty()) j["type"] = ex.type;
+	if (!ex.file.empty()) j["file"] = ex.file;
+	if (ex.line > 0) j["line"] = ex.line;
+	if (ex.col > 0) j["col"] = ex.col;
+	nlohmann::json frames = nlohmann::json::array();
+	for (const auto &sf : ex.stackTrace) {
+		nlohmann::json f;
+		f["functionName"] = sf.functionName;
+		if (!sf.file.empty()) f["file"] = sf.file;
+		if (sf.line > 0) f["line"] = sf.line;
+		if (sf.col > 0) f["col"] = sf.col;
+		f["native"] = sf.isNative;
+		frames.push_back(f);
+	}
+	j["stackTrace"] = frames;
+	return j;
 }
 
 static nlohmann::json typeMetaToJson(const Autolang::TypeMeta &t) {
@@ -374,6 +388,9 @@ static nlohmann::json diagnosticToJson(const Autolang::Diagnostic &d) {
 	j["code"] = d.code;
 	j["message"] = d.message;
 	j["severity"] = d.severity;
+	j["suggestions"] = d.suggestions;
+	j["expectedType"] = d.expectedType;
+	j["actualType"] = d.actualType;
 	return j;
 }
 
@@ -393,6 +410,7 @@ struct AutolangCompiler {
 	explicit AutolangCompiler(const nlohmann::json &j)
 	    : compiler(parseCompilerConfig(j)) {
 		ensureThreadLocalCerrInstalled();
+		compiler.vm.hostContext = this;
 		applyJsonSettings(j);
 		compiler.registerBuiltInLibrary(
 		    "go/builtin",
@@ -466,21 +484,11 @@ struct AutolangCompiler {
 		compiler.setStrictMode(strictMode);
 		if (j.contains("compatibility") && j["compatibility"].is_object()) {
 			const auto &compat = j["compatibility"];
-			if (compat.contains("autoCloseBracketsOnEof") &&
-			    compat["autoCloseBracketsOnEof"].is_boolean()) {
-				compiler.setAutoCloseBracketsOnEof(
-				    compat["autoCloseBracketsOnEof"].get<bool>());
-			}
 			if (compat.contains("allowImplicitVarDeclaration") &&
 			    compat["allowImplicitVarDeclaration"].is_boolean()) {
 				compiler.setAllowImplicitVarDeclaration(
 				    compat["allowImplicitVarDeclaration"].get<bool>());
 			}
-		}
-		if (j.contains("autoCloseBracketsOnEof") &&
-		    j["autoCloseBracketsOnEof"].is_boolean()) {
-			compiler.setAutoCloseBracketsOnEof(
-			    j["autoCloseBracketsOnEof"].get<bool>());
 		}
 		if (j.contains("allowImplicitVarDeclaration") &&
 		    j["allowImplicitVarDeclaration"].is_boolean()) {
@@ -574,6 +582,58 @@ struct AutolangCompiler {
 	}
 };
 
+namespace {
+
+template <typename Invoke>
+AlCallStatus hostCall(AutolangCompiler *compiler, uintptr_t call,
+                      AlHostArgumentCallback arg_cb, AlHostReturnCallback ret_cb,
+                      char **error, char **exception_json, Invoke invoke) {
+	if (error) *error = nullptr;
+	if (exception_json) *exception_json = nullptr;
+	if (!compiler) {
+		if (error) *error = dupString("The compiler is closed");
+		return AL_CALL_INVALID;
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	Autolang::HostCallResult result;
+	try {
+		result = invoke(
+		    Autolang::HostArgument([&](ANotifier &notifier, uint32_t index,
+		                               ClassId expected) -> AObject * {
+			    return reinterpret_cast<AObject *>(
+			        arg_cb(call, reinterpret_cast<AutolangNotifier *>(&notifier),
+			               index, expected));
+		    }),
+		    Autolang::HostReturn([&](ANotifier &notifier, AObject *value) {
+			    ret_cb(call, reinterpret_cast<AutolangNotifier *>(&notifier),
+			           reinterpret_cast<AutolangObject *>(value));
+		    }));
+	} catch (const std::exception &e) {
+		if (error) *error = dupString(e.what());
+		return AL_CALL_INVALID;
+	}
+	if (result) return AL_CALL_OK;
+	if (error) *error = dupString(result.error);
+	if (exception_json && result.info) {
+		*exception_json = dupString(exceptionToJson(*result.info).dump());
+	}
+	return result.status == Autolang::HostCallResult::Status::EXCEPTION
+	           ? AL_CALL_EXCEPTION
+	           : AL_CALL_INVALID;
+}
+
+// Analysis replaces the current program, so it is refused while one is running.
+// No C++ exception may cross into Go
+char *analysisRefused(AutolangCompiler *compiler, const std::exception &e,
+                      const char *fallback) {
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->buffer << e.what() << "\n";
+	return dupString(fallback);
+}
+
+} // namespace
+
 extern "C" {
 
 AutolangCompiler *al_compiler_create(const char *config_json) {
@@ -622,6 +682,9 @@ int al_compiler_compile(AutolangCompiler *compiler, const char *path,
 		                                  compiler->mainSourceConfig)
 		           ? 1
 		           : 0;
+	} catch (const Autolang::HostCallError &e) {
+		compiler->buffer << e.what() << "\n";
+		return 0;
 	} catch (...) {
 		return 0;
 	}
@@ -636,6 +699,9 @@ int al_compiler_run(AutolangCompiler *compiler) {
 	try {
 		compiler->compiler.run();
 		return compiler->compiler.hasException() ? 0 : 1;
+	} catch (const Autolang::HostCallError &e) {
+		compiler->buffer << e.what() << "\n";
+		return 0;
 	} catch (...) {
 		return 0;
 	}
@@ -652,6 +718,9 @@ int al_compiler_compile_and_run(AutolangCompiler *compiler, const char *path,
 		bool ok = compiler->compiler.compileAndRun(
 		    path, data, compiler->mainSourceConfig);
 		return (ok && !compiler->compiler.hasException()) ? 1 : 0;
+	} catch (const Autolang::HostCallError &e) {
+		compiler->buffer << e.what() << "\n";
+		return 0;
 	} catch (...) {
 		return 0;
 	}
@@ -663,7 +732,11 @@ void al_compiler_refresh(AutolangCompiler *compiler) {
 	}
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
-	compiler->compiler.refresh();
+	try {
+		compiler->compiler.refresh();
+	} catch (const Autolang::HostCallError &e) {
+		compiler->buffer << e.what() << "\n";
+	}
 }
 
 void al_compiler_load_builtin_libraries(AutolangCompiler *compiler) {
@@ -800,13 +873,6 @@ void al_compiler_set_show_warnings(AutolangCompiler *compiler, int enable) {
 int al_compiler_get_show_warnings(AutolangCompiler *compiler) {
 	return (compiler && compiler->compiler.getShowWarnings()) ? 1 : 0;
 }
-void al_compiler_set_auto_close_brackets_on_eof(AutolangCompiler *compiler,
-                                                int enable) {
-	if (compiler) compiler->compiler.setAutoCloseBracketsOnEof(enable != 0);
-}
-int al_compiler_get_auto_close_brackets_on_eof(AutolangCompiler *compiler) {
-	return (compiler && compiler->compiler.getAutoCloseBracketsOnEof()) ? 1 : 0;
-}
 void al_compiler_set_allow_implicit_var_declaration(AutolangCompiler *compiler,
                                                     int enable) {
 	if (compiler)
@@ -849,8 +915,108 @@ int al_compiler_get_enable_gc(AutolangCompiler *compiler) {
 	return (compiler && compiler->compiler.getEnableGC()) ? 1 : 0;
 }
 size_t al_compiler_collect_garbage(AutolangCompiler *compiler) {
-	return compiler ? compiler->compiler.collectGarbage() : 0;
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	try {
+		return compiler->compiler.collectGarbage();
+	} catch (const Autolang::HostCallError &e) {
+		compiler->buffer << e.what() << "\n";
+		return 0;
+	}
 }
+
+/* ---- Calling into a program that already ran ---- */
+
+void al_compiler_set_keep_alive_after_run(AutolangCompiler *compiler,
+                                          int enable) {
+	if (compiler) compiler->compiler.setKeepAliveAfterRun(enable != 0);
+}
+int al_compiler_get_keep_alive_after_run(AutolangCompiler *compiler) {
+	return (compiler && compiler->compiler.getKeepAliveAfterRun()) ? 1 : 0;
+}
+int al_compiler_is_program_alive(AutolangCompiler *compiler) {
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return compiler->compiler.isProgramAlive() ? 1 : 0;
+}
+char *al_compiler_release_program(AutolangCompiler *compiler) {
+	if (!compiler) return dupString("The compiler is closed");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	try {
+		compiler->compiler.releaseProgram();
+		return nullptr;
+	} catch (const std::exception &e) {
+		return dupString(e.what());
+	}
+}
+
+AlCallStatus al_compiler_call_function(AutolangCompiler *compiler,
+                                       const char *name, uint32_t arg_count,
+                                       uintptr_t call,
+                                       AlHostArgumentCallback arg_cb,
+                                       AlHostReturnCallback ret_cb,
+                                       char **error, char **exception_json) {
+	return hostCall(compiler, call, arg_cb, ret_cb, error, exception_json,
+	                [&](const auto &argument, const auto &onReturn) {
+		                return compiler->compiler.callFunction(
+		                    name ? name : "", arg_count, argument, onReturn);
+	                });
+}
+AlCallStatus al_compiler_call_function_by_id(AutolangCompiler *compiler,
+                                             uint32_t function_id,
+                                             uint32_t arg_count, uintptr_t call,
+                                             AlHostArgumentCallback arg_cb,
+                                             AlHostReturnCallback ret_cb,
+                                             char **error,
+                                             char **exception_json) {
+	return hostCall(compiler, call, arg_cb, ret_cb, error, exception_json,
+	                [&](const auto &argument, const auto &onReturn) {
+		                return compiler->compiler.callFunctionById(
+		                    function_id, arg_count, argument, onReturn);
+	                });
+}
+AlCallStatus al_compiler_call_held_function(AutolangCompiler *compiler,
+                                            uint64_t function,
+                                            uint32_t arg_count, uintptr_t call,
+                                            AlHostArgumentCallback arg_cb,
+                                            AlHostReturnCallback ret_cb,
+                                            char **error,
+                                            char **exception_json) {
+	return hostCall(compiler, call, arg_cb, ret_cb, error, exception_json,
+	                [&](const auto &argument, const auto &onReturn) {
+		                return compiler->compiler.callHeldFunction(
+		                    function, arg_count, argument, onReturn);
+	                });
+}
+
+uint64_t al_notifier_hold_function(AutolangNotifier *notifier,
+                                   AutolangObject *obj) {
+	AutolangCompiler *compiler = al_notifier_get_compiler(notifier);
+	if (!compiler || !obj) return 0;
+	return compiler->compiler.holdFunction(reinterpret_cast<AObject *>(obj));
+}
+void al_compiler_drop_function(AutolangCompiler *compiler, uint64_t function) {
+	if (compiler) compiler->compiler.dropFunction(function);
+}
+int al_compiler_is_function_held(AutolangCompiler *compiler,
+                                 uint64_t function) {
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return compiler->compiler.isFunctionHeld(function) ? 1 : 0;
+}
+int al_compiler_get_held_function_param_count(AutolangCompiler *compiler,
+                                              uint64_t function) {
+	if (!compiler) return -1;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return compiler->compiler.getHeldFunctionParamCount(function);
+}
+AutolangCompiler *al_notifier_get_compiler(AutolangNotifier *notifier) {
+	if (!notifier) return nullptr;
+	return static_cast<AutolangCompiler *>(
+	    reinterpret_cast<ANotifier *>(notifier)->vm->hostContext);
+}
+
 void al_compiler_set_execution_timeout_ms(AutolangCompiler *compiler,
                                           uint32_t ms) {
 	if (compiler) compiler->compiler.setExecutionTimeoutMs(ms);
@@ -1729,24 +1895,7 @@ char *al_compiler_get_exception_json(AutolangCompiler *compiler) {
 		j["stackTrace"] = nlohmann::json::array();
 		return dupString(j.dump());
 	}
-	nlohmann::json j;
-	j["message"] = ex->message;
-	if (!ex->type.empty()) j["type"] = ex->type;
-	if (!ex->file.empty()) j["file"] = ex->file;
-	if (ex->line > 0) j["line"] = ex->line;
-	if (ex->col > 0) j["col"] = ex->col;
-	nlohmann::json frames = nlohmann::json::array();
-	for (const auto &sf : ex->stackTrace) {
-		nlohmann::json f;
-		f["functionName"] = sf.functionName;
-		if (!sf.file.empty()) f["file"] = sf.file;
-		if (sf.line > 0) f["line"] = sf.line;
-		if (sf.col > 0) f["col"] = sf.col;
-		f["native"] = sf.isNative;
-		frames.push_back(f);
-	}
-	j["stackTrace"] = frames;
-	return dupString(j.dump());
+	return dupString(exceptionToJson(*ex).dump());
 }
 
 char *al_compiler_check_script_json(AutolangCompiler *compiler,
@@ -1756,7 +1905,7 @@ char *al_compiler_check_script_json(AutolangCompiler *compiler,
 
 char *al_compiler_check_script_with_path_json(AutolangCompiler *compiler,
                                               const char *path,
-                                              const char *code) {
+                                              const char *code) try {
 	if (!compiler || !code) {
 		return dupString("{\"ok\":false,\"diagnostics\":[]}");
 	}
@@ -1772,6 +1921,8 @@ char *al_compiler_check_script_with_path_json(AutolangCompiler *compiler,
 	}
 	j["diagnostics"] = diags;
 	return dupString(j.dump());
+} catch (const std::exception &e) {
+	return analysisRefused(compiler, e, "{\"ok\":false,\"diagnostics\":[]}");
 }
 
 char *al_compiler_get_script_symbols_json(AutolangCompiler *compiler,
@@ -1782,7 +1933,7 @@ char *al_compiler_get_script_symbols_json(AutolangCompiler *compiler,
 
 char *al_compiler_get_script_symbols_with_path_json(AutolangCompiler *compiler,
                                                     const char *path,
-                                                    const char *code) {
+                                                    const char *code) try {
 	if (!compiler || !code) return dupString("null");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
@@ -1808,10 +1959,12 @@ char *al_compiler_get_script_symbols_with_path_json(AutolangCompiler *compiler,
 	j["functions"] = funcs;
 	j["globals"] = globals;
 	return dupString(j.dump());
+} catch (const std::exception &e) {
+	return analysisRefused(compiler, e, "null");
 }
 
 char *al_compiler_type_of_json(AutolangCompiler *compiler, const char *code,
-                               uint32_t line, uint32_t col) {
+                               uint32_t line, uint32_t col) try {
 	if (!compiler || !code) return dupString("null");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
@@ -1820,10 +1973,12 @@ char *al_compiler_type_of_json(AutolangCompiler *compiler, const char *code,
 		return dupString("null");
 	}
 	return dupString(typeMetaToJson(*t).dump());
+} catch (const std::exception &e) {
+	return analysisRefused(compiler, e, "null");
 }
 
 char *al_compiler_scope_at_json(AutolangCompiler *compiler, const char *code,
-                                uint32_t line, uint32_t col) {
+                                uint32_t line, uint32_t col) try {
 	if (!compiler || !code) return dupString("[]");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
@@ -1832,10 +1987,12 @@ char *al_compiler_scope_at_json(AutolangCompiler *compiler, const char *code,
 		arr.push_back(varMetaToJson(v));
 	}
 	return dupString(arr.dump());
+} catch (const std::exception &e) {
+	return analysisRefused(compiler, e, "[]");
 }
 
 char *al_compiler_analyze_json(AutolangCompiler *compiler, const char *path,
-                               const char *code) {
+                               const char *code) try {
 	if (!compiler || !code) return dupString("null");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
@@ -1843,11 +2000,13 @@ char *al_compiler_analyze_json(AutolangCompiler *compiler, const char *path,
 	auto snap = compiler->compiler.analyze(virtualPath, code);
 	if (!snap) return dupString("null");
 	return dupString(Autolang::LIJson::analysisSummaryToJson(*snap).dump());
+} catch (const std::exception &e) {
+	return analysisRefused(compiler, e, "null");
 }
 
 char *al_compiler_analyze_project_json(AutolangCompiler *compiler,
                                        const char *entry_path,
-                                       const char *files_json) {
+                                       const char *files_json) try {
 	if (!compiler || !entry_path || !files_json) return dupString("null");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	ScopedCerrCapture cap(&compiler->buffer);
@@ -1867,6 +2026,8 @@ char *al_compiler_analyze_project_json(AutolangCompiler *compiler,
 	auto snap = compiler->compiler.analyzeProject(entry_path, files);
 	if (!snap) return dupString("null");
 	return dupString(Autolang::LIJson::analysisSummaryToJson(*snap).dump());
+} catch (const std::exception &e) {
+	return analysisRefused(compiler, e, "null");
 }
 
 void al_compiler_dispose_analysis(AutolangCompiler *compiler) {

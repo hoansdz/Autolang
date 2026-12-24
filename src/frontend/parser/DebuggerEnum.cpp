@@ -42,7 +42,7 @@ inline void loadEnumBody(in_func, size_t &i, CreateClassNode *node,
 				auto it = classInfo->constValue.find(token->indexData);
 				if (it != classInfo->constValue.end()) {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Duplicate value " + std::string(context.lexerString[token->indexData]) +
 					        "", "Ensure each enum member name is unique");
 				}
@@ -76,7 +76,7 @@ inline void loadEnumBody(in_func, size_t &i, CreateClassNode *node,
 					}
 					default: {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Expected value but '" + token->toString(context) +
 						        "' found", "Provide an enum member name or "
 						        "closing bracket '}'");
@@ -90,7 +90,7 @@ inline void loadEnumBody(in_func, size_t &i, CreateClassNode *node,
 			}
 			default: {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Expected value but '" + token->toString(context) +
 				        "' found", "Provide an enum member name or "
 				        "closing bracket '}'");
@@ -119,10 +119,11 @@ void loadEnum(in_func, size_t &i) {
 		    "enum name after 'enum'");
 	}
 	LexerStringId nameId = token->indexData;
+	Lexer::Token nameToken = *token;
 	std::string_view name = context.lexerString[nameId];
 
 	if (nameId == lexerIdUnit) {
-		throw ParserError(firstLine, "Enum name 'Unit' is reserved",
+		throw ParserError(nameToken, "Enum name 'Unit' is reserved",
 		                  "'Unit' is a built-in type alias for Void and cannot be used as an enum name.");
 	}
 
@@ -137,7 +138,7 @@ void loadEnum(in_func, size_t &i) {
 			}
 		}
 		throw ParserError(
-		    firstLine,
+		    nameToken,
 		    "Class " + std::string(name) + " already exists", hint);
 	}
 

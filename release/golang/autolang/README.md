@@ -93,6 +93,30 @@ println(c.get())
 
 Bạn cũng có thể dùng `autolang.BindMethods("counter_", (*Counter)(nil))` để tự động đăng ký toàn bộ phương thức công khai của một struct Go.
 
+## Gọi hàm sau khi chương trình đã chạy xong
+
+Mặc định, dữ liệu của chương trình được dọn ngay khi chạy xong. `SetKeepAliveAfterRun(true)` giữ lại biến toàn cục, đối tượng và closure để Go gọi tiếp:
+
+```go
+compiler.SetKeepAliveAfterRun(true)
+if !compiler.CompileAndRun("counter.al", source) {
+    panic(compiler.GetOutput())
+}
+total, err := compiler.CallFunction("add", 5)
+
+made, err := compiler.CallFunction("makeAdder", 10)
+addTen := made.(*autolang.Function)
+sum, err := addTen.Call(5)
+addTen.Release()
+
+compiler.CollectGarbage() // gọi được giữa các lần gọi hàm
+compiler.ReleaseProgram() // dọn chương trình khi không cần nữa
+```
+
+- `Compile`, `Run`, `CompileAndRun` và `Refresh` tự dọn chương trình cũ trước. Closure cũ sau đó trả về `*autolang.CallError`.
+- Ngoại lệ trong kịch bản trả về `*autolang.ProgramException` (có tệp, dòng, ngăn xếp gọi) và chương trình vẫn sống. Vượt giới hạn opcode, thời gian hoặc bộ nhớ thì chương trình bị dọn ngay.
+- Giới hạn opcode và thời gian tính riêng cho mỗi lần gọi; giới hạn bộ nhớ tính chung cho cả chương trình.
+
 ## Phát triển cục bộ trong kho `Autolang`
 
 ```bash

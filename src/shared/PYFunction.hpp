@@ -28,6 +28,10 @@ inline AObject *pyArrayToAObject(ANotifier &notifier, const py::object &pyArray,
                                  ClassId arrayClassId, ClassId elemClassId,
                                  bool elemNullable);
 
+// Turns a function object into something Python can call. Set by the module,
+// returns nothing when the program is not kept alive
+inline py::object (*pyFunctionExporter)(ANotifier &notifier, AObject *obj) = nullptr;
+
 inline py::object aobjectSetToPy(ANotifier &notifier, AObject *obj) {
 	py::set pySet;
 
@@ -129,6 +133,12 @@ inline py::object aobjectToPy(ANotifier &notifier, AObject *obj) {
 			                 obj->bytes->size);
 		}
 		case DefaultClass::functionClassId: {
+			if (pyFunctionExporter) {
+				py::object exported = pyFunctionExporter(notifier, obj);
+				if (exported) {
+					return exported;
+				}
+			}
 			notifier.throwException(
 			    "Unsupported cast AObject (Function) to Python Object");
 			return py::none();

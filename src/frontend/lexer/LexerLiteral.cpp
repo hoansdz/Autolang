@@ -6,6 +6,15 @@
 namespace Autolang {
 namespace Lexer {
 
+// Error on the single character at byte offset `at` of the current line
+static LexerError errorAt(Context &context, uint32_t at, std::string msg,
+                          std::string hint = "") {
+	uint32_t col = byteOffsetToCol(context.line, at);
+	return LexerError(context.linePos, col, context.linePos, col + 1,
+	                  std::move(msg), std::move(hint));
+}
+
+
 std::string loadNumber(Context &context, uint32_t &i) {
 	bool hasDot = false;
 	bool hasUnderscore = false;
@@ -35,7 +44,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 					break;
 				}
 				if (!hasDigits) {
-					throw LexerError(context.linePos, "Expected hex digit after 0x");
+					throw errorAt(context, context.pos, "Expected hex digit after 0x");
 				}
 				if (!isEndOfLine(context, i)) {
 					switch (context.line[i]) {
@@ -62,8 +71,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 							break;
 					}
 					if (!isEndOfLine(context, i) && (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-						throw LexerError(
-						    context.linePos,
+						throw errorAt(
+						    context, i,
 						    std::string("Unexpected character '") + context.line[i] +
 						        "' after numeric literal: " +
 						        std::string(context.line + context.pos, i - context.pos) +
@@ -92,7 +101,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 					break;
 				}
 				if (!hasDigits) {
-					throw LexerError(context.linePos, "Expected binary digit after 0b");
+					throw errorAt(context, context.pos, "Expected binary digit after 0b");
 				}
 				if (!isEndOfLine(context, i)) {
 					switch (context.line[i]) {
@@ -119,8 +128,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 							break;
 					}
 					if (!isEndOfLine(context, i) && (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-						throw LexerError(
-						    context.linePos,
+						throw errorAt(
+						    context, i,
 						    std::string("Unexpected character '") + context.line[i] +
 						        "' after numeric literal: " +
 						        std::string(context.line + context.pos, i - context.pos) +
@@ -149,7 +158,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 					break;
 				}
 				if (!hasDigits) {
-					throw LexerError(context.linePos, "Expected octal digit after 0o");
+					throw errorAt(context, context.pos, "Expected octal digit after 0o");
 				}
 				if (!isEndOfLine(context, i)) {
 					switch (context.line[i]) {
@@ -176,8 +185,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 							break;
 					}
 					if (!isEndOfLine(context, i) && (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-						throw LexerError(
-						    context.linePos,
+						throw errorAt(
+						    context, i,
 						    std::string("Unexpected character '") + context.line[i] +
 						        "' after numeric literal: " +
 						        std::string(context.line + context.pos, i - context.pos) +
@@ -207,7 +216,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 			case 'e':
 			case 'E': {
 				if (scientific)
-					throw LexerError(context.linePos,
+					throw errorAt(context, i,
 					                 "Unknown value: " +
  					                     std::string(context.line + context.pos,
  					                                 i - context.pos) +
@@ -230,7 +239,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 					if (!std::isdigit(static_cast<unsigned char>(chr))) {
 						std::string num = std::string(
 						    context.line + context.pos, i - context.pos);
-						throw LexerError(context.linePos,
+						throw errorAt(context, i,
 						                 std::string("Expected digit after ") +
 						                     num + " but '" + chr +
 						                     "' was found", "Provide a digit after exponent sign");
@@ -239,8 +248,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 				}
 				std::string num =
 				    std::string(context.line + context.pos, i - context.pos);
-				throw LexerError(
-				    context.linePos,
+				throw errorAt(
+				    context, i,
 				    std::string("Expected digit after exponent '") + num +
 				        "' but '" + chr + "' was found, did you mean " + num +
 				        "0 ?", "Add a digit after exponent 'e' or 'E'");
@@ -255,8 +264,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 				if (!std::isdigit(static_cast<unsigned char>(chr))) {
 					std::string num = std::string(context.line + context.pos,
 					                              i - context.pos - 1);
-					throw LexerError(
-					    context.linePos,
+					throw errorAt(
+					    context, i,
 					    std::string("Expected digit after ") + num + "_ but '" +
 					        chr + "' was found, did you mean " + num + " ?", "Do not end numeric separator '_' without trailing digits");
 				}
@@ -270,7 +279,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 					}
 					std::string num = std::string(context.line + context.pos,
 					                              i - context.pos);
-					throw LexerError(context.linePos,
+					throw errorAt(context, i,
  					                 "Expected integer exponent after " + num +
  					                     ", but '.' was found", "Scientific exponent must be an integer");
 				}
@@ -281,7 +290,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 					}
 					std::string num = std::string(context.line + context.pos,
 					                              i - context.pos);
-					throw LexerError(context.linePos,
+					throw errorAt(context, i,
 					                 "Expected digit after " + num +
 					                     " but '.' was found, did you mean " +
 					                     num + "0 ?", "Remove extra decimal point '.'");
@@ -301,8 +310,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 				++i;
 				if (!isEndOfLine(context, i) &&
 				    (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-					throw LexerError(
-					    context.linePos,
+					throw errorAt(
+					    context, i,
 					    std::string("Unexpected character '") + context.line[i] +
 					        "' after numeric literal: " +
 					        std::string(context.line + context.pos, i - context.pos) +
@@ -340,8 +349,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 				}
 				if (!isEndOfLine(context, i) &&
 				    (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-					throw LexerError(
-					    context.linePos,
+					throw errorAt(
+					    context, i,
 					    std::string("Unexpected character '") + context.line[i] +
 					        "' after numeric literal: " +
 					        std::string(context.line + context.pos, i - context.pos) +
@@ -351,8 +360,8 @@ std::string loadNumber(Context &context, uint32_t &i) {
 			}
 			default: {
 				if (std::isalpha(static_cast<unsigned char>(chr))) {
-					throw LexerError(
-					    context.linePos,
+					throw errorAt(
+					    context, i,
 					    std::string("Unexpected character '") + chr +
 					        "' after numeric literal: " +
 					        std::string(context.line + context.pos, i - context.pos) +
@@ -380,12 +389,15 @@ ended:;
 }
 
 template <bool addLParen, bool isChar, bool isRawString>
-void loadQuote(Context &context, uint32_t &i) {
+void loadQuote(Context &context, uint32_t &i, uint32_t openQuoteLine,
+               uint32_t openQuoteCol) {
 	constexpr char quote = isChar ? '\'' : '\"';
 	bool isSpecialCase = false;
 	std::string newStr;
-	uint32_t openQuoteLine = context.linePos;
-	uint32_t openQuoteCol = byteOffsetToCol(context.line, context.pos > 0 ? (context.pos - 1) : 0);
+	if constexpr (addLParen) {
+		openQuoteLine = context.linePos;
+		openQuoteCol = byteOffsetToCol(context.line, context.pos > 0 ? (context.pos - 1) : 0);
+	}
 	char chr;
 back:;
 	for (; !isEndOfLine(context, i); ++i) {
@@ -408,7 +420,7 @@ back:;
 							break;
 						}
 						noteUnfinishedLiteral(context);
-						throw LexerError(context.linePos,
+						throw LexerError(openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
 						                 std::string("Expected '") + quote +
 						                     "' but not found", std::string("Close string literal with '") + quote + "'");
 					}
@@ -417,7 +429,7 @@ back:;
 							--i;
 							break;
 						}
-						throw LexerError(context.linePos,
+						throw errorAt(context, i - 1,
 						                 "Invalid char literal: interpolation "
  						                 "is not allowed", "Char literal '...' cannot contain '${...}' string interpolation");
 						return;
@@ -470,7 +482,7 @@ back:;
 							}
 						}
 						context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
-						loadQuote<false, isChar, isRawString>(context, i);
+						loadQuote<false, isChar, isRawString>(context, i, openQuoteLine, openQuoteCol);
 						if constexpr (addLParen) {
 							uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
 							uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
@@ -502,7 +514,7 @@ back:;
 					if constexpr (!isRawString) {
 						if (isEndOfLine(context, i)) {
 							noteUnfinishedLiteral(context);
-							throw LexerError(linePos,
+							throw LexerError(openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
 							                 std::string("Expected '") + quote +
 							                     "' but not found", std::string("Close string literal with '") + quote + "'");
 						}
@@ -535,7 +547,7 @@ back:;
 					}
 
 					context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
-					loadQuote<false, isChar, isRawString>(context, i);
+					loadQuote<false, isChar, isRawString>(context, i, openQuoteLine, openQuoteCol);
 					if constexpr (addLParen) {
 						uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
 						uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
@@ -550,13 +562,13 @@ back:;
 				++i;
 				if constexpr (isChar) {
 					if (newStr.empty()) {
-						throw LexerError(context.linePos, "Empty character literal ''", "Char literal must contain exactly one character");
+						throw LexerError(openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1, "Empty character literal ''", "Char literal must contain exactly one character");
 					}
 					size_t idx = 0;
 					AString::utf8ToCodePoint(newStr, idx);
 					if (idx < newStr.size()) {
 						throw LexerError(
-						    context.linePos,
+						    openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
 						    "Invalid char literal: expected "
 						    "exactly 1 Unicode code point, got " +
 						        std::to_string(newStr.size()) + "", "Char literal must contain exactly one character, use \"...\" for strings");
@@ -632,7 +644,7 @@ back:;
 				break;
 			default:
 				if (context.structure) break;
-				throw LexerError(context.linePos,
+				throw errorAt(context, i - 1,
 				                 std::string("Unknown escape sequence '\\") +
 				                     chr + "'", "Use valid escape sequence such as \\n, \\t, \\\\, \\', \\\", \\r, \\0");
 		}
@@ -641,23 +653,23 @@ back:;
 	if constexpr (isRawString) {
 		if (!nextLine(context, ParserContext::mode->rawData.data(), i)) {
 			noteUnfinishedLiteral(context, true);
-			throw LexerError(context.linePos,
+			throw LexerError(openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
 			                 "Expected '\"\"\"' but not found", "Close multiline raw string with '\"\"\"'");
 		}
 		newStr += '\n';
 		goto back;
 	}
 	noteUnfinishedLiteral(context);
-	throw LexerError(context.linePos,
+	throw LexerError(openQuoteLine, openQuoteCol, openQuoteLine, openQuoteCol + 1,
 	                 std::string("Expected '") + quote + "' but not found", std::string("Close string literal with '") + quote + "'");
 }
 
-template void loadQuote<true, false, true>(Context &context, uint32_t &i);
-template void loadQuote<true, false, false>(Context &context, uint32_t &i);
-template void loadQuote<true, true, false>(Context &context, uint32_t &i);
-template void loadQuote<false, false, true>(Context &context, uint32_t &i);
-template void loadQuote<false, false, false>(Context &context, uint32_t &i);
-template void loadQuote<false, true, false>(Context &context, uint32_t &i);
+template void loadQuote<true, false, true>(Context &context, uint32_t &i, uint32_t openQuoteLine, uint32_t openQuoteCol);
+template void loadQuote<true, false, false>(Context &context, uint32_t &i, uint32_t openQuoteLine, uint32_t openQuoteCol);
+template void loadQuote<true, true, false>(Context &context, uint32_t &i, uint32_t openQuoteLine, uint32_t openQuoteCol);
+template void loadQuote<false, false, true>(Context &context, uint32_t &i, uint32_t openQuoteLine, uint32_t openQuoteCol);
+template void loadQuote<false, false, false>(Context &context, uint32_t &i, uint32_t openQuoteLine, uint32_t openQuoteCol);
+template void loadQuote<false, true, false>(Context &context, uint32_t &i, uint32_t openQuoteLine, uint32_t openQuoteCol);
 
 } // namespace Lexer
 } // namespace Autolang

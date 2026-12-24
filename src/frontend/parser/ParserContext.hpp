@@ -317,7 +317,6 @@ struct ParserContext {
 	bool kotlinCompatEnabled = true;
 	bool strictMode = false;
 	bool showWarnings = false;
-	bool autoCloseBracketsOnEof = true;
 	bool allowImplicitVarDeclaration = true;
 	bool outputJsonDiagnostics = false;
 	bool suppressErrorOutput = false;
@@ -430,7 +429,8 @@ struct ParserContext {
 	bool onlyMissingReturnErrors = false;
 	void init(CompiledProgram &compiler);
 	void logError(uint32_t line, const std::string &message, const std::string &hint = "",
-	              uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1, const std::string &code = "");
+	              uint32_t col = 1, uint32_t endLine = 0, uint32_t endCol = 1, const std::string &code = "",
+	              const DiagnosticDetails &details = {});
 	void logError(const Lexer::LexerError &err);
 	void warning(uint32_t line, const std::string &message);
 	void refresh(CompiledProgram &compile);

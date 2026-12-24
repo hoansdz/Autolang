@@ -117,6 +117,18 @@ void ACompiler::lexerTextToToken(LibraryData *library) {
 	library->rawData.clear();
 }
 
+static void reportUnclosedBracket(ParserContext &context, LibraryData *library) {
+	auto &lexerContext = library->lexerContext;
+	if (!lexerContext.unclosedBracket) return;
+	auto prevMode = ParserContext::mode;
+	ParserContext::mode = library;
+	context.logError(*lexerContext.unclosedBracket);
+	ParserContext::mode = prevMode;
+	context.hasError = true;
+	lexerContext.hasError = true;
+	lexerContext.unclosedBracket.reset();
+}
+
 void ACompiler::loadSource(LibraryData *library) {
 	auto &context = parserContext;
 	auto &compile = vm.data;
@@ -126,10 +138,12 @@ void ACompiler::loadSource(LibraryData *library) {
 	// 	std::cerr<<token.toString(context)<<" ";
 	// }
 	// std::cerr<<"h "<<source.mode.path<<": "<<source.end<<"\n";
+	reportUnclosedBracket(context, library);
 	if (library->lexerContext.hasError) {
 		state = CompilerState::CT_ERROR;
 		return;
 	}
+	parserCursor = {};
 	try {
 		for (auto &pos : importOffset) {
 			auto lib =
@@ -141,7 +155,9 @@ void ACompiler::loadSource(LibraryData *library) {
 			library->dependencies[lib->path] = lib;
 		}
 		state = CompilerState::CT_ANALYZED;
-	} catch (const ParserError &err) {
+	} catch (ParserError &err) {
+		locateParserError(library->lexerContext.tokens, err,
+		                  library->lexerContext.tokens.size());
 		context.logError(err);
 		state = CompilerState::CT_ERROR;
 	}
@@ -315,6 +331,7 @@ void ACompiler::loadMainSource(LibraryData *library) {
 
 	AUTOLANG_PROFILE_MARK("Compile: Main Source Lexer Start");
 	std::vector<Offset> importOffset;
+	size_t firstLexerDiagnostic = parserContext.diagnostics.size();
 	lexerData(in_data, *this, library, &importOffset);
 	library->rawData.clear();
 
@@ -328,8 +345,14 @@ void ACompiler::loadMainSource(LibraryData *library) {
 				}
 			}
 		}
-		for (auto &diag : parserContext.diagnostics) {
-			if (diag.line == 1 && diag.file == library->path && diag.col > autoImportLen) {
+		auto &unclosed = library->lexerContext.unclosedBracket;
+		if (unclosed && unclosed->line == 1 && unclosed->col > autoImportLen) {
+			unclosed->col -= autoImportLen;
+			unclosed->endCol -= autoImportLen;
+		}
+		for (size_t k = firstLexerDiagnostic; k < parserContext.diagnostics.size(); ++k) {
+			auto &diag = parserContext.diagnostics[k];
+			if (diag.line == 1 && diag.col > autoImportLen) {
 				diag.col -= autoImportLen;
 				if (diag.endLine == 1 && diag.endCol > autoImportLen) {
 					diag.endCol -= autoImportLen;
@@ -339,12 +362,14 @@ void ACompiler::loadMainSource(LibraryData *library) {
 	}
 
 	if (mainSource->lexerContext.hasError) {
+		reportUnclosedBracket(context, library);
 		state = CompilerState::CT_ERROR;
 		return;
 	}
 
 	library->lexerContext.tokens.pop_back();
 
+	parserCursor = {};
 	try {
 		for (auto &pos : importOffset) {
 			auto lib =
@@ -355,7 +380,9 @@ void ACompiler::loadMainSource(LibraryData *library) {
 			}
 			library->dependencies[lib->path] = lib;
 		}
-	} catch (const ParserError &err) {
+	} catch (ParserError &err) {
+		locateParserError(library->lexerContext.tokens, err,
+		                  library->lexerContext.tokens.size());
 		context.logError(err);
 		state = CompilerState::CT_ERROR;
 		context.currentClassId = std::nullopt;
@@ -393,6 +420,7 @@ void ACompiler::loadMainSource(LibraryData *library) {
 
 bool ACompiler::compileAndRun(const char *path, LibraryConfig config,
                               const ANativeMap &nativeFuncMap) {
+	requireIdle("compile");
 	try {
 		if (!compile(path, config, nativeFuncMap))
 			return false;
@@ -407,7 +435,7 @@ bool ACompiler::compileAndRun(const char *path, LibraryConfig config,
 		char *str = new char[msg.size() + 1];
 		memcpy(str, msg.c_str(), msg.size() + 1);
 		exceptionMessage = str;
-		vm.restart();
+		discardProgram();
 	}
 	return false;
 }
@@ -415,6 +443,7 @@ bool ACompiler::compileAndRun(const char *path, LibraryConfig config,
 bool ACompiler::compileAndRun(const char *path, const char *data,
                               LibraryConfig config,
                               const ANativeMap &nativeFuncMap) {
+	requireIdle("compile");
 	try {
 		if (!compile(path, data, config, nativeFuncMap))
 			return false;
@@ -429,13 +458,14 @@ bool ACompiler::compileAndRun(const char *path, const char *data,
 		char *str = new char[msg.size() + 1];
 		memcpy(str, msg.c_str(), msg.size() + 1);
 		exceptionMessage = str;
-		vm.restart();
+		discardProgram();
 	}
 	return false;
 }
 
 bool ACompiler::compile(const char *path, LibraryConfig config,
                         const ANativeMap &nativeFuncMap) {
+	requireIdle("compile");
 	if (shouldRefresh || hasError() || hasException()) {
 		refresh();
 	}
@@ -453,6 +483,7 @@ bool ACompiler::compile(const char *path, LibraryConfig config,
 
 bool ACompiler::compile(const char *path, const char *data,
                         LibraryConfig config, const ANativeMap &nativeFuncMap) {
+	requireIdle("compile");
 	if (shouldRefresh || hasError() || hasException()) {
 		refresh();
 	}
@@ -523,6 +554,7 @@ void ACompiler::generateBytecodes() {
 	context.currentAllOpcodeLine = &compile.allOpcodeLines;
 	context.currentTokenPos = 0;
 	size_t &i = context.currentTokenPos;
+	parserCursor = {};
 	while (i < context.tokens.size()) {
 		try {
 			auto node = loadLine(in_data, i);
@@ -541,8 +573,9 @@ void ACompiler::generateBytecodes() {
 			if (!context.suppressErrorOutput) {
 				std::cerr << "Unexpected exception: " << err.what() << '\n';
 			}
-		} catch (const ParserError &err) {
+		} catch (ParserError &err) {
 			context.hasError = true;
+			locateParserError(context.tokens, err, i);
 			context.logError(err);
 			context.annotationFlags = 0;
 			context.modifierflags = 0;
@@ -594,6 +627,9 @@ void ACompiler::generateBytecodes() {
 			}
 		finishedCatch:;
 		}
+	}
+	if (!context.hasError) {
+		reportUnclosedBracket(context, mainSource);
 	}
 	// auto parserTime = std::chrono::high_resolution_clock::now();
 	// std::cerr << "Generated node : "
@@ -1032,7 +1068,7 @@ void ACompiler::generateBytecodes() {
 			if ((func->functionFlags & FunctionFlags::FUNC_OVERRIDE) &&
 			    !(func->functionFlags & FunctionFlags::FUNC_IS_VIRTUAL)) {
 				throw ParserError(
-				    node->line,
+				    *node,
 				    "Function " +
 				        context.functionInfo[node->id]->toString(in_data) +
 				        " is marked @override but no virtual function was "
@@ -1198,6 +1234,7 @@ void ACompiler::generateBytecodes() {
 }
 
 void ACompiler::run() {
+	requireIdle("run");
 	switch (state) {
 		case CompilerState::CT_BYTECODE_READY:
 			break;
@@ -1215,7 +1252,9 @@ void ACompiler::run() {
 			    "Call generateBytecodes() before running.");
 	}
 	AUTOLANG_PROFILE_MARK("Runtime: VM Execution Start");
+	releaseProgram();
 	try {
+		ExecutionScope scope(*this);
 		vm.start();
 	} catch (const std::exception &e) {
 		if (exceptionMessage) {
@@ -1230,7 +1269,7 @@ void ACompiler::run() {
 		exInfo.message = msg;
 		exInfo.type = "VMException";
 		lastExceptionInfo = std::move(exInfo);
-		vm.restart();
+		discardProgram();
 		state = CompilerState::CT_READY;
 		return;
 	}
@@ -1248,7 +1287,12 @@ void ACompiler::run() {
 		exceptionMessage = nullptr;
 		lastExceptionInfo = std::nullopt;
 	}
-	vm.restart();
+	if (host.keepAliveAfterRun && !exceptionMessage &&
+	    vm.state == VMState::HALTED) {
+		host.alive = true;
+	} else {
+		discardProgram();
+	}
 	AUTOLANG_PROFILE_MARK("Runtime: VM Execution Finished");
 }
 
@@ -1343,6 +1387,8 @@ void ACompiler::setFileBasePath(const std::string &path) {
 
 void ACompiler::refresh() {
 	AUTOLANG_PROFILE_MARK("Cleanup: Refresh Start");
+	requireIdle("refresh");
+	releaseProgram();
 	// ParserContext::refresh khôi phục lexerString từ stdLexerString, vốn chỉ
 	// được chụp trong loadBuiltInFunctions. Gọi refresh() trên compiler chưa
 	// nạp thư viện sẵn có sẽ xóa trắng bảng chuỗi -> nạp trước.
@@ -1380,7 +1426,7 @@ void ACompiler::refresh() {
 		exceptionMessage = nullptr;
 	}
 	lastExceptionInfo = std::nullopt;
-	vm.restart();
+	discardProgram();
 	AUTOLANG_PROFILE_MARK("Cleanup: Refresh Finished");
 }
 
@@ -1389,10 +1435,10 @@ ACompiler::ACompiler(ACompilerConfig config) {
 	parserContext.kotlinCompatEnabled = config.enableKotlinCompat;
 	parserContext.strictMode = config.strictMode;
 	parserContext.showWarnings = config.showWarnings;
-	parserContext.autoCloseBracketsOnEof = config.autoCloseBracketsOnEof;
 	parserContext.allowImplicitVarDeclaration = config.allowImplicitVarDeclaration;
 	parserContext.outputJsonDiagnostics = config.outputJsonDiagnostics;
 	vm.setEnableGC(config.enableGC);
+	host.keepAliveAfterRun = config.keepAliveAfterRun;
 
 	Autolang::Libs::stdlib::init(*this);
 	Autolang::DefaultClass::init(*this);
@@ -1458,6 +1504,9 @@ ACompiler::ACompiler(ACompilerConfig config) {
 }
 
 ACompiler::~ACompiler() {
+	if (host.alive) {
+		discardProgram();
+	}
 	auto &context = parserContext;
 	auto &compile = vm.data;
 	freeData(in_data);
@@ -1485,8 +1534,6 @@ size_t ACompiler::getCurrentManagedMemory() {
 void ACompiler::setEnableGC(bool enable) { vm.setEnableGC(enable); }
 
 bool ACompiler::getEnableGC() const { return vm.getEnableGC(); }
-
-size_t ACompiler::collectGarbage() { return vm.collectGarbage(); }
 
 void ACompiler::setExecutionTimeoutMs(uint32_t executionTimeoutMs) {
 	vm.setExecutionTimeoutMs(executionTimeoutMs);
@@ -2638,7 +2685,7 @@ py::dict ACompiler::checkScriptPy(const std::string &code) {
 	py::list items;
 	for (const auto &d : diagnostics) {
 		PyReflectionAdapter::appendList(items, PyReflectionAdapter::makeDiagnostic(
-			d.file, d.line, d.col, d.endLine, d.endCol, d.severity, d.code, d.message));
+			d.file, d.line, d.col, d.endLine, d.endCol, d.severity, d.code, d.message, d));
 	}
 	return PyReflectionAdapter::makeCheckResult(ok, std::move(items));
 }
@@ -2652,7 +2699,7 @@ py::dict ACompiler::checkPartialScriptPy(const std::string &code) {
 	py::list diagnostics;
 	for (const auto &d : result.diagnostics) {
 		py::dict item = PyReflectionAdapter::makeDiagnostic(d.file, d.line, d.col, d.endLine, d.endCol,
-		                                                    d.severity, d.code, d.message);
+		                                                    d.severity, d.code, d.message, d);
 		item["provisional"] = d.provisional;
 		diagnostics.append(std::move(item));
 	}
@@ -2677,6 +2724,52 @@ py::dict ACompiler::checkPartialScriptPy(const std::string &code) {
 	out["diagnostics"] = std::move(diagnostics);
 	out["openBlocks"] = std::move(openBlocks);
 	out["closedBlocks"] = std::move(closedBlocks);
+	return out;
+}
+
+// Phân tích code rồi hỏi tại một vị trí trong cùng một lần gọi. Giữ GIL vì analyze
+// đổi hướng cout/cerr của cả tiến trình.
+py::list ACompiler::getCompletionsPy(const std::string &code, uint32_t line, uint32_t col) {
+	analyze("input.al", code);
+	py::list out;
+	for (const auto &item : getCompletions("input.al", line, col)) {
+		py::dict d;
+		d["label"] = item.label;
+		d["kind"] = item.kind;
+		d["detail"] = item.detail;
+		d["documentation"] = item.documentation;
+		d["insertText"] = item.insertText;
+		d["isStatic"] = item.isStatic;
+		d["isVal"] = item.isVal;
+		out.append(std::move(d));
+	}
+	return out;
+}
+
+py::dict ACompiler::getSignatureHelpPy(const std::string &code, uint32_t line, uint32_t col) {
+	analyze("input.al", code);
+	SignatureHelpResult help = getSignatureHelp("input.al", line, col);
+	py::list signatures;
+	for (const auto &signature : help.signatures) {
+		py::list parameters;
+		for (const auto &parameter : signature.parameters) {
+			py::dict p;
+			p["label"] = parameter.label;
+			p["type"] = parameter.type;
+			p["hasDefault"] = parameter.hasDefault;
+			parameters.append(std::move(p));
+		}
+		py::dict s;
+		s["label"] = signature.label;
+		s["documentation"] = signature.documentation;
+		s["returnType"] = signature.returnType;
+		s["parameters"] = std::move(parameters);
+		signatures.append(std::move(s));
+	}
+	py::dict out;
+	out["signatures"] = std::move(signatures);
+	out["activeSignature"] = help.activeSignature;
+	out["activeParameter"] = help.activeParameter;
 	return out;
 }
 

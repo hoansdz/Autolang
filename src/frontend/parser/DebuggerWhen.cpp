@@ -43,7 +43,7 @@ HasClassIdNode *loadWhenExpression(in_func, size_t &i, HasClassIdNode *value) {
 		case Lexer::TokenType::NOT_IS: {
 			if (!value) {
 				throw ParserError(
-				    firstLine,
+				    *token,
 				    "Cannot use 'is', '!is', 'in', '!in' because 'when' has no value", "Provide "
 				    "a target expression in when header: when (x) { ... }");
 			}
@@ -106,7 +106,7 @@ HasClassIdNode *loadWhenCondition(in_func, size_t &i, HasClassIdNode *value) {
 			}
 			default: {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Expected 'when' condition but '" + token->toString(context) +
 				        "' found", "Specify a valid branch condition followed by "
 				        "'->'");
@@ -191,7 +191,7 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 			case Lexer::TokenType::RBRACE: {
 				if (!loadedElse && mustReturnValue) {
 					throw ParserError(
-					    firstLine,
+					    startTok,
 					    "When expression requires an else branch to produce a "
 					    "value", "Add an 'else -> ...' branch to handle "
 					    "unmatched cases when evaluated as an expression");
@@ -203,7 +203,7 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 			case Lexer::TokenType::ELSE: {
 				if (loadedElse) {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Duplicate 'else' branch", "'when' statement can "
 					    "only have one 'else ->' branch");
 				}
@@ -244,7 +244,7 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 			default: {
 				if (loadedElse) {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "'else' must be the last branch in 'when'", "Move "
 					    "'else ->' branch to the very end of the when block");
 				}

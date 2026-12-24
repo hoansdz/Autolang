@@ -39,7 +39,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 		if (!context.currentClassId &&
 		    context.currentFunctionId == context.mainFunctionId) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Static cannot be declared in file scope", "Use 'static' "
 			    "modifier only within class member declarations");
 		}
@@ -79,7 +79,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 					std::string_view varName = context.lexerString[token->indexData];
 					std::string message = context.checkValidDeclarationName(token->indexData);
 					if (!message.empty()) {
-						throw ParserError(token->line, message);
+						throw ParserError(*token, message);
 					}
 					auto targetNode = context.makeDeclarationNode(
 					    in_data, token->line, token->indexData, varName, nullptr, isVal,
@@ -166,7 +166,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 		std::string message =
 		    context.checkValidDeclarationName(token->indexData);
 		if (!message.empty()) {
-			throw ParserError(token->line, message);
+			throw ParserError(*token, message);
 		}
 	}
 	Lexer::Token nameToken = *token;
@@ -179,7 +179,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 #ifdef __EMSCRIPTEN__
 		if (clazz->classFlags & ClassFlags::CLASS_JS_OBJECT) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "@js_object class is already under automatic memory"
 			    " management, it can't have any member", "Remove member "
 			    "variables from @js_object class");
@@ -187,7 +187,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 #elif __PYBIND11__
 		if (clazz->classFlags & ClassFlags::CLASS_PY_OBJECT) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "@py_object class is already under automatic memory"
 			    " management, it can't have any member", "Remove member "
 			    "variables from @py_object class");
@@ -195,7 +195,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 #endif
 		if (clazz->classFlags & ClassFlags::CLASS_HOST_OBJECT) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "@go_object/@host_object class is already under automatic memory"
 			    " management, it can't have any member", "Remove member "
 			    "variables from @go_object/@host_object class");
@@ -228,7 +228,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 	} else if (expect(token, Lexer::TokenType::EXMARK)) {
 		if (!(context.mode->flags & LibraryFlags::ALLOW_NON_NULL_ASSERTION)) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Non-null assertion operator '!' is disabled (enable "
 			    "'allowNonNullAssertion' option to use it)", "Enable "
 			    "'allowNonNullAssertion' in compiler settings");
@@ -253,7 +253,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 		}
 		if (sugarSyntax) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    std::string("Sugar syntax '") + (isVal ? "val " : "var ") +
 			        std::string(name) + (nullable ? "?" : "!") +
 			        "' cannot be combined with an explicit type '" +
@@ -311,7 +311,7 @@ HasClassIdNode *loadDeclaration(in_func, size_t &i) {
 	} else {
 		if (!classDeclaration) {
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Variable '" + std::string(name) +
 			        "' must have an explicit type", "Change to 'val " +
 			        std::string(name) + ": Type?'");
@@ -403,7 +403,7 @@ createNode:;
 		} else {
 			auto it = funcInfo->scopes.back().find(baseName);
 			if (it != funcInfo->scopes.back().end())
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  std::string(context.lexerString[baseName]) +
 				                      " already exists", "Rename variable "
 				                      "to avoid scope collision");
@@ -584,13 +584,13 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 			switch (token->indexData) {
 				case lexerIdFunction: {
 					throw ParserError(
-					    token->line, "Function cannot be used as a type for "
+					    *token, "Function cannot be used as a type for "
 					                 "declaration", "Use explicit function "
 					                 "type syntax like '(Int) -> String'");
 				}
 				case lexerIdNull: {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Null cannot be used as a type for declaration", ""
 					    "Use 'Type?' to declare a nullable type");
 				}
@@ -598,7 +598,7 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 				case lexerIdVoid: {
 					if (!allowReturnVoid) {
 						std::string typeName = (token->indexData == lexerIdUnit) ? "Unit" : "Void";
-						throw ParserError(token->line,
+						throw ParserError(*token,
 						                  typeName + " cannot be used as a type for "
 						                  "declaration", "'" + typeName + "' can only "
 						                  "be used as a function return type");
@@ -618,7 +618,7 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 				if (!nextTokenSameLine(&token, context.tokens, i, line) ||
 				    !expect(token, Lexer::TokenType::RBRACKET)) {
 					--i;
-					throw ParserError(token->line, "Expected ']' after '['");
+					throw ParserError(*token, "Expected ']' after '['");
 				}
 				auto classDeclaration =
 				    context.classDeclarationAllocator.push();
@@ -676,12 +676,12 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 			break;
 		}
 		case Lexer::TokenType::GT: {
-			throw ParserError(token->line,
+			throw ParserError(*token,
 			                  "Generic must have a type argument", ""
 			                  "Provide type arguments inside '<...>'");
 		}
 		default: {
-			throw ParserError(token->line,
+			throw ParserError(*token,
 			                  "Expected class name but not found",
 			                  "Provide class type name");
 		}
@@ -689,7 +689,7 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 // auto currentFuncInfo = context.getCurrentFunctionInfo(in_data);
 loadSpecialClass:;
 	if (!result) {
-		throw ParserError(token->line, "Expected class name but not found",
+		throw ParserError(*token, "Expected class name but not found",
 		                  "Provide class type name");
 	}
 	switch (token->type) {

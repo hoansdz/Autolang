@@ -105,7 +105,7 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	    !expect(token, Lexer::TokenType::ELSE)) {
 		--i;
 		if (mustReturnValue) {
-			throw ParserError(context.tokens[i].line,
+			throw ParserError(startTok,
 			                  "'if' expression must return a value, so it must "
 			                  "have an 'else' branch", "Add an 'else' branch to single-expression 'if'");
 		}
@@ -116,7 +116,7 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	}
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
-		throw ParserError(token->line,
+		throw ParserError(*token,
 		                  "Expected a command after 'else' but not found", "Provide a statement block '{ ... }' or 'if' statement after 'else'");
 	}
 	node->ifFalse = context.blockNodePool.push(token->line);

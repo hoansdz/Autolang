@@ -176,6 +176,7 @@ static void registerExtensionToGenericClass(in_func, ClassId targetClassId,
 
 CreateFuncNode *loadFunc(in_func, size_t &i) {
 	Lexer::Token *token = &context.tokens[i];
+	Lexer::Token funToken = *token;
 	uint32_t firstLine = token->line;
 	uint32_t tokenIndex = i;
 
@@ -285,6 +286,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 	std::optional<LexerStringId> classNameId;
 	std::optional<ClassId> specializedExtensionClassId;
 	LexerStringId nameId = (token->type == Lexer::TokenType::NOT) ? lexerIdnot : token->indexData;
+	Lexer::Token nameToken = *token;
 	if (!nextTokenSameLine(&token, context.tokens, i, firstLine)) {
 		--i;
 		throw ParserError(firstLine,
@@ -415,6 +417,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			case Lexer::TokenType::IDENTIFIER: {
 				classNameId = nameId;
 				nameId = (token->type == Lexer::TokenType::NOT) ? lexerIdnot : token->indexData;
+				nameToken = *token;
 				if (isNullableReceiver) {
 					functionFlags |= FunctionFlags::FUNC_NULLABLE_RECEIVER;
 				}
@@ -430,7 +433,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 						functionFlags &= ~FunctionFlags::FUNC_UNUSABLE;
 					} else {
 						throw ParserError(
-						    token->line,
+						    *token,
 						    "Error: Extension function are not "
 						    "allowed inside class", "Declare extension "
 						    "function at file scope outside class");
@@ -438,14 +441,14 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 				}
 				if (context.currentFunctionId != context.mainFunctionId) {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Error: Extension function are not "
 					    "allowed inside function", "Declare extension "
 					    "function at file scope outside function");
 				}
 				if (context.currentClosureNode) {
 					throw ParserError(
-					    token->line,
+					    *token,
 					    "Error: Extension function are not "
 					    "allowed inside closure", "Declare extension "
 					    "function at file scope outside closure");
@@ -516,20 +519,20 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 		switch (accessModifier) {
 			case Lexer::TokenType::PUBLIC: {
 				throw ParserError(
-				    token->line,
+				    *token,
 				    "Error: 'public' can only be used for class members", ""
 				    "Remove 'public' modifier from file-level function");
 				break;
 			}
 			case Lexer::TokenType::PRIVATE: {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: 'private' can only be used for class "
 				                  "members", "Remove 'private' modifier "
 				                  "from file-level function");
 				break;
 			}
 			case Lexer::TokenType::PROTECTED: {
-				throw ParserError(token->line,
+				throw ParserError(*token,
 				                  "Error: 'protected' can only be used for "
 				                  "class members", "Remove 'protected' "
 				                  "modifier from file-level function");
@@ -541,21 +544,21 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 	}
 	switch (nameId) {
 		case lexerId__FILE__: {
-			throw ParserError(firstLine, "__FILE__ is a magic const", ""
+			throw ParserError(nameToken, "__FILE__ is a magic const", ""
 			                             "Choose a different function name");
 		}
 		case lexerId__LINE__: {
-			throw ParserError(firstLine, "__LINE__ is a magic const", ""
+			throw ParserError(nameToken, "__LINE__ is a magic const", ""
 			                             "Choose a different function name");
 		}
 		case lexerId__FUNC__: {
-			throw ParserError(firstLine, "__FUNC__ is a magic const", ""
+			throw ParserError(nameToken, "__FUNC__ is a magic const", ""
 			                             "Choose a different function name");
 		}
 		case lexerId__CLASS__: {
 			if (!context.currentClassId) {
 				throw ParserError(
-				    firstLine,
+				    nameToken,
 				    "Function name cannot be empty; __CLASS__ "
 				    "must be used inside a class", "Use __CLASS__ only "
 				    "within class method declarations");
@@ -571,7 +574,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			break;
 		}
 		case lexerIdsuper: {
-			throw ParserError(firstLine, "'super' is a reserved keyword", ""
+			throw ParserError(nameToken, "'super' is a reserved keyword", ""
 			                             "Choose a different function name");
 		}
 		default: {
@@ -582,7 +585,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 	if (functionFlags & FunctionFlags::FUNC_IS_OPERATOR) {
 		if (!isSupportedOperatorName(nameId)) {
 			throw ParserError(
-			    firstLine,
+			    nameToken,
 			    "'" + std::string(context.lexerString[nameId]) +
 			        "' is not a supported operator function name", "Supported operator "
 			        "function names are 'get', 'set', 'contains', 'plus', 'minus', 'times', 'div', 'rem', 'compareTo', 'unaryMinus', 'unaryPlus', 'not'");
@@ -616,7 +619,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			case lexerIdget:
 				if (paramCount < 1) {
 					throw ParserError(
-					    firstLine,
+					    nameToken,
 					    "Operator 'get' requires at least 1 parameter", ""
 					    "Define 'get' with at least 1 index parameter, e.g. '@operator fun get(index: Int)'");
 				}
@@ -624,7 +627,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			case lexerIdset:
 				if (paramCount < 2) {
 					throw ParserError(
-					    firstLine,
+					    nameToken,
 					    "Operator 'set' requires at least 2 parameters", ""
 					    "Define 'set' with index and value parameters, e.g. '@operator fun set(index: Int, value: T)'");
 				}
@@ -634,7 +637,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			case lexerIdnot:
 				if (paramCount != 0) {
 					throw ParserError(
-					    firstLine,
+					    nameToken,
 					    "Operator '" + std::string(context.lexerString[nameId]) + "' requires 0 parameters", ""
 					    "Define '" + std::string(context.lexerString[nameId]) + "' without parameters, e.g. '@operator fun " +
 					    std::string(context.lexerString[nameId]) + "(): T'");
@@ -643,7 +646,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			default:
 				if (isSingleParamOperator(nameId) && paramCount != 1) {
 					throw ParserError(
-					    firstLine,
+					    nameToken,
 					    "Operator '" + std::string(context.lexerString[nameId]) + "' requires exactly 1 parameter", ""
 					    "Define '" + std::string(context.lexerString[nameId]) + "' with 1 parameter, e.g. '@operator fun " +
 					    std::string(context.lexerString[nameId]) + "(other: T)'");
@@ -654,7 +657,7 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 	if (functionFlags & FunctionFlags::FUNC_IS_IMPLICIT) {
 		if (parameter->defaultValuePos > 1) {
 			throw ParserError(
-			    firstLine,
+			    nameToken,
 			    "Implicit function must have at most 1 required parameter", ""
 			    "Provide default values for additional parameters or declare function with at most 1 parameter");
 		}
@@ -756,11 +759,17 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 				scope[param->baseName] = param;
 			}
 
+			const size_t bodyTokenIndex = i;
 			auto returnNode =
 			    context.returnPool.push(firstLine, context.currentFunctionId,
 			                            loadExpression(in_data, 0, i));
 			funcInfo->body.nodes.push_back(returnNode);
 			funcInfo->inferenceNode = returnNode;
+			if (i < context.tokens.size()) {
+				funcInfo->body.setSpan(context.tokens[bodyTokenIndex], context.tokens[i]);
+				node->endLine = funcInfo->body.endLine;
+				node->endCol = funcInfo->body.endCol;
+			}
 			if (context.currentClassId) {
 				auto classInfo = context.getCurrentClassInfo(in_data);
 				if (!classInfo->genericData) {
@@ -819,7 +828,7 @@ createFunc:;
 		const auto &name = context.lexerString[token.indexData];
 		auto *native = context.mode->findNativeFunction(std::string(name));
 		if (!native) {
-			throw ParserError(firstLine,
+			throw ParserError(nameToken,
 			                  std::string("Native function name '") + std::string(name) +
 			                      "' could not be found", "Register native "
 			                      "function binding in host environment");
@@ -941,14 +950,15 @@ createFunc:;
 			if (!hasReturn) {
 				context.deferredMissingReturnErrors.push_back(
 				    {node->mode,
-				     ParserError(firstLine,
+				     ParserError(funToken,
 				                 "Function " + func->getName(compile) +
 				                     " is missing a return statement", ""
 				                     "Return a value of type '" +
 				                     classDeclaration->getName(in_data) + "'")});
 			}
 		}
-	} catch (const ParserError &err) {
+	} catch (ParserError &err) {
+		locateParserError(context.tokens, err, i);
 		context.gotoFunction(context.mainFunctionId);
 		context.preloadGenericData = nullptr;
 		if (context.isInGeneric)
@@ -1218,13 +1228,13 @@ ReturnNode *loadReturn(in_func, size_t &i) {
 		return retNode;
 	}
 	if (func->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR)
-		throw ParserError(token->line,
+		throw ParserError(*token,
 		                  "Cannot return value in constructor", "Use empty "
 		                  "'return' without a return value in constructor");
 	if (!context.currentClosureNode &&
 	    context.currentFunctionId == context.mainFunctionId) {
 		throw ParserError(
-		    token->line,
+		    *token,
 		    "Cannot return value from top-level script", "Use empty "
 		    "'return' without a return value");
 	}

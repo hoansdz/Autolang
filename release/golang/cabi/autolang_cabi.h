@@ -52,6 +52,24 @@ typedef AutolangObject *(*AlNativeInvokeCallback)(
     uint32_t return_class_id,
     int return_nullable);
 
+/* Builds argument `index`, or throws through the notifier and returns NULL. */
+typedef AutolangObject *(*AlHostArgumentCallback)(uintptr_t call,
+                                                  AutolangNotifier *notifier,
+                                                  uint32_t index,
+                                                  uint32_t expected_class_id);
+/* `value` is NULL when the function returns nothing, and is only guaranteed to
+ * live until this callback returns. */
+typedef void (*AlHostReturnCallback)(uintptr_t call, AutolangNotifier *notifier,
+                                     AutolangObject *value);
+
+typedef enum AlCallStatus {
+	AL_CALL_OK = 0,
+	/* The program threw while the call was running. */
+	AL_CALL_EXCEPTION = 1,
+	/* The call never started: no live program, unknown function... */
+	AL_CALL_INVALID = 2
+} AlCallStatus;
+
 typedef struct AlNativeFuncEntry {
 	const char *name;
 	uintptr_t func_handle;
@@ -100,9 +118,6 @@ int al_compiler_get_strict_mode(AutolangCompiler *compiler);
 void al_compiler_set_kotlin_compat(AutolangCompiler *compiler, int enable);
 void al_compiler_set_show_warnings(AutolangCompiler *compiler, int enable);
 int al_compiler_get_show_warnings(AutolangCompiler *compiler);
-void al_compiler_set_auto_close_brackets_on_eof(AutolangCompiler *compiler,
-                                                int enable);
-int al_compiler_get_auto_close_brackets_on_eof(AutolangCompiler *compiler);
 void al_compiler_set_allow_implicit_var_declaration(AutolangCompiler *compiler,
                                                     int enable);
 int al_compiler_get_allow_implicit_var_declaration(AutolangCompiler *compiler);
@@ -120,6 +135,53 @@ size_t al_compiler_get_current_managed_memory(AutolangCompiler *compiler);
 void al_compiler_set_enable_gc(AutolangCompiler *compiler, int enable);
 int al_compiler_get_enable_gc(AutolangCompiler *compiler);
 size_t al_compiler_collect_garbage(AutolangCompiler *compiler);
+
+/* ---- Calling into a program that already ran ---- */
+
+/* Keeps globals and objects after a successful run, so the functions below can
+ * be used. The program ends at the next compile/run/refresh/analysis, at
+ * al_compiler_release_program, or when a call exceeds a limit. */
+void al_compiler_set_keep_alive_after_run(AutolangCompiler *compiler,
+                                          int enable);
+int al_compiler_get_keep_alive_after_run(AutolangCompiler *compiler);
+int al_compiler_is_program_alive(AutolangCompiler *compiler);
+/* Returns NULL, or an error to free with al_string_free. */
+char *al_compiler_release_program(AutolangCompiler *compiler);
+
+/* `call` is passed back untouched to `arg_cb` and `ret_cb`. On failure *error
+ * (and *exception_json for AL_CALL_EXCEPTION) is set and must be freed with
+ * al_string_free. */
+AlCallStatus al_compiler_call_function(AutolangCompiler *compiler,
+                                       const char *name, uint32_t arg_count,
+                                       uintptr_t call,
+                                       AlHostArgumentCallback arg_cb,
+                                       AlHostReturnCallback ret_cb,
+                                       char **error, char **exception_json);
+AlCallStatus al_compiler_call_function_by_id(AutolangCompiler *compiler,
+                                             uint32_t function_id,
+                                             uint32_t arg_count, uintptr_t call,
+                                             AlHostArgumentCallback arg_cb,
+                                             AlHostReturnCallback ret_cb,
+                                             char **error,
+                                             char **exception_json);
+AlCallStatus al_compiler_call_held_function(AutolangCompiler *compiler,
+                                            uint64_t function,
+                                            uint32_t arg_count, uintptr_t call,
+                                            AlHostArgumentCallback arg_cb,
+                                            AlHostReturnCallback ret_cb,
+                                            char **error,
+                                            char **exception_json);
+
+/* Keeps a function object for the host; 0 when it cannot be kept. */
+uint64_t al_notifier_hold_function(AutolangNotifier *notifier,
+                                   AutolangObject *obj);
+/* Safe from any thread, as long as the compiler still exists. */
+void al_compiler_drop_function(AutolangCompiler *compiler, uint64_t function);
+int al_compiler_is_function_held(AutolangCompiler *compiler, uint64_t function);
+int al_compiler_get_held_function_param_count(AutolangCompiler *compiler,
+                                              uint64_t function);
+/* The compiler this notifier belongs to. */
+AutolangCompiler *al_notifier_get_compiler(AutolangNotifier *notifier);
 void al_compiler_set_execution_timeout_ms(AutolangCompiler *compiler,
                                           uint32_t ms);
 uint32_t al_compiler_get_execution_timeout_ms(AutolangCompiler *compiler);

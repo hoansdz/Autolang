@@ -7,19 +7,42 @@
 #include "frontend/parser/FunctionInfo.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/CompiledProgram.hpp"
-#include <rapidfuzz/fuzz.hpp>
+#include "frontend/parser/NameSuggestions.hpp"
 
 namespace Autolang {
 
 ClassDeclaration::ClassDeclaration() { mode = ParserContext::mode; }
 
-void ClassDeclaration::throwError(std::string message, std::string hint, std::string code) {
+void ClassDeclaration::throwError(std::string message, std::string hint, std::string code, DiagnosticDetails details) {
 	ParserContext::mode = mode;
 	if (code.empty()) {
 		code = classifyErrorCode(message);
 	}
-	throw ParserError(line, col ? col : 1, endLine ? endLine : line, endCol ? endCol : (col ? col + 1 : 2),
+	ParserError error(line, col ? col : 1, endLine ? endLine : line, endCol ? endCol : (col ? col + 1 : 2),
 	                  std::move(message), std::move(hint), std::move(code));
+	error.details = std::move(details);
+	throw error;
+}
+
+NameSuggestions suggestClassNames(in_func, std::string targetName) {
+	NameSuggestions suggestions(std::move(targetName));
+	for (const auto &pair : context.defaultClassMap) {
+		suggestions.add(context.lexerString[pair.first]);
+	}
+	for (const auto &clazz : compile.classes) {
+		if (clazz) {
+			suggestions.add(clazz->getName(compile));
+		}
+	}
+	return suggestions;
+}
+
+NameSuggestions suggestFunctionNames(in_func, std::string targetName) {
+	NameSuggestions suggestions(std::move(targetName));
+	for (const auto &pair : compile.funcMap) {
+		suggestions.add(pair.first, true);
+	}
+	return suggestions;
 }
 
 bool hasUnresolvedGenericDecl(ClassDeclaration *cd, int depth) {
@@ -359,27 +382,13 @@ void ClassDeclaration::load(in_func) {
 				return;
 			} else if constexpr (mustBeFunction) {
 				std::string targetName(context.lexerString[baseClassLexerStringId]);
-				std::string bestSuggestion;
-				double bestScore = 0.0;
-				auto checkSuggestion = [&](std::string_view candidate) {
-					double score =
-					    rapidfuzz::fuzz::ratio(targetName, candidate);
-					if (score > bestScore && score >= 60.0) {
-						bestScore = score;
-						bestSuggestion = candidate;
-					}
-				};
-				for (const auto &[name, _] : compile.funcMap) {
-					checkSuggestion(name);
-				}
+				NameSuggestions suggestions = suggestFunctionNames(in_data, targetName);
 				std::string errorMsg =
 				    "Cannot find function '" + targetName + "'";
-				if (!bestSuggestion.empty() && bestSuggestion != targetName) {
-					errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-				}
+				errorMsg += suggestions.didYouMean();
 				errorMsg += "\nHint: Ensure the function name is spelled "
 				            "correctly and declared or imported.";
-				throwError(errorMsg);
+				throwError(errorMsg, "", "", suggestions.details());
 			}
 		}
 		{
@@ -398,33 +407,13 @@ void ClassDeclaration::load(in_func) {
 					return;
 				}
 				std::string targetName(context.lexerString[baseClassLexerStringId]);
-				std::string bestSuggestion;
-				double bestScore = 0.0;
-				auto checkSuggestion = [&](std::string_view candidate) {
-					double score =
-					    rapidfuzz::fuzz::ratio(targetName, candidate);
-					if (score > bestScore && score >= 60.0) {
-						bestScore = score;
-						bestSuggestion = candidate;
-					}
-				};
-				for (const auto [name, classId] : context.defaultClassMap) {
-					checkSuggestion(context.lexerString[name]);
-				}
-				for (const auto &clazz : compile.classes) {
-					if (clazz) {
-						checkSuggestion(clazz->getName(compile));
-					}
-				}
-
+				NameSuggestions suggestions = suggestClassNames(in_data, targetName);
 				std::string errorMsg =
 				    "Cannot find class name '" + targetName + "'";
-				if (!bestSuggestion.empty() && bestSuggestion != targetName) {
-					errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-				}
+				errorMsg += suggestions.didYouMean();
 				errorMsg += "\nHint: Verify that the class name is spelled "
 				            "correctly and defined or imported.";
-				throwError(errorMsg);
+				throwError(errorMsg, "", "", suggestions.details());
 			}
 			classId = it->second;
 			auto classInfo = context.classInfo[*classId];
@@ -531,27 +520,13 @@ void ClassDeclaration::load(in_func) {
 			}
 		} else if constexpr (mustBeFunction) {
 			std::string targetName(context.lexerString[baseClassLexerStringId]);
-			std::string bestSuggestion;
-			double bestScore = 0.0;
-			auto checkSuggestion = [&](std::string_view candidate) {
-				double score =
-				    rapidfuzz::fuzz::ratio(targetName, candidate);
-				if (score > bestScore && score >= 60.0) {
-					bestScore = score;
-					bestSuggestion = candidate;
-				}
-			};
-			for (const auto &[name, _] : compile.funcMap) {
-				checkSuggestion(name);
-			}
+			NameSuggestions suggestions = suggestFunctionNames(in_data, targetName);
 			std::string errorMsg =
 			    "Cannot find function '" + targetName + "'";
-			if (!bestSuggestion.empty() && bestSuggestion != targetName) {
-				errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-			}
+			errorMsg += suggestions.didYouMean();
 			errorMsg += "\nHint: Ensure the function name is spelled "
 			            "correctly or defined before use.";
-			throwError(errorMsg);
+			throwError(errorMsg, "", "", suggestions.details());
 		}
 	}
 	if (isFunction) {
@@ -570,32 +545,13 @@ void ClassDeclaration::load(in_func) {
 				goto continueLoad;
 			}
 			std::string targetName(context.lexerString[baseClassLexerStringId]);
-			std::string bestSuggestion;
-			double bestScore = 0.0;
-			auto checkSuggestion = [&](std::string_view candidate) {
-				double score = rapidfuzz::fuzz::ratio(targetName, candidate);
-				if (score > bestScore && score >= 60.0) {
-					bestScore = score;
-					bestSuggestion = candidate;
-				}
-			};
-			for (const auto &pair : context.defaultClassMap) {
-				checkSuggestion(context.lexerString[pair.first]);
-			}
-			for (const auto &clazz : compile.classes) {
-				if (clazz) {
-					checkSuggestion(clazz->getName(compile));
-				}
-			}
-
+			NameSuggestions suggestions = suggestClassNames(in_data, targetName);
 			std::string errorMsg =
 			    "Cannot find class name '" + targetName + "'";
-			if (!bestSuggestion.empty() && bestSuggestion != targetName) {
-				errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-			}
+			errorMsg += suggestions.didYouMean();
 			errorMsg +=
 			    "", "Ensure target class name is defined or imported.";
-			throwError(errorMsg);
+			throwError(errorMsg, "", "", suggestions.details());
 		}
 	}
 

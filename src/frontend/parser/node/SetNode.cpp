@@ -636,7 +636,7 @@ ExprNode *SetNode::optimize(in_func) {
 					if (!(detach->classId == Autolang::DefaultClass::stringClassId &&
 					      op == Lexer::TokenType::PLUS_EQUAL)) {
 						std::string detachName(detachNode->declaration->name);
-						throwError(std::string("Cannot assign nullable variable '") +
+						(value->col ? value : this)->throwError(std::string("Cannot assign nullable variable '") +
 						           std::string(node->declaration->name) +
 						           "' to non-null variable '" + detachName +
 						           "'", "Use non-null assertion ('!') or check "
@@ -656,7 +656,7 @@ ExprNode *SetNode::optimize(in_func) {
 						std::string detachName;
 						detachName =
 						    static_cast<AccessNode *>(detach)->declaration->name;
-						throwError(
+						(value->col ? value : this)->throwError(
 						    "Cannot assign nullable return value of '" +
 						    std::string(context.lexerString[static_cast<CallNode *>(value)
 						                            ->nameId]) +
@@ -684,7 +684,7 @@ ExprNode *SetNode::optimize(in_func) {
 	} else if (value->isNullable()) {
 		if (!(detach->classId == Autolang::DefaultClass::stringClassId &&
 		      op == Lexer::TokenType::PLUS_EQUAL)) {
-			throwError("Cannot assign nullable type '" +
+			(value->col ? value : this)->throwError("Cannot assign nullable type '" +
 			           compile.classes[value->classId]->getName(compile) +
 			           "?' to non-null variable of type '" +
 			           compile.classes[detach->classId]->getName(compile) +
@@ -743,7 +743,9 @@ ExprNode *SetNode::optimize(in_func) {
 							    "' but found '" +
 							    value->classDeclaration->getName(in_data) +
 							    "'", "Function signatures do not match "
-							    "parameter types.");
+							    "parameter types.", "",
+							    DiagnosticDetails::typeMismatch(detach->classDeclaration->getName(in_data),
+							                                    value->classDeclaration->getName(in_data)));
 						}
 					}
 					return this;
@@ -753,7 +755,9 @@ ExprNode *SetNode::optimize(in_func) {
 					           "' but found '" +
 					           value->classDeclaration->getName(in_data) +
 					           "'", "Function signature argument count or "
-					           "return type mismatch.");
+					           "return type mismatch.", "",
+					    DiagnosticDetails::typeMismatch(detach->classDeclaration->getName(in_data),
+					                                    value->classDeclaration->getName(in_data)));
 				}
 			}
 		}
@@ -789,7 +793,9 @@ ExprNode *SetNode::optimize(in_func) {
 					throwError(
 					    "Cannot cast 'Float' to 'Int'", "Implicit "
 					    "truncation from "
-					    "Float to Int is disallowed. Convert explicitly.");
+					    "Float to Int is disallowed. Convert explicitly.", "",
+					    DiagnosticDetails::typeMismatch("Int",
+					                                    "Float"));
 					break;
 				}
 				case Autolang::DefaultClass::boolClassId: {
@@ -867,7 +873,9 @@ ExprNode *SetNode::optimize(in_func) {
 					throwError("Type mismatch: expected 'Array<" +
 					           compile.classes[elemClassId]->getName(compile) +
 					           ">' but found 'Array<" +
-					           compile.classes[valElemClassId]->getName(compile) + ">'");
+					           compile.classes[valElemClassId]->getName(compile) + ">'", "", "",
+					    DiagnosticDetails::typeMismatch("Array<" + compile.classes[elemClassId]->getName(compile) + ">",
+					                                    "Array<" + compile.classes[valElemClassId]->getName(compile) + ">"));
 				}
 				return this;
 			}
@@ -883,7 +891,9 @@ ExprNode *SetNode::optimize(in_func) {
 			throwError("Type mismatch: expected '" +
 			           compile.classes[elemClassId]->getName(compile) +
 			           "' but found '" + value->getClassName(in_data) +
-			           "'", "Cannot append element of different type to Array.");
+			           "'", "Cannot append element of different type to Array.", "",
+			    DiagnosticDetails::typeMismatch(compile.classes[elemClassId]->getName(compile),
+			                                    value->getClassName(in_data)));
 		}
 		return this;
 	}
@@ -910,11 +920,15 @@ ExprNode *SetNode::optimize(in_func) {
 				           detach->getClassName(in_data) + "' but found '" +
 				           value->getClassName(in_data) +
 				           "'", "Assigned expression type does not match "
-				           "target variable/property type.", "TYPE_MISMATCH");
+				           "target variable/property type.", "TYPE_MISMATCH",
+				    DiagnosticDetails::typeMismatch(detach->getClassName(in_data),
+				                                    value->getClassName(in_data)));
 			} else {
 				throwError("Type mismatch: expected '" +
 				           detach->getClassName(in_data) + "'",
-				           "Assigned expression type does not match target variable/property type.", "TYPE_MISMATCH");
+				           "Assigned expression type does not match target variable/property type.", "TYPE_MISMATCH",
+				    DiagnosticDetails::typeMismatch(detach->getClassName(in_data),
+				                                    ""));
 			}
 	}
 	return this;

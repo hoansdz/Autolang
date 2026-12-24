@@ -39,7 +39,9 @@ ExprNode *CreateSetNode::optimize(in_func) {
 				           compile.classes[targetExpectedId]->getName(compile) +
 				           " but '" +
 				           compile.classes[classId]->getName(compile) +
-				           "' found", "Ensure target variable type is compatible with Set.");
+				           "' found", "Ensure target variable type is compatible with Set.", "",
+				    DiagnosticDetails::typeMismatch(compile.classes[targetExpectedId]->getName(compile),
+				                                    compile.classes[classId]->getName(compile)));
 			}
 		}
 		return this;
@@ -48,7 +50,9 @@ ExprNode *CreateSetNode::optimize(in_func) {
 	auto classInfo = context.classInfo[classId];
 	if (clazz->genericBaseClassId != DefaultClass::setClassId) {
 		throwError("Type mismatch, expected Set<> but '" +
-		           compile.classes[classId]->getName(compile) + "' found", "Ensure target variable type is a Set<T> instance.");
+		           compile.classes[classId]->getName(compile) + "' found", "Ensure target variable type is a Set<T> instance.", "",
+		    DiagnosticDetails::typeMismatch("Set<>",
+		                                    compile.classes[classId]->getName(compile)));
 	}
 	auto genericType = classInfo->genericTypeId[0];
 	auto valueMustBeClassId = *genericType->classId;
@@ -134,7 +138,9 @@ ExprNode *CreateSetNode::optimize(in_func) {
 		}
 		throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) +
 		           " to " + compile.classes[valueMustBeClassId]->getName(compile) +
-		           "", "Ensure all elements in the Set match the expected element type or provide an explicit conversion.");
+		           "", "Ensure all elements in the Set match the expected element type or provide an explicit conversion.", "",
+		    DiagnosticDetails::typeMismatch(compile.classes[valueMustBeClassId]->getName(compile),
+		                                    compile.classes[value->classId]->getName(compile)));
 	}
 	return this;
 }

@@ -9,7 +9,7 @@
 #include "shared/Type.hpp"
 #include <algorithm>
 #include <functional>
-#include <rapidfuzz/fuzz.hpp>
+#include "frontend/parser/NameSuggestions.hpp"
 
 namespace Autolang {
 
@@ -109,32 +109,13 @@ ExprNode *DeclarationNode::optimize(in_func) {
 		auto it = context.defaultClassMap.find(
 		    classDeclaration->baseClassLexerStringId);
 		if (it == context.defaultClassMap.end()) {
-			std::string bestSuggestion;
-			double bestScore = 0.0;
-			auto checkSuggestion = [&](std::string_view candidate) {
-				double score = rapidfuzz::fuzz::ratio(baseClassName, candidate);
-				if (score > bestScore && score >= 60.0) {
-					bestScore = score;
-					bestSuggestion = candidate;
-				}
-			};
-			for (const auto &pair : context.defaultClassMap) {
-				checkSuggestion(context.lexerString[pair.first]);
-			}
-			for (const auto &clazz : compile.classes) {
-				if (clazz) {
-					checkSuggestion(clazz->getName(compile));
-				}
-			}
-
+			NameSuggestions suggestions = suggestClassNames(in_data, std::string(baseClassName));
 			std::string errorMsg =
 			    "Cannot find class name: '" + std::string(baseClassName) + "'";
-			if (!bestSuggestion.empty() && bestSuggestion != baseClassName) {
-				errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-			}
+			errorMsg += suggestions.didYouMean();
 			errorMsg += "\nHint: Ensure the class name is defined and "
 			            "correctly spelled in the current scope.";
-			throwError(errorMsg);
+			throwError(errorMsg, "", "", suggestions.details());
 		}
 		auto classInfo = context.classInfo[it->second];
 		if (!classInfo->genericData) {

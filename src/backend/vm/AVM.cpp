@@ -13,11 +13,11 @@
 
 namespace Autolang {
 
-std::optional<ExceptionInfo> AVM::getExceptionInfo() {
+std::optional<ExceptionInfo> AVM::getExceptionInfo(int64_t hostBase) {
 	if (callFrames.getMaxSize() == 0) {
 		return std::nullopt;
 	}
-	auto *mainCallFrame = &callFrames.objects[0];
+	auto *mainCallFrame = &callFrames.objects[hostBase < 0 ? 0 : hostBase];
 	if (!mainCallFrame->exception) {
 		return std::nullopt;
 	}
@@ -32,7 +32,8 @@ std::optional<ExceptionInfo> AVM::getExceptionInfo() {
 	info.type = isFatalException ? "VMException" : "Exception";
 
 	std::vector<uint32_t> frameIndices;
-	for (uint32_t i = 0; i < callFrames.getMaxSize(); ++i) {
+	for (uint32_t i = static_cast<uint32_t>(hostBase + 1);
+	     i < callFrames.getMaxSize(); ++i) {
 		auto *currentCallFrame = &callFrames.objects[i];
 		if (currentCallFrame->exception != mainCallFrame->exception ||
 		    !currentCallFrame->func) {
@@ -45,7 +46,7 @@ std::optional<ExceptionInfo> AVM::getExceptionInfo() {
 		auto *frame = &callFrames.objects[idx];
 		Function *func = frame->func;
 		StackFrameInfo sf;
-		if (idx == 0) {
+		if (hostBase < 0 && idx == 0) {
 			sf.functionName = ".main";
 			auto [line, path] = searchMainLine(func, frame->i);
 			if (path && path[0] != '\0') {
@@ -88,6 +89,17 @@ std::optional<ExceptionInfo> AVM::getExceptionInfo() {
 	return info;
 }
 
+void AVM::resetLimits() {
+#ifdef AUTOLANG_LIMIT_OPCODE
+	currentLimitOpcodeCount = limitOpcodeCount;
+#endif
+	if (executionTimeoutMs > 0) {
+		executionDeadline = std::chrono::steady_clock::now() +
+		                    std::chrono::milliseconds(executionTimeoutMs);
+		timeoutCheckCounter = TIMEOUT_CHECK_INTERVAL;
+	}
+}
+
 void AVM::run() {
 	// std::cerr << "----------------RUNTIME----------------" << '\n';
 	// auto start = std::chrono::high_resolution_clock::now();
@@ -103,14 +115,7 @@ void AVM::run() {
 	mainCallFrame->savedPointerClassId = 0;
 	pointerVariable = nullptr;
 	pointerClassId = 0;
-#ifdef AUTOLANG_LIMIT_OPCODE
-	currentLimitOpcodeCount = limitOpcodeCount;
-#endif
-	if (executionTimeoutMs > 0) {
-		executionDeadline = std::chrono::steady_clock::now() +
-		                    std::chrono::milliseconds(executionTimeoutMs);
-		timeoutCheckCounter = TIMEOUT_CHECK_INTERVAL;
-	}
+	resetLimits();
 	resume();
 	switch (state) {
 		case VMState::ERR: {
@@ -517,6 +522,10 @@ bool AVM::callFunction(CallFrame *currentCallFrame, uint32_t argumentCount) {
 	}
 	currentCallFrame->i = 0;
 	resume();
+	// The caller may still throw: its exception must land on its own frame
+	if (callFrames.getSize() != 0) {
+		notifier->callFrame = callFrames.top();
+	}
 
 	return !(currentCallFrame->exception);
 }

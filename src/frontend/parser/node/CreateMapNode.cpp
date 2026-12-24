@@ -40,7 +40,9 @@ ExprNode *CreateMapNode::optimize(in_func) {
 				           compile.classes[targetExpectedId]->getName(compile) +
 				           " but '" +
 				           compile.classes[classId]->getName(compile) +
-				           "' found", "Ensure target variable type is compatible with Map.");
+				           "' found", "Ensure target variable type is compatible with Map.", "",
+				    DiagnosticDetails::typeMismatch(compile.classes[targetExpectedId]->getName(compile),
+				                                    compile.classes[classId]->getName(compile)));
 			}
 		}
 		return this;
@@ -49,7 +51,9 @@ ExprNode *CreateMapNode::optimize(in_func) {
 	auto classInfo = context.classInfo[classId];
 	if (clazz->genericBaseClassId != DefaultClass::mapClassId) {
 		throwError("Type mismatch, expected Map<> but '" +
-		           compile.classes[classId]->getName(compile) + "' found", "Ensure target variable type is a Map<K, V> instance.");
+		           compile.classes[classId]->getName(compile) + "' found", "Ensure target variable type is a Map<K, V> instance.", "",
+		    DiagnosticDetails::typeMismatch("Map<>",
+		                                    compile.classes[classId]->getName(compile)));
 	}
 
 	auto keyMustBeClassId = *classInfo->genericTypeId[0]->classId;
@@ -131,7 +135,9 @@ ExprNode *CreateMapNode::optimize(in_func) {
 		}
 		throwError("Cannot cast " + compile.classes[key->classId]->getName(compile) +
 		           " to " + compile.classes[keyMustBeClassId]->getName(compile) +
-		           "", "Ensure Map key expression matches the expected key type or provide an explicit conversion.");
+		           "", "Ensure Map key expression matches the expected key type or provide an explicit conversion.", "",
+		    DiagnosticDetails::typeMismatch(compile.classes[keyMustBeClassId]->getName(compile),
+		                                    compile.classes[key->classId]->getName(compile)));
 	loadValue:;
 		switch (value->kind) {
 			case NodeType::CREATE_ARRAY: {
@@ -213,7 +219,9 @@ ExprNode *CreateMapNode::optimize(in_func) {
 		}
 		throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) +
 		           " to " + compile.classes[valueMustBeClassId]->getName(compile) +
-		           "", "Ensure Map value expression matches the expected value type or provide an explicit conversion.");
+		           "", "Ensure Map value expression matches the expected value type or provide an explicit conversion.", "",
+		    DiagnosticDetails::typeMismatch(compile.classes[valueMustBeClassId]->getName(compile),
+		                                    compile.classes[value->classId]->getName(compile)));
 	}
 	return this;
 }

@@ -2,6 +2,7 @@
 #define CLASS_DECLARATION_HPP
 
 #include "frontend/parser/node/OptimizeNode.hpp"
+#include "frontend/reflection/DiagnosticDetails.hpp"
 #include "shared/DefaultClass.hpp"
 #include "shared/Type.hpp"
 #include <optional>
@@ -65,7 +66,7 @@ struct ClassDeclaration {
 	bool isSame(ClassDeclaration *classDeclaration);
 	bool isMatch(ClassDeclaration *classDeclaration);
 	ClassDeclaration();
-	[[noreturn]] void throwError(std::string message, std::string hint = "", std::string code = "");
+	[[noreturn]] void throwError(std::string message, std::string hint = "", std::string code = "", DiagnosticDetails details = {});
 };
 
 bool hasUnresolvedGenericDecl(ClassDeclaration *cd, int depth = 0);

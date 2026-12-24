@@ -27,7 +27,10 @@ inline nlohmann::json diagnosticToJson(const Diagnostic &d) {
 		{"endCol", d.endCol},
 		{"code", d.code},
 		{"message", d.message},
-		{"severity", d.severity}
+		{"severity", d.severity},
+		{"suggestions", d.suggestions},
+		{"expectedType", d.expectedType},
+		{"actualType", d.actualType}
 	};
 }
 

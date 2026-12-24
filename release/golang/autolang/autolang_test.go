@@ -93,7 +93,6 @@ func TestConfigAndGettersSetters(t *testing.T) {
 		"compatibility": map[string]any{
 			"strictMode":                  false,
 			"enableKotlinCompat":          true,
-			"autoCloseBracketsOnEof":      false,
 			"allowImplicitVarDeclaration": true,
 		},
 		"libraries": map[string]any{
@@ -125,9 +124,6 @@ func TestConfigAndGettersSetters(t *testing.T) {
 	}
 	if !c.GetShowWarnings() {
 		t.Fatalf("expected showWarnings true")
-	}
-	if c.GetAutoCloseBracketsOnEof() {
-		t.Fatalf("expected autoCloseBracketsOnEof false")
 	}
 	if !c.GetAllowImplicitVarDeclaration() {
 		t.Fatalf("expected allowImplicitVarDeclaration true")

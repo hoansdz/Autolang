@@ -25,7 +25,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 	if (!nextToken(&token, context.tokens, i)) {
 		--i;
 		throw ParserError(
-		    firstLine,
+		    startTok,
 		    "Expected 'catch' or 'finally' after 'try' but not found", "Add "
 		    "a 'catch (e) { ... }' or 'finally { ... }' block after the try block");
 	}
@@ -34,7 +34,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		if (hasCatchAll) {
 			--i;
 			throw ParserError(
-			    token->line,
+			    *token,
 			    "Catch clause after catch-all 'catch (e)' is unreachable", "Place more specific catch clauses before the catch-all clause");
 		}
 		node->hasCatch = true;
@@ -43,7 +43,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    !expect(token, Lexer::TokenType::LPAREN)) {
 			--i;
 			throw ParserError(
-			    firstLine,
+			    *token,
 			    "Expected '(' after 'catch' but not found", "Specify exception "
 			    "variable in parentheses: catch (e) or catch (e: ExceptionType)");
 		}
@@ -51,7 +51,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    !expect(token, Lexer::TokenType::IDENTIFIER)) {
 			--i;
 			throw ParserError(
-			    firstLine,
+			    *token,
 			    "Expected a variable name after 'catch' but not found", ""
 			    "Provide an exception variable identifier inside catch (e)");
 		}
@@ -61,7 +61,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		if (!nextToken(&token, context.tokens, i)) {
 			--i;
 			throw ParserError(
-			    firstLine,
+			    *token,
 			    "Expected ':' or ')' after catch variable name but not found", ""
 			    "Use 'catch (e)' or 'catch (e: ExceptionType)'");
 		}
@@ -75,7 +75,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 			    !expect(token, Lexer::TokenType::RPAREN)) {
 				--i;
 				throw ParserError(
-				    firstLine,
+				    *token,
 				    "Expected ')' after catch type specification but not found", ""
 				    "Close catch parameters with ')' after the exception type");
 			}
@@ -85,7 +85,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		} else {
 			--i;
 			throw ParserError(
-			    firstLine,
+			    *token,
 			    "Expected ':' or ')' after catch variable name but not found", ""
 			    "Use 'catch (e)' or 'catch (e: ExceptionType)'");
 		}
@@ -93,7 +93,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    !expect(token, Lexer::TokenType::LBRACE)) {
 			--i;
 			throw ParserError(
-			    firstLine,
+			    *token,
 			    "Expected body to open with '{' after 'catch' but not found", ""
 			    "Open the catch block with '{' after catch (...)");
 		}
@@ -139,7 +139,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		    !expect(token, Lexer::TokenType::LBRACE)) {
 			--i;
 			throw ParserError(
-			    firstLine,
+			    *token,
 			    "Expected body to open with '{' after 'finally' but not found", ""
 			    "Open the finally block with '{' after finally");
 		}
@@ -150,7 +150,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 
 	if (!node->hasCatch && !node->hasFinally) {
 		throw ParserError(
-		    firstLine,
+		    startTok,
 		    "Expected 'catch' or 'finally' after 'try' but not found", "Add "
 		    "a 'catch (e) { ... }' or 'finally { ... }' block after the try block");
 	}
@@ -170,7 +170,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 
 	if (mustReturnValue && !node->hasCatch) {
 		throw ParserError(
-		    firstLine,
+		    startTok,
 		    "'try' expression must return a value, so it must have a 'catch' branch", "Add a 'catch (e) { ... }' branch to handle exceptions when evaluated as an expression");
 	}
 	if (i < context.tokens.size()) {

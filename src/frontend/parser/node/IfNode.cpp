@@ -316,7 +316,9 @@ ExprNode *IfNode::optimize(in_func) {
 	if (condition->classId != Autolang::DefaultClass::boolClassId)
 		throwError("Cannot use expression of type '" +
 		           condition->getClassName(in_data) +
-		           "' as a condition, expected 'Bool'", "Ensure the condition expression evaluates to a 'Bool' value or explicit boolean comparison.");
+		           "' as a condition, expected 'Bool'", "Ensure the condition expression evaluates to a 'Bool' value or explicit boolean comparison.", "",
+		    DiagnosticDetails::typeMismatch("Bool",
+		                                    condition->getClassName(in_data)));
 
 	auto lastMustReturnValueNode = context.mustReturnValueNode;
 	bool loadReturnBlock = mustReturnValue || lastMustReturnValueNode;

@@ -4,6 +4,7 @@
 #include "frontend/reflection/LanguageIntelligence.hpp"
 #include "backend/vm/ANotifier.hpp"
 #include "shared/Profiler.hpp"
+#include "host_call.hpp"
 #include <unordered_set>
 #include <algorithm>
 #include <chrono>
@@ -6492,6 +6493,154 @@ assert(diffBoxed.size() == 2 && diffBoxed[0] == 10 && diffBoxed[1] == 30, "boxed
 		totalCount++;
 		bool ok = true;
 		Autolang::ACompiler comp;
+		struct DetailCase {
+			const char *code;
+			const char *suggestion;
+			const char *expectedType;
+			const char *actualType;
+		};
+		const DetailCase cases[] = {
+			// Unknown variable, function, member, method, class
+			{"val total = 1\nprintln(totl)\n", "total", "", ""},
+			{"fun f(count: Int): Int {\n    return cout\n}\n", "count", "", ""},
+			{"fun compute(a: Int): Int {\n    return a\n}\nval r = compte(1)\n", "compute", "", ""},
+			{"class User(val name: String) {}\nval u = User(\"a\")\nprintln(u.nme)\n", "name", "", ""},
+			{"class User(val name: String) {\n    fun greet(): Int { return 1 }\n}\nval u = User(\"a\")\nu.gret()\n", "greet", "", ""},
+			{"class Person(val name: String) {}\nval p: Persn? = null\n", "Person", "", ""},
+			// Type mismatch
+			{"val a: Int = \"x\"\n", "", "Int", "String"},
+			{"fun f(): Int {\n    return \"x\"\n}\n", "", "Int", "String"},
+			{"val b: Bool = 1\n", "", "Bool", "Int"},
+			// The name is right, only the arguments are wrong
+			{"fun f(a: Int): Int {\n    return a\n}\nf(\"x\", 1)\n", "", "", ""},
+			// Variables declared later cannot be used yet
+			{"println(totl)\nval total = 1\n", "", "", ""},
+		};
+		for (const auto &c : cases) {
+			auto result = comp.checkScript(c.code);
+			if (result.ok || result.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "Diagnostic details: expected an error in\n" << c.code;
+				continue;
+			}
+			const auto &d = result.diagnostics.front();
+			std::string first = d.suggestions.empty() ? "" : d.suggestions.front();
+			bool laterDeclared = std::string(c.code).find("println(totl)") == 0;
+			bool nameOk = laterDeclared
+			                  ? std::find(d.suggestions.begin(), d.suggestions.end(), "total") == d.suggestions.end()
+			                  : first == c.suggestion;
+			if (!nameOk || d.expectedType != c.expectedType || d.actualType != c.actualType) {
+				ok = false;
+				std::cerr << "Diagnostic details failed: '" << first << "' '" << d.expectedType << "' '"
+				          << d.actualType << "' message=" << d.message << " in\n" << c.code;
+			}
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testDiagnosticDetails\n";
+		} else {
+			std::cerr << "Failed testDiagnosticDetails\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
+		struct NameCase {
+			const char *code;
+			uint32_t line;
+			uint32_t col;
+			const char *name;
+			bool visible;
+		};
+		const NameCase cases[] = {
+			// Variables of a block at the top level
+			{"for (kk in 1..3) {\n    println(kk)\n}\n", 2, 13, "kk", true},
+			{"for (kk in 1..3) {\n    println(kkz)\n}\n", 2, 13, "kk", true},
+			{"var i = 0\nwhile (i < 3) {\n    val inner = i\n    println(inner)\n    i = i + 1\n}\n", 4, 13, "inner", true},
+			{"if (true) {\n    val inner = 1\n    println(inner)\n}\nprintln(1)\n", 3, 13, "inner", true},
+			{"if (true) {\n    val inner = 1\n    println(inner)\n}\nprintln(1)\n", 5, 9, "inner", false},
+			// Parameters of a function written with '='
+			{"fun f(kk: Int): Int = kk\nprintln(1)\n", 1, 23, "kk", true},
+			{"fun f(kk: Int): Int = kk\nprintln(1)\n", 2, 9, "kk", false},
+			{"class A {\n    fun f(kk: Int): Int = kk + 1\n}\n", 2, 27, "kk", true},
+			// Compiler functions and typealiases
+			{"typealias Num = Int\nprintln(1)\n", 2, 9, "mapOf", true},
+			{"typealias Num = Int\nprintln(1)\n", 2, 9, "arrayListOf", true},
+			{"typealias Num = Int\nprintln(1)\n", 2, 9, "Num", true},
+		};
+		for (const auto &c : cases) {
+			auto snap = comp.analyze("names.atl", c.code);
+			auto items = snap ? snap->getCompletions("names.atl", c.line, c.col) : std::vector<Autolang::CompletionItem>{};
+			auto count = std::count_if(items.begin(), items.end(), [&](const auto &item) { return item.label == c.name; });
+			if (count != (c.visible ? 1 : 0)) {
+				ok = false;
+				std::cerr << "Visible names failed: '" << c.name << "' listed " << count << " times at "
+				          << c.line << ":" << c.col << " in\n" << c.code;
+			}
+		}
+		// A wrong member function name is reported at the name, not at its receiver
+		auto wrong = comp.checkScript("val s = \"a\"\nprintln(s.lengthzq())\n");
+		if (wrong.diagnostics.empty() || wrong.diagnostics.front().line != 2 || wrong.diagnostics.front().col != 11) {
+			ok = false;
+			std::cerr << "Visible names failed: wrong position of an unknown member function\n";
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testVisibleNames\n";
+		} else {
+			std::cerr << "Failed testVisibleNames\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		const std::vector<std::string> cutOff = {
+			"fun f(): Int {\n    return 1\n",
+			"val x = 3\nif (x > 1) {\n    println(x)\n",
+			"class A {\n    val x = 1\n",
+			"println([1, 2, 3]",
+		};
+		for (bool strict : {false, true}) {
+			Autolang::ACompiler comp;
+			comp.setStrictMode(strict);
+			for (const auto &code : cutOff) {
+				bool codeOk = true;
+				Autolang::ReflectionEngine::collectDiagnostics(comp, code, "input.al", codeOk);
+				if (codeOk) {
+					ok = false;
+					std::cerr << "Missing closing bracket was accepted (strictMode=" << strict << "):\n" << code << "\n";
+				}
+			}
+		}
+		// The exact syntax error comes first, a lone missing bracket points at the open one
+		struct Position { const char *code; uint32_t line; uint32_t col; };
+		for (const Position &c : {Position{"fun f( {}\n", 1, 8}, Position{"val x = 3\nprintln((x + 2)", 2, 8}}) {
+			Autolang::ACompiler comp;
+			bool codeOk = true;
+			auto result = Autolang::ReflectionEngine::collectDiagnostics(comp, c.code, "input.al", codeOk);
+			if (codeOk || result.empty() || result.front().line != c.line ||
+			    result.front().col != c.col) {
+				ok = false;
+				std::cerr << "Missing closing bracket has a wrong position:\n" << c.code << "\n";
+				for (const auto &d : result)
+					std::cerr << "  " << d.line << ":" << d.col << " " << d.message << "\n";
+			}
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testMissingClosingBracket\n";
+		} else {
+			std::cerr << "Failed testMissingClosingBracket\n";
+		}
+	}
+
+	{
+		totalCount++;
+		bool ok = true;
+		Autolang::ACompiler comp;
 
 		// 1. Scope shadowing: global `x` vs local `x` in two functions must have distinct symbolIds & references
 		{
@@ -7583,6 +7732,64 @@ while (j < 5000) {
 			std::cout << "Passed testCheckOnlyLibrary\n";
 		} else {
 			std::cerr << "Failed testCheckOnlyLibrary\n";
+		}
+	}
+
+	// ==================== Error positions ====================
+	{
+		totalCount++;
+		bool ok = true;
+		struct PositionCase {
+			const char *code;
+			uint32_t line, col;
+		};
+		// An error points at the token that caused it, not at the start of its line
+		const std::vector<PositionCase> cases = {
+		    {"val a = 1\nprintln(\"váy \"SV01\"\")", 2, 15},
+		    {"val a = 1\nval b = a +* 2", 2, 12},
+		    {"val a = 1\nval b = \"abc", 2, 9},
+		    {"val a = 1 /* abc", 1, 11},
+		    {"val a = 1\nprintln(a a)", 2, 11},
+		    {"val a = 1\ntry { println(a) }", 2, 1},
+		    {"val a = 1\nval s = when (a) {\n    1 -> 2\n}", 2, 9},
+		    {"class A {}\nclass A {}", 2, 7},
+		    {"val a: Int? = null\nval b = 2\nprintln(b * a)", 3, 13},
+		    {"val a: Int? = null\nval b = 2\nprintln(a * b)", 3, 9},
+		    {"val a: Int? = null\nval b: Int = a", 2, 14},
+		};
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+		for (const auto &c : cases) {
+			auto res = comp.checkScript(c.code);
+			if (!res.ok && !res.diagnostics.empty() && res.diagnostics[0].line == c.line && res.diagnostics[0].col == c.col) continue;
+			ok = false;
+			std::cerr << "Error position: expected " << c.line << ":" << c.col;
+			if (!res.diagnostics.empty())
+				std::cerr << ", got " << res.diagnostics[0].line << ":" << res.diagnostics[0].col << " " << res.diagnostics[0].message;
+			std::cerr << "\n" << c.code << "\n";
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testErrorPositions\n";
+		} else {
+			std::cerr << "Failed testErrorPositions\n";
+		}
+	}
+
+	AutolangHostCallTests::run(totalCount, passedCount);
+
+	// ==================== Line of a throw that ends a block ====================
+	{
+		totalCount++;
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+		comp.compileAndRun("main.al", "fun check(n: Int): Int {\n    if (n > 1) {\n        throw Exception(\"too big\")\n    }\n    return n\n}\ncheck(5)\n");
+		const auto &info = comp.getExceptionInfo();
+		if (info && info->line == 3 && info->stackTrace.size() == 2 && info->stackTrace[1].line == 7) {
+			passedCount++;
+			std::cout << "Passed testThrowLineAtBlockEnd\n";
+		} else {
+			std::cerr << "Failed testThrowLineAtBlockEnd: line " << (info ? info->line : 0) << "\n";
 		}
 	}
 

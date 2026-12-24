@@ -9,7 +9,7 @@
 #include "frontend/parser/ClassInfo.hpp"
 #include "frontend/parser/GenericData.hpp"
 #include "shared/ClassFlags.hpp"
-#include <rapidfuzz/fuzz.hpp>
+#include "frontend/parser/NameSuggestions.hpp"
 
 namespace Autolang {
 
@@ -671,6 +671,17 @@ ExprNode *CallNode::resolve(in_func) {
 		}
 	}
 	return this;
+}
+
+void CallNode::throwNameError(std::string message, std::string code, DiagnosticDetails details) {
+	if (nameCol == 0) {
+		throwError(std::move(message), "", std::move(code), std::move(details));
+	}
+	ParserContext::mode = mode;
+	ParserError error(nameLine, nameCol, nameEndLine, nameEndCol,
+	                  std::move(message), "", std::move(code));
+	error.details = std::move(details);
+	throw error;
 }
 
 ExprNode *CallNode::optimize(in_func) {
@@ -1711,18 +1722,7 @@ ExprNode *CallNode::optimize(in_func) {
 		}
 
 		std::string targetName(context.lexerString[nameId]);
-		std::string bestSuggestion;
-		std::string bestSuggestionDesc;
-		double bestScore = 0.0;
-		auto checkSuggestion = [&](std::string_view candidate,
-		                           const std::string &desc = "") {
-			double score = rapidfuzz::fuzz::ratio(targetName, candidate);
-			if (score > bestScore && score >= 60.0) {
-				bestScore = score;
-				bestSuggestion = candidate;
-				bestSuggestionDesc = desc;
-			}
-		};
+		NameSuggestions suggestions(targetName);
 
 		if (caller) {
 			auto callerClassInfo = context.classInfo[caller->classId];
@@ -1734,16 +1734,16 @@ ExprNode *CallNode::optimize(in_func) {
 						if (fInfo)
 							desc = fInfo->description;
 					}
-					checkSuggestion(context.lexerString[fNameId], desc);
+					suggestions.add(context.lexerString[fNameId], true, desc);
 				}
 				for (auto *decl : callerClassInfo->member) {
 					if (decl)
-						checkSuggestion(decl->name);
+						suggestions.add(decl->name);
 				}
 				for (const auto [_, declarationNode] :
 				     callerClassInfo->staticMember) {
 					if (declarationNode)
-						checkSuggestion(declarationNode->name);
+						suggestions.add(declarationNode->name);
 				}
 			}
 		} else {
@@ -1754,7 +1754,7 @@ ExprNode *CallNode::optimize(in_func) {
 					if (fInfo)
 						desc = fInfo->description;
 				}
-				checkSuggestion(pair.first, desc);
+				suggestions.add(pair.first, true, desc);
 			}
 			if (contextCallClassId) {
 				auto callerClassInfo = context.classInfo[*contextCallClassId];
@@ -1767,15 +1767,15 @@ ExprNode *CallNode::optimize(in_func) {
 							if (fInfo)
 								desc = fInfo->description;
 						}
-						checkSuggestion(context.lexerString[fNameId], desc);
+						suggestions.add(context.lexerString[fNameId], true, desc);
 					}
 					for (auto *decl : callerClassInfo->member) {
 						if (decl)
-							checkSuggestion(decl->name);
+							suggestions.add(decl->name);
 					}
 					for (const auto &pair : callerClassInfo->staticMember) {
 						if (pair.second)
-							checkSuggestion(pair.second->name);
+							suggestions.add(pair.second->name);
 					}
 				}
 			}
@@ -1801,10 +1801,10 @@ ExprNode *CallNode::optimize(in_func) {
 			}
 		}
 
-		if (!bestSuggestion.empty() && bestSuggestion != targetName) {
-			errorMsg += "\nDid you mean: '" + bestSuggestion + "'?";
-			if (!bestSuggestionDesc.empty()) {
-				errorMsg += " (" + bestSuggestionDesc + ")";
+		if (suggestions.hasBest()) {
+			errorMsg += suggestions.didYouMean();
+			if (!suggestions.description().empty()) {
+				errorMsg += " (" + suggestions.description() + ")";
 			}
 		}
 
@@ -1837,6 +1837,10 @@ ExprNode *CallNode::optimize(in_func) {
 			throwError("Cannot infer type argument for generic function '" + targetName + "'",
 			           "Specify type arguments explicitly, e.g. " + targetName + "<Type>(...)",
 			           "CANNOT_INFER_TYPE_PARAM");
+		}
+		// A name that exists but has no matching overload is not misspelled
+		if (found.empty()) {
+			throwNameError(std::move(errorMsg), "OVERLOAD_NOT_FOUND", suggestions.details());
 		}
 		throwError(errorMsg, "", "OVERLOAD_NOT_FOUND");
 	}
@@ -2220,7 +2224,9 @@ void CallNode::matchFunction(in_func, ClassDeclaration *detach,
 				           detach->getName(in_data) + "' but found '" +
 				           value->getName(in_data) +
 				           "'", "Ensure closure parameters and return "
-				           "types match the target signature.");
+				           "types match the target signature.", "",
+				    DiagnosticDetails::typeMismatch(detach->getName(in_data),
+				                                    value->getName(in_data)));
 			}
 		}
 		return;
@@ -2228,7 +2234,9 @@ void CallNode::matchFunction(in_func, ClassDeclaration *detach,
 		throwError("Type mismatch: expected '" + detach->getName(in_data) +
 		           "' but found '" + value->getName(in_data) +
 		           "'", "Ensure closure parameter count matches the target "
-		           "function signature.");
+		           "function signature.", "",
+		    DiagnosticDetails::typeMismatch(detach->getName(in_data),
+		                                    value->getName(in_data)));
 	}
 }
 
@@ -2452,7 +2460,9 @@ err:;
 	           compile.classes[*inputClass[j + 1]->classId]->getName(compile) +
 	           " but " + compile.classes[argumentClassId]->getName(compile) +
 	           " found", "Ensure argument type matches the expected "
-	           "parameter type.");
+	           "parameter type.", "",
+	    DiagnosticDetails::typeMismatch(compile.classes[*inputClass[j + 1]->classId]->getName(compile),
+	                                    compile.classes[argumentClassId]->getName(compile)));
 }
 
 bool CallNode::match(in_func, MatchOverload &match,
@@ -2946,6 +2956,10 @@ ExprNode *CallNode::copy(in_func) {
 	    line, tokenIndex, context.currentClassId, newCaller, nameId,
 	    std::move(newArguments), justFindStatic, nullable, accessNullable);
 	newNode->copySpanFrom(this);
+	newNode->nameLine = nameLine;
+	newNode->nameCol = nameCol;
+	newNode->nameEndLine = nameEndLine;
+	newNode->nameEndCol = nameEndCol;
 	newNode->argumentNames = argumentNames;
 	newNode->classId = classId;
 	newNode->classDeclaration = classDeclaration;

@@ -152,6 +152,8 @@ func aobjectToGo(n *C.AutolangNotifier, obj *C.AutolangObject) (any, error) {
 			out[C.GoStringN(cName, C.int(cNameLen))] = v
 		}
 		return out, nil
+	case C.AL_KIND_FUNCTION:
+		return holdFunction(n, obj)
 	default:
 		return nil, fmt.Errorf("unsupported AutoLang value kind: %d", int(kind))
 	}
@@ -411,6 +413,11 @@ func goValueToAObject(n *C.AutolangNotifier, val any, targetClassID C.uint32_t, 
 			return C.al_notifier_create_null(n)
 		}
 		throwNotifierException(n, fmt.Sprintf("Expected non-null value for type '%s'", takeCString(C.al_notifier_get_class_name(n, targetClassID))))
+		return nil
+	}
+
+	if _, ok := val.(*Function); ok && kind != C.AL_KIND_HOST_OBJECT {
+		throwNotifierException(n, "Passing a function into AutoLang is not supported")
 		return nil
 	}
 

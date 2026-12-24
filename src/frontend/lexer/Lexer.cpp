@@ -435,8 +435,9 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 				return true;
 			}
 			case TokenType::START_COMMENT: {
-			start:;
 				uint32_t firstLine = context.linePos;
+				uint32_t firstCol = byteOffsetToCol(context.line, startByte);
+			start:;
 				while (!isEndOfLine(context, i)) {
 					if (context.line[i++] != '*')
 						continue;
@@ -450,7 +451,7 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 					if (context.structure) {
 						context.structure->unfinished = UnfinishedKind::COMMENT;
 					}
-					throw LexerError(firstLine, "Cannot find */", "Close multi-line comment with '*/'");
+					throw LexerError(firstLine, firstCol, firstLine, firstCol + 2, "Cannot find */", "Close multi-line comment with '*/'");
 				}
 				goto start;
 			end:;
@@ -474,6 +475,7 @@ bool loadNextTokenNoCloseBracket(Context &context, uint32_t &i) {
 void pushAndEnsureBracket(Context &context, uint32_t &i) {
 	char chr = context.line[i];
 	uint32_t startCol = byteOffsetToCol(context.line, i);
+	uint32_t startLine = context.linePos;
 	switch (chr) {
 		case '(':
 			context.tokens.emplace_back(context.linePos, startCol, context.linePos, startCol + 1, TokenType::LPAREN);
@@ -489,7 +491,6 @@ void pushAndEnsureBracket(Context &context, uint32_t &i) {
 	context.bracketStack.push_back(chr);
 	++i;
 start:;
-	uint32_t firstLine = context.linePos;
 	while (!isEndOfLine(context, i)) {
 		if (loadNextTokenNoCloseBracket(context, i))
 			continue;
@@ -497,16 +498,13 @@ start:;
 		return;
 	}
 	if (!nextLine(context, context.library->rawData.data(), i)) {
-		if (context.mainContext && context.mainContext->autoCloseBracketsOnEof) {
-			if (!context.bracketStack.empty() && context.bracketStack.back() == chr) {
-				context.bracketStack.pop_back();
-			}
-			return;
+		if (!context.unclosedBracket) {
+			context.unclosedBracket.emplace(
+			    startLine, startCol, startLine, startCol + 1,
+			    std::string("Expected '") + getCloseBracket(chr) + "' but not found",
+			    std::string("Close bracket with '") + getCloseBracket(chr) + "'");
 		}
-		throw LexerError(firstLine, std::string("Expected '") +
-		                                getCloseBracket(chr) +
-		                                "' but not found", std::string("Close bracket with '") +
-		                                getCloseBracket(chr) + "'");
+		return;
 	}
 	goto start;
 }

@@ -66,6 +66,8 @@ class ANotifier;
 class AVM {
   public:
 	ANotifier *notifier;
+	// Set by the language binding that owns this VM, nullptr otherwise
+	void *hostContext = nullptr;
 	uint32_t get_u32(uint8_t *code, uint32_t &ip);
 	void log(Function *currentFunction);
 
@@ -139,7 +141,10 @@ class AVM {
 	void resume();
 	void run();
 	void input(AObject *inputData);
-	std::optional<ExceptionInfo> getExceptionInfo();
+	// `hostBase` is the frame a host call was made from; it is not part of the trace
+	std::optional<ExceptionInfo> getExceptionInfo(int64_t hostBase = -1);
+	// Opcode and time limits start counting again
+	void resetLimits();
 
 	VMState state = VMState::READY;
 	bool isFatalException = false;
