@@ -298,7 +298,7 @@ AObject *for_each(NativeFuncInData) {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto item = notifier.createInt(array->intData[i]);
 				item->retain();
-				notifier.callFunctionObject(funcObject, item);
+				notifier.release(notifier.callFunctionObject(funcObject, item));
 				notifier.release(item);
 				if (notifier.hasException()) {
 					return nullptr;
@@ -310,7 +310,7 @@ AObject *for_each(NativeFuncInData) {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto item = notifier.createFloat(array->floatData[i]);
 				item->retain();
-				notifier.callFunctionObject(funcObject, item);
+				notifier.release(notifier.callFunctionObject(funcObject, item));
 				notifier.release(item);
 				if (notifier.hasException()) {
 					return nullptr;
@@ -320,7 +320,7 @@ AObject *for_each(NativeFuncInData) {
 		}
 		default: {
 			for (size_t i = 0; i < array->size; ++i) {
-				notifier.callFunctionObject(funcObject, array->objData[i]);
+				notifier.release(notifier.callFunctionObject(funcObject, array->objData[i]));
 				if (notifier.hasException()) {
 					return nullptr;
 				}
@@ -345,7 +345,7 @@ AObject *for_each_with_index(NativeFuncInData) {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto item = notifier.createInt(array->intData[i]);
 				item->retain();
-				notifier.callFunctionObject(funcObject, item, indexObj);
+				notifier.release(notifier.callFunctionObject(funcObject, item, indexObj));
 				notifier.release(item);
 				if (notifier.hasException()) {
 					notifier.release(indexObj);
@@ -359,7 +359,7 @@ AObject *for_each_with_index(NativeFuncInData) {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto item = notifier.createFloat(array->floatData[i]);
 				item->retain();
-				notifier.callFunctionObject(funcObject, item, indexObj);
+				notifier.release(notifier.callFunctionObject(funcObject, item, indexObj));
 				notifier.release(item);
 				if (notifier.hasException()) {
 					notifier.release(indexObj);
@@ -371,8 +371,8 @@ AObject *for_each_with_index(NativeFuncInData) {
 		}
 		default: {
 			for (size_t i = 0; i < array->size; ++i) {
-				notifier.callFunctionObject(funcObject, array->objData[i],
-				                            indexObj);
+				notifier.release(notifier.callFunctionObject(funcObject, array->objData[i],
+				                            indexObj));
 				if (notifier.hasException()) {
 					notifier.release(indexObj);
 					return nullptr;
@@ -401,7 +401,7 @@ AObject *for_each_indexed(NativeFuncInData) {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto item = notifier.createInt(array->intData[i]);
 				item->retain();
-				notifier.callFunctionObject(funcObject, indexObj, item);
+				notifier.release(notifier.callFunctionObject(funcObject, indexObj, item));
 				notifier.release(item);
 				if (notifier.hasException()) {
 					notifier.release(indexObj);
@@ -415,7 +415,7 @@ AObject *for_each_indexed(NativeFuncInData) {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto item = notifier.createFloat(array->floatData[i]);
 				item->retain();
-				notifier.callFunctionObject(funcObject, indexObj, item);
+				notifier.release(notifier.callFunctionObject(funcObject, indexObj, item));
 				notifier.release(item);
 				if (notifier.hasException()) {
 					notifier.release(indexObj);
@@ -427,8 +427,8 @@ AObject *for_each_indexed(NativeFuncInData) {
 		}
 		default: {
 			for (size_t i = 0; i < array->size; ++i) {
-				notifier.callFunctionObject(funcObject, indexObj,
-				                            array->objData[i]);
+				notifier.release(notifier.callFunctionObject(funcObject, indexObj,
+				                            array->objData[i]));
 				if (notifier.hasException()) {
 					notifier.release(indexObj);
 					return nullptr;
@@ -463,6 +463,7 @@ AObject *filter(NativeFuncInData) {
 				if (value == notifier.getTrueObject()) {
 					notifier.arrayAdd(newArr, item);
 				}
+				notifier.release(value);
 				notifier.release(item);
 			}
 			break;
@@ -479,6 +480,7 @@ AObject *filter(NativeFuncInData) {
 				if (value == notifier.getTrueObject()) {
 					notifier.arrayAdd(newArr, item);
 				}
+				notifier.release(value);
 				notifier.release(item);
 			}
 			break;
@@ -486,13 +488,17 @@ AObject *filter(NativeFuncInData) {
 		default: {
 			for (size_t i = 0; i < array->size; ++i) {
 				auto obj = array->objData[i];
+				obj->retain();
 				auto value = notifier.callFunctionObject(funcObject, obj);
 				if (notifier.hasException()) {
+					notifier.release(obj);
 					return nullptr;
 				}
 				if (value == notifier.getTrueObject()) {
 					notifier.arrayAdd(newArr, obj);
 				}
+				notifier.release(value);
+				notifier.release(obj);
 			}
 			break;
 		}
@@ -2224,7 +2230,7 @@ AObject *find(NativeFuncInData) {
 		bool match = (res == notifier.getTrueObject());
 		notifier.release(res);
 		if (match) {
-			return item;
+			return notifier.returnOwned(item);
 		}
 		notifier.release(item);
 	}
@@ -2247,7 +2253,7 @@ AObject *find_last(NativeFuncInData) {
 		bool match = (res == notifier.getTrueObject());
 		notifier.release(res);
 		if (match) {
-			return item;
+			return notifier.returnOwned(item);
 		}
 		notifier.release(item);
 	}
@@ -2530,7 +2536,7 @@ AObject *get_or_else(NativeFuncInData) {
 	indexObj->retain();
 	auto res = notifier.callFunctionObject(defaultValueFn, indexObj);
 	notifier.release(indexObj);
-	return res;
+	return notifier.returnOwned(res);
 }
 
 AObject *sorted_descending(NativeFuncInData) {
@@ -2741,8 +2747,10 @@ AObject *sorted_by(NativeFuncInData) {
 			}
 			return nullptr;
 		}
-		if (!res) res = DefaultClass::nullObject;
-		res->retain();
+		if (!res) {
+			res = DefaultClass::nullObject;
+			res->retain();
+		}
 		scored[i] = {res, i};
 	}
 	std::stable_sort(scored.begin(), scored.end(), [&](const auto &a, const auto &b) {
@@ -2793,8 +2801,10 @@ AObject *sorted_by_descending(NativeFuncInData) {
 			}
 			return nullptr;
 		}
-		if (!res) res = DefaultClass::nullObject;
-		res->retain();
+		if (!res) {
+			res = DefaultClass::nullObject;
+			res->retain();
+		}
 		scored[i] = {res, i};
 	}
 	std::stable_sort(scored.begin(), scored.end(), [&](const auto &a, const auto &b) {
@@ -3192,8 +3202,10 @@ AObject *min_by_or_null(NativeFuncInData) {
 	auto bestRes = notifier.callFunctionObject(funcObject, firstItem);
 	notifier.release(firstItem);
 	if (notifier.hasException()) return nullptr;
-	if (!bestRes) bestRes = DefaultClass::nullObject;
-	bestRes->retain();
+	if (!bestRes) {
+		bestRes = DefaultClass::nullObject;
+		bestRes->retain();
+	}
 
 	for (size_t i = 1; i < array->size; ++i) {
 		auto item = getItem(notifier, array, i);
@@ -3204,11 +3216,13 @@ AObject *min_by_or_null(NativeFuncInData) {
 			notifier.release(bestRes);
 			return nullptr;
 		}
-		if (!res) res = DefaultClass::nullObject;
+		if (!res) {
+			res = DefaultClass::nullObject;
+			res->retain();
+		}
 		if (compareAnyObjects(notifier, res, bestRes) < 0) {
 			notifier.release(bestRes);
 			bestRes = res;
-			bestRes->retain();
 			bestIdx = i;
 		} else {
 			notifier.release(res);
@@ -3230,8 +3244,10 @@ AObject *max_by_or_null(NativeFuncInData) {
 	auto bestRes = notifier.callFunctionObject(funcObject, firstItem);
 	notifier.release(firstItem);
 	if (notifier.hasException()) return nullptr;
-	if (!bestRes) bestRes = DefaultClass::nullObject;
-	bestRes->retain();
+	if (!bestRes) {
+		bestRes = DefaultClass::nullObject;
+		bestRes->retain();
+	}
 
 	for (size_t i = 1; i < array->size; ++i) {
 		auto item = getItem(notifier, array, i);
@@ -3242,11 +3258,13 @@ AObject *max_by_or_null(NativeFuncInData) {
 			notifier.release(bestRes);
 			return nullptr;
 		}
-		if (!res) res = DefaultClass::nullObject;
+		if (!res) {
+			res = DefaultClass::nullObject;
+			res->retain();
+		}
 		if (compareAnyObjects(notifier, res, bestRes) > 0) {
 			notifier.release(bestRes);
 			bestRes = res;
-			bestRes->retain();
 			bestIdx = i;
 		} else {
 			notifier.release(res);
@@ -4302,7 +4320,7 @@ AObject *on_each(NativeFuncInData) {
 	for (size_t i = 0; i < array->size; ++i) {
 		auto item = getItem(notifier, array, i);
 		item->retain();
-		notifier.callFunctionObject(funcObject, item);
+		notifier.release(notifier.callFunctionObject(funcObject, item));
 		notifier.release(item);
 		if (notifier.hasException()) return nullptr;
 	}
@@ -4318,7 +4336,7 @@ AObject *on_each_indexed(NativeFuncInData) {
 		item->retain();
 		auto idxObj = notifier.createInt(i);
 		idxObj->retain();
-		notifier.callFunctionObject(funcObject, idxObj, item);
+		notifier.release(notifier.callFunctionObject(funcObject, idxObj, item));
 		notifier.release(item);
 		notifier.release(idxObj);
 		if (notifier.hasException()) return nullptr;
@@ -4338,24 +4356,42 @@ AObject *arr_new(NativeFuncInData) {
 	return notifier.createArray(returnId, elemKey);
 }
 
+// Largest (sign = 1) or smallest (sign = -1) result of the selector. The results
+// are compared one by one: only the best one has to stay alive.
+static AObject *best_of(ANotifier &notifier, AObject **args, int sign) {
+	auto funcObject = args[1];
+	auto array = args[0]->array;
+	AObject *best = nullptr;
+	for (size_t i = 0; i < array->size; ++i) {
+		auto item = getItem(notifier, array, i);
+		item->retain();
+		auto res = notifier.callFunctionObject(funcObject, item);
+		notifier.release(item);
+		if (notifier.hasException()) {
+			notifier.release(best);
+			return nullptr;
+		}
+		if (!res) {
+			res = DefaultClass::nullObject;
+			res->retain();
+		}
+		if (!best || compareAnyObjects(notifier, res, best) * sign > 0) {
+			notifier.release(best);
+			best = res;
+		} else {
+			notifier.release(res);
+		}
+	}
+	if (!best) return notifier.getNullObject();
+	return notifier.returnOwned(best);
+}
+
 AObject *max_of(NativeFuncInData) {
-	AObject *cArgs[2] = {args[0], args[1]};
-	auto mapped = map(notifier, cArgs, 2);
-	if (!mapped) return nullptr;
-	mapped->retain();
-	auto res = max_or_null(notifier, &mapped, 1);
-	notifier.release(mapped);
-	return res;
+	return best_of(notifier, args, 1);
 }
 
 AObject *min_of(NativeFuncInData) {
-	AObject *cArgs[2] = {args[0], args[1]};
-	auto mapped = map(notifier, cArgs, 2);
-	if (!mapped) return nullptr;
-	mapped->retain();
-	auto res = min_or_null(notifier, &mapped, 1);
-	notifier.release(mapped);
-	return res;
+	return best_of(notifier, args, -1);
 }
 
 AObject *zip_transform(NativeFuncInData) {
@@ -4616,7 +4652,7 @@ AObject *first_not_null_of(NativeFuncInData) {
 		notifier.release(item);
 		if (notifier.hasException()) return nullptr;
 		if (res && res != DefaultClass::nullObject) {
-			return res;
+			return notifier.returnOwned(res);
 		}
 		notifier.release(res);
 	}
@@ -4635,7 +4671,7 @@ AObject *first_not_null_of_or_null(NativeFuncInData) {
 		notifier.release(item);
 		if (notifier.hasException()) return nullptr;
 		if (res && res != DefaultClass::nullObject) {
-			return res;
+			return notifier.returnOwned(res);
 		}
 		notifier.release(res);
 	}
@@ -4647,9 +4683,8 @@ AObject *if_empty(NativeFuncInData) {
 	auto defaultValue = args[1];
 	auto array = arr->array;
 	if (array->size == 0) {
-		return notifier.callFunctionObject(defaultValue);
+		return notifier.returnOwned(notifier.callFunctionObject(defaultValue));
 	}
-	arr->retain();
 	return arr;
 }
 

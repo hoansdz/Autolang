@@ -2214,9 +2214,7 @@ class ReflectionEngine {
 			} else if (stmt->kind == NodeType::WHILE) {
 				auto *wh = static_cast<WhileNode *>(stmt);
 				if (isBlockContainsPos(wh->body, line, col)) {
-					SmallVector<SmartCastInfo, 2> trueCasts, falseCasts;
-					extractSmartCasts(const_cast<CompiledProgram &>(compiler.vm.data), compiler.parserContext, wh->condition, trueCasts, falseCasts);
-					for (const auto &cast : trueCasts) {
+					for (const auto &cast : wh->trueCasts) {
 						ActiveSmartCast entry;
 						entry.declaration = cast.declaration;
 						entry.varName = getDeclName(compiler, cast.declaration);

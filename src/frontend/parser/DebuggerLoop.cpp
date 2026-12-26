@@ -172,7 +172,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 
 			loadBody<false>(in_data, whileNode->body.nodes, i);
 			if (step) {
-				whileNode->body.nodes.push_back(step);
+				whileNode->step.nodes.push_back(step);
 			}
 
 			context.getCurrentFunctionInfo(in_data)->popBackScope();

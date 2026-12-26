@@ -260,6 +260,7 @@ struct CanBreakContinueNode : ExprNode {
 	CanBreakContinueNode(NodeType kind, uint32_t line)
 	    : ExprNode(kind, line), body(line) {}
 	ExprNode *resolve(in_func) override { return body.resolve(in_data); };
+	void putBody(in_func, std::vector<uint8_t> &bytecodes);
 	void rewrite(in_func, uint8_t *bytecodes) override;
 };
 
@@ -296,7 +297,9 @@ struct OptionalAccessNode : JumpIfNullNode {
 	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
 	void rewrite(in_func, uint8_t *bytecodes) override;
 	ExprNode *copy(in_func) override;
-	bool isNullable() override { return true; }
+	// Forced by '!': null is an error instead of a result
+	bool isNullable() override { return !isForceNonNull; }
+	void setNullable(bool nullable) override {}
 	bool isStaticValue() override { return value->isStaticValue(); }
 	~OptionalAccessNode();
 };
@@ -649,6 +652,8 @@ struct GetPropNode : AccessNode {
 	bool isInitial;
 	bool isStatic;
 	bool accessNullable;
+	// '?.' on a variable that a smart cast says is not null
+	bool castAccess = false;
 	uint32_t memberLine = 0;
 	uint32_t memberCol = 0;
 	uint32_t memberEndLine = 0;
@@ -665,6 +670,9 @@ struct GetPropNode : AccessNode {
 	[[noreturn]] void throwMemberError(std::string message, std::string hint = "", std::string code = "", DiagnosticDetails details = {});
 	ExprNode *resolve(in_func) override;
 	bool optimizeSkipIfNotFoundMember(in_func);
+	void applyMemberCast();
+	// The null check comes from a smart cast, not from '!'
+	bool checkedByCast = false;
 	ExprNode *optimize(in_func) override;
 	bool putBytecodesIfMustBeCalled(in_func,
 	                                std::vector<uint8_t> &bytecodes) override {
@@ -678,8 +686,23 @@ struct GetPropNode : AccessNode {
 	~GetPropNode();
 };
 
+// Identifies what an access expression reads ('a.q', 'this.items[0].next').
+// Empty when two evaluations cannot be assumed to read the same place.
+std::string accessPath(HasClassIdNode *node);
+
+struct AccessTarget {
+	DeclarationNode *declaration = nullptr;
+	// Only for members, see MemberCast
+	std::string path;
+	explicit operator bool() const { return declaration != nullptr; }
+	bool operator==(const AccessTarget &other) const {
+		return declaration == other.declaration && path == other.path;
+	}
+};
+
 struct SmartCastInfo {
 	DeclarationNode *declaration = nullptr;
+	std::string path;
 	ClassDeclaration *targetClassDeclaration = nullptr;
 	ClassDeclaration *originalClassDeclaration = nullptr;
 
@@ -689,14 +712,29 @@ struct SmartCastInfo {
 	bool targetNullable = false;
 	bool hasTargetClass = false;
 	bool originalNullable = false;
+	bool originalNullReassigned = false;
+	// Inferred from a safe access chain (x?.f == value)
+	bool fromSafeAccess = false;
 
 	void apply();
 	void restore();
+	AccessTarget target() const { return {declaration, path}; }
+	// Points at the declarations of the generic copy being made
+	void reflect(in_func);
 };
+
+AccessTarget accessTargetOf(HasClassIdNode *access);
 
 void extractSmartCasts(in_func, HasClassIdNode *cond,
                        SmallVector<SmartCastInfo, 2> &trueCasts,
-                       SmallVector<SmartCastInfo, 2> &falseCasts);
+                       SmallVector<SmartCastInfo, 2> &falseCasts,
+                       bool typesKnown = false);
+
+// Adds the casts of 'x?.f == value' that need the type of 'value', so the
+// condition must be optimized first. Pass nullptr for a list that is not used.
+void mergeSafeAccessCasts(in_func, HasClassIdNode *cond,
+                          SmallVector<SmartCastInfo, 2> *trueCasts,
+                          SmallVector<SmartCastInfo, 2> *falseCasts);
 
 struct IfNode : NullableNode {
 	HasClassIdNode *condition;
@@ -736,7 +774,10 @@ struct IfNode : NullableNode {
 struct WhileNode : CanBreakContinueNode {
 	HasClassIdNode *condition;
 	SmallVector<SmartCastInfo, 2> trueCasts;
-	WhileNode(uint32_t line) : CanBreakContinueNode(NodeType::WHILE, line) {}
+	// The step of "for (init; condition; step)": runs after "continue" too
+	BlockNode step;
+	WhileNode(uint32_t line)
+	    : CanBreakContinueNode(NodeType::WHILE, line), step(line) {}
 	ExprNode *resolve(in_func) override;
 	ExprNode *optimize(in_func) override;
 	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
@@ -749,6 +790,7 @@ struct WhileNode : CanBreakContinueNode {
 		}
 		condition->rewrite(in_data, bytecodes);
 		CanBreakContinueNode::rewrite(in_data, bytecodes);
+		step.rewrite(in_data, bytecodes);
 	}
 	ExprNode *copy(in_func) override;
 	~WhileNode();
@@ -791,6 +833,11 @@ struct SetNode : HasClassIdNode {
 struct VarNode : AccessNode {
 	bool isInitDeclaration = false;
 	bool isCaptureRawBox = false;
+	// Created from a name in the source, so 'nullable' is the state of the
+	// declaration at that point
+	bool fromLookup = false;
+	// Null is a valid operand here (p == null, p is A)
+	bool skipNullCheck = false;
 	VarNode(uint32_t line, DeclarationNode *declaration, bool isStore,
 	        bool nullable)
 	    : AccessNode(NodeType::VAR, line, declaration, nullable,
@@ -800,6 +847,45 @@ struct VarNode : AccessNode {
 	void putBytecodes(in_func, std::vector<uint8_t> &bytecodes) override;
 	ExprNode *copy(in_func) override;
 	bool isStaticValue() override;
+	// The value read must be checked against null before it is used
+	bool needsNullCheck();
+	bool isBoxed();
+};
+
+// 'node' reads a variable directly, but the bytecodes that access variables in
+// place cannot be used: the read needs a null check, or the variable lives in a
+// box because a closure captured it
+bool cannotReadInPlace(HasClassIdNode *node);
+
+// Null is valid where the value of 'node' goes, so variables that a smart cast
+// says are not null are read without a check. Returns true if the value may be
+// null at run time even though its type says it is not.
+// Whether an element of a collection literal can be null
+bool isNullableElement(HasClassIdNode *node);
+// The element type of a collection literal: never changes the declaration of
+// the variable that the element comes from
+ClassDeclaration *createElementDeclaration(in_func,
+                                           ClassDeclaration *declaration,
+                                           bool nullable);
+bool acceptNull(HasClassIdNode *node);
+
+// 'node' reads a variable whose declared type is nullable while its current
+// type may not be
+bool isDeclaredNullableVar(HasClassIdNode *node);
+
+// The declaration that stands for 'declaration' in the generic instance being
+// copied. Every node that keeps a declaration must go through here, a closure
+// moves its locals to other slots.
+DeclarationNode *reflectDeclaration(in_func, DeclarationNode *declaration);
+
+// Forgets, at the end of a block, the null assignments seen inside it. Other
+// paths may skip them; the run-time check covers what is left.
+struct NullReassignScope {
+	std::vector<DeclarationNode *> &list;
+	size_t start;
+	explicit NullReassignScope(std::vector<DeclarationNode *> &list)
+	    : list(list), start(list.size()) {}
+	~NullReassignScope();
 };
 
 // for (detach in from..to) body
@@ -946,6 +1032,8 @@ struct CallNode : NullableNode {
 	bool justFindStatic = false;
 	bool pauseVM = false;
 	bool accessNullable;
+	// '?.' on a variable that a smart cast says is not null
+	bool castAccess = false;
 	bool isSuper = false;
 	bool optimized = false;
 	// Position of the called name after '.', 0 when the call has no receiver

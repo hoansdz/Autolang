@@ -267,13 +267,30 @@ ExprNode *BinaryNode::resolve(in_func) {
 	}
 }
 
+static void acceptNullOperand(HasClassIdNode *node) {
+	if (node->kind == NodeType::VAR)
+		static_cast<VarNode *>(node)->skipNullCheck = true;
+}
+
+// value.toString() inside a text: a null value gives "null"
+static HasClassIdNode *nullableText(in_func, CallNode *callNode) {
+	bool mayBeNull = acceptNull(callNode->caller);
+	if (!mayBeNull && !callNode->caller->isNullable())
+		return callNode;
+	callNode->accessNullable = true;
+	auto text = context.optionalAccessNodePool.push(callNode->line, callNode);
+	text->copySpanFrom(callNode->caller);
+	text->classId = DefaultClass::stringClassId;
+	return text;
+}
+
 ExprNode *BinaryNode::optimize(in_func) {
 	left = static_cast<HasClassIdNode *>(left->optimize(in_data));
 	switch (op) {
 		case Lexer::TokenType::AND_AND:
 		case Lexer::TokenType::AND: {
 			SmallVector<SmartCastInfo, 2> trueCasts, dummy;
-			extractSmartCasts(in_data, left, trueCasts, dummy);
+			extractSmartCasts(in_data, left, trueCasts, dummy, true);
 			for (auto &cast : trueCasts) cast.apply();
 			right = static_cast<HasClassIdNode *>(right->optimize(in_data));
 			for (auto &cast : trueCasts) cast.restore();
@@ -282,7 +299,7 @@ ExprNode *BinaryNode::optimize(in_func) {
 		case Lexer::TokenType::OR_OR:
 		case Lexer::TokenType::OR: {
 			SmallVector<SmartCastInfo, 2> dummy, falseCasts;
-			extractSmartCasts(in_data, left, dummy, falseCasts);
+			extractSmartCasts(in_data, left, dummy, falseCasts, true);
 			for (auto &cast : falseCasts) cast.apply();
 			right = static_cast<HasClassIdNode *>(right->optimize(in_data));
 			for (auto &cast : falseCasts) cast.restore();
@@ -293,6 +310,19 @@ ExprNode *BinaryNode::optimize(in_func) {
 			      right->kind == NodeType::CLASS_ACCESS)) {
 				right = static_cast<HasClassIdNode *>(right->optimize(in_data));
 			}
+			break;
+	}
+	switch (op) {
+		case Lexer::TokenType::IS:
+		case Lexer::TokenType::NOT_IS:
+		case Lexer::TokenType::EQEQEQ:
+		case Lexer::TokenType::NOTEQEQ:
+		case Lexer::TokenType::EQEQ:
+		case Lexer::TokenType::NOTEQ:
+			acceptNullOperand(left);
+			acceptNullOperand(right);
+			break;
+		default:
 			break;
 	}
 	switch (left->kind) {
@@ -423,9 +453,9 @@ ExprNode *BinaryNode::optimize(in_func) {
 								    right, lexerIdtoString,
 								    std::vector<HasClassIdNode *>{}, false,
 								    right->isNullable(), false);
-								right = callNode;
 								callNode->funcId = funcId;
 								callNode->classId = DefaultClass::stringClassId;
+								right = nullableText(in_data, callNode);
 								break;
 							}
 							break;
@@ -473,9 +503,9 @@ ExprNode *BinaryNode::optimize(in_func) {
 										    lexerIdtoString,
 										    std::vector<HasClassIdNode *>{}, false,
 										    left->isNullable(), false);
-										left = callNode;
 										callNode->funcId = funcId;
 										callNode->classId = DefaultClass::stringClassId;
+										left = nullableText(in_data, callNode);
 										break;
 									}
 								}
@@ -487,6 +517,21 @@ ExprNode *BinaryNode::optimize(in_func) {
 				}
 			}
 
+			if (left->classId == DefaultClass::stringClassId) {
+				acceptNull(left);
+				acceptNull(right);
+			} else if (right->classId == DefaultClass::stringClassId) {
+				switch (left->classId) {
+					case DefaultClass::intClassId:
+					case DefaultClass::floatClassId:
+					case DefaultClass::boolClassId:
+						acceptNull(left);
+						acceptNull(right);
+						break;
+					default:
+						break;
+				}
+			}
 			if (left->classId != DefaultClass::stringClassId &&
 			    right->classId != DefaultClass::stringClassId) {
 				if (left->isNullable() || right->isNullable()) {
@@ -674,6 +719,9 @@ ExprNode *BinaryNode::optimize(in_func) {
 			}
 		}
 		if (hasOpMethod) {
+			// The left operand is the receiver of the call
+			if (left->kind == NodeType::VAR)
+				static_cast<VarNode *>(left)->skipNullCheck = false;
 			auto *callNode = context.callNodePool.push(
 			    line, tokenIndex, left->classId, left, opMethodId,
 			    std::vector<HasClassIdNode *>{right}, false,
@@ -793,6 +841,9 @@ bool BinaryNode::putOptimizedBytecode(in_func, std::vector<uint8_t> &bytecodes,
 	    (right->kind == NodeType::VAR &&
 	     static_cast<VarNode *>(right)->declaration->isCapturedByClosure &&
 	     !static_cast<VarNode *>(right)->declaration->isGlobal)) {
+		return false;
+	}
+	if (cannotReadInPlace(left) || cannotReadInPlace(right)) {
 		return false;
 	}
 	OperatorId operatorId = it->second;

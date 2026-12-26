@@ -199,6 +199,7 @@ ExprNode *DeclarationNode::copy(in_func) {
 	newNode->copySpanFrom(this);
 	newNode->mustInferenceNullable = mustInferenceNullable;
 	newNode->declaredNullable = declaredNullable;
+	newNode->isCapturedByClosure = isCapturedByClosure;
 	newNode->hasInitialValue = hasInitialValue;
 	newNode->initNode = initNode;
 	if (isGlobal && context.newPositionOfStaticDeclaration) {
@@ -251,7 +252,8 @@ ExprNode *DeclarationNode::copy(in_func) {
 		newNode->nullable = newClassDecl->nullable;
 	} else {
 		newNode->classId = DefaultClass::nullClassId;
-		newNode->nullable = false;
+		// The type is not known yet, SetNode infers it from the value
+		newNode->nullable = mustInferenceNullable && nullable;
 	}
 	if (classDeclaration && classDeclaration->isGeneric) {
 		resetClassDeclTree(classDeclaration);

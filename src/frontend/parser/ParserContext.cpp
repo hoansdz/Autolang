@@ -429,6 +429,7 @@ void ParserContext::init(CompiledProgram &compile) {
 void ParserContext::refresh(CompiledProgram &compile) {
 	diagnostics.clear();
 	deferredMissingReturnErrors.clear();
+	nullReassigned.clear();
 	onlyMissingReturnErrors = false;
 	gotoFunction(compile.mainFunctionId);
 	mainFunctionId = compile.mainFunctionId;
@@ -473,6 +474,8 @@ void ParserContext::refresh(CompiledProgram &compile) {
 	closureScopes.clear();
 	continuePos = 0;
 	breakPos = 0;
+	tryScopes.clear();
+	loopTryScope = 0;
 	jumpIfNullNode = nullptr;
 	mustReturnValueNode = nullptr;
 	newPositionOfStaticDeclaration = nullptr;

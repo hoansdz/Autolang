@@ -75,6 +75,7 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 			warning(in_data,
 			        "You should use '.' with non null value instead of '?.'");
 			accessNullable = false;
+			castAccess = isDeclaredNullableVar(caller);
 		}
 	}
 	switch (caller->kind) {
@@ -163,6 +164,7 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 	if (nullable) {
 		nullable = declaration->nullable;
 	}
+	applyMemberCast();
 	if (cloneable) {
 		switch (classId) {
 			case DefaultClass::intClassId:
@@ -177,6 +179,27 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 		}
 	}
 	return false;
+}
+
+void GetPropNode::applyMemberCast() {
+	if (isStore || declaration->memberCasts.empty()) return;
+	auto path = accessPath(this);
+	if (path.empty()) return;
+	for (auto &cast : declaration->memberCasts) {
+		if (cast.path != path) continue;
+		if (cast.hasClass) {
+			classId = cast.classId;
+			classDeclaration = cast.classDeclaration;
+		}
+		if (nullable && !cast.nullable) {
+			nullable = false;
+			// Any call since the test can have cleared the member
+			if (!isForceNonNull) {
+				isForceNonNull = true;
+				checkedByCast = true;
+			}
+		}
+	}
 }
 
 ExprNode *GetPropNode::optimize(in_func) {
@@ -198,6 +221,7 @@ ExprNode *GetPropNode::optimize(in_func) {
 			warning(in_data,
 			        "You should use '.' with non null value instead of '?.'");
 			accessNullable = false;
+			castAccess = isDeclaredNullableVar(caller);
 		}
 	}
 	switch (caller->kind) {
@@ -348,6 +372,7 @@ ExprNode *GetPropNode::optimize(in_func) {
 	if (nullable) {
 		nullable = declaration->nullable;
 	}
+	applyMemberCast();
 	if (cloneable) {
 		switch (classId) {
 			case DefaultClass::intClassId:
@@ -382,6 +407,7 @@ ExprNode *GetPropNode::copy(in_func) {
 	    line, newDeclaration, contextCallClassId, newCaller, nameId, isInitial,
 	    nullable, accessNullable);
 	newNode->copySpanFrom(this);
+	newNode->castAccess = castAccess;
 	newNode->memberLine = memberLine;
 	newNode->memberCol = memberCol;
 	newNode->memberEndLine = memberEndLine;
@@ -389,18 +415,29 @@ ExprNode *GetPropNode::copy(in_func) {
 	newNode->isStore = isStore;
 	newNode->classId = classId;
 	newNode->isForceNonNull = isForceNonNull;
+	newNode->checkedByCast = checkedByCast;
 	newNode->cloneable = cloneable;
 	return newNode;
 }
 
 void GetPropNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
+	if (castAccess && !isStatic && !isStore && context.jumpIfNullNode &&
+	    caller->kind == NodeType::VAR) {
+		// The variable may be null again: '?.' decides, as without the cast
+		accessNullable = true;
+		static_cast<VarNode *>(caller)->skipNullCheck = true;
+	}
 	if (!isStatic) {
 		switch (caller->kind) {
 			case NodeType::VAR: {
 				auto varNode = static_cast<VarNode *>(caller);
+				if (varNode->isBoxed()) {
+					break;
+				}
 				if (!isStore) {
-					if (varNode->isNullable() || varNode->isForceNonNull ||
+					if (accessNullable || varNode->isNullable() ||
+					    varNode->needsNullCheck() ||
 					    isGetPointer) {
 						break;
 					}
@@ -427,6 +464,9 @@ void GetPropNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 				if (accessNullable) {
 					throwError(
 					    "Bug: Setnode not ensure store data is non nullable");
+				}
+				if (varNode->needsNullCheck()) {
+					break;
 				}
 				bytecodes.emplace_back(
 				    varNode->declaration->isGlobal
@@ -457,6 +497,9 @@ void GetPropNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			put_opcode_u32(bytecodes, id);
 			jumpIfNullPos = bytecodes.size() - context.currentBytecodePos;
 			put_opcode_u32(bytecodes, 0);
+			if (isForceNonNull) {
+				bytecodes.emplace_back(Opcode::CHECK_FORCE_NON_NULL);
+			}
 		} else {
 			if (declaration->isLateInit) {
 				bytecodes.emplace_back(isGetPointer

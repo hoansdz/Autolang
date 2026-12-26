@@ -19,8 +19,10 @@ AccessNode *Scopes::findDeclaration(in_func, uint32_t line,
 			                            " is not static", "Non-static "
 			                            "local variables cannot be "
 			                            "accessed in a static context");
-		return context.varPool.push(line, it->second, false,
-		                            it->second->nullable);
+		auto varNode = context.varPool.push(line, it->second, false,
+		                                    it->second->nullable);
+		varNode->fromLookup = true;
+		return varNode;
 	}
 	return nullptr;
 }

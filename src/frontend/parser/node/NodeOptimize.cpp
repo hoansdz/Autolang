@@ -403,6 +403,7 @@ ExprNode *WhileNode::resolve(in_func) {
 	condition = static_cast<HasClassIdNode *>(condition->resolve(in_data));
 	for (auto &cast : trueCasts) cast.apply();
 	body.resolve(in_data);
+	step.resolve(in_data);
 	for (auto &cast : trueCasts) cast.restore();
 	return this;
 }
@@ -453,8 +454,10 @@ ExprNode *WhileNode::optimize(in_func) {
 		           "' as a condition, expected 'Bool'", "Ensure the loop condition evaluates to a 'Bool' value.", "",
 		    DiagnosticDetails::typeMismatch("Bool",
 		                                    condition->getClassName(in_data)));
+	mergeSafeAccessCasts(in_data, condition, &trueCasts, nullptr);
 	for (auto &cast : trueCasts) cast.apply();
 	body.optimize(in_data);
+	step.optimize(in_data);
 	for (auto &cast : trueCasts) cast.restore();
 	return this;
 }
@@ -465,9 +468,13 @@ ExprNode *WhileNode::copy(in_func) {
 	newNode->condition =
 	    static_cast<HasClassIdNode *>(condition->copy(in_data));
 	newNode->trueCasts = trueCasts;
+	for (auto &cast : newNode->trueCasts) cast.reflect(in_data);
 	newNode->body.nodes.reserve(body.nodes.size());
 	for (auto node : body.nodes) {
 		newNode->body.nodes.push_back(node->copy(in_data));
+	}
+	for (auto node : step.nodes) {
+		newNode->step.nodes.push_back(node->copy(in_data));
 	}
 	return newNode;
 }
@@ -736,10 +743,10 @@ ExprNode *ReturnNode::optimize(in_func) {
 		} else if (value->classId == Autolang::DefaultClass::nullClassId) {
 			return this;
 		}
-		if (value->classId == func->returnId) {
-			return this;
-		}
-		if (compile.classes[value->classId]->inheritance.get(func->returnId)) {
+		if (value->classId == func->returnId ||
+		    compile.classes[value->classId]->inheritance.get(func->returnId)) {
+			if (func->functionFlags & FunctionFlags::FUNC_RETURN_NULLABLE)
+				acceptNull(value);
 			return this;
 		}
 		if (value->classId == DefaultClass::intClassId &&

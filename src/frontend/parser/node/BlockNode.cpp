@@ -8,29 +8,43 @@
 
 namespace Autolang {
 
-static DeclarationNode *extractAssignmentTarget(in_func, ExprNode *node, bool &outIsNonNull) {
-	if (!node || node->kind != NodeType::SET) return nullptr;
+static AccessTarget extractAssignmentTarget(in_func, ExprNode *node, bool &outIsNonNull, bool typesKnown) {
+	if (!node || node->kind != NodeType::SET) return {};
 	auto setNode = static_cast<SetNode *>(node);
-	if (!setNode->detach || !setNode->value) return nullptr;
-	DeclarationNode *decl = nullptr;
+	if (!setNode->detach || !setNode->value) return {};
+	AccessTarget decl;
 	switch (setNode->detach->kind) {
 	case NodeType::VAR:
 	case NodeType::GET_PROP:
-		decl = static_cast<AccessNode *>(setNode->detach)->declaration;
+		decl = accessTargetOf(static_cast<HasClassIdNode *>(setNode->detach));
 		break;
 	case NodeType::UNKNOW: {
 		auto unknow = static_cast<UnknowNode *>(setNode->detach);
 		auto found = context.findDeclaration(in_data, unknow->line, unknow->nameId, true);
 		if (found && (found->kind == NodeType::VAR || found->kind == NodeType::GET_PROP)) {
-			decl = static_cast<AccessNode *>(found)->declaration;
+			decl = accessTargetOf(found);
 		}
 		break;
 	}
 	default:
 		break;
 	}
-	if (!decl) return nullptr;
+	if (!decl) return {};
 	outIsNonNull = !setNode->value->isNullable();
+	// Block-like values only learn whether they can be null in optimize
+	if (!typesKnown) {
+		switch (setNode->value->kind) {
+		case NodeType::IF:
+		case NodeType::WHEN:
+		case NodeType::TRY_CATCH:
+		case NodeType::BLOCK:
+		case NodeType::NULL_COALESCING:
+			outIsNonNull = false;
+			break;
+		default:
+			break;
+		}
+	}
 	return decl;
 }
 
@@ -42,7 +56,7 @@ enum class VarBranchStatus {
 };
 
 template <typename Container>
-static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, DeclarationNode *targetDecl) {
+static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, const AccessTarget &targetDecl, bool typesKnown) {
 	if (nodes.empty() || !nodes.back()) return VarBranchStatus::UNMODIFIED;
 	auto lastKind = nodes.back()->kind;
 	if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
@@ -52,7 +66,7 @@ static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, Decla
 		ExprNode *stmt = *it;
 		if (!stmt) continue;
 		bool isNonNull = false;
-		DeclarationNode *decl = extractAssignmentTarget(in_data, stmt, isNonNull);
+		auto decl = extractAssignmentTarget(in_data, stmt, isNonNull, typesKnown);
 		if (decl == targetDecl) {
 			return isNonNull ? VarBranchStatus::ASSIGNED_NON_NULL : VarBranchStatus::ASSIGNED_NULLABLE;
 		}
@@ -60,7 +74,7 @@ static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, Decla
 	return VarBranchStatus::UNMODIFIED;
 }
 
-static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCastInfo, 4> &activeGuardCasts) {
+static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCastInfo, 4> &activeGuardCasts, bool typesKnown) {
 	if (!node) return;
 
 	// Null coalescing guard analysis (e.g., val x = n ?: return)
@@ -124,7 +138,7 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 					cast.apply();
 					activeGuardCasts.push_back(cast);
 				} else if (!cast.targetNullable) {
-					auto status = analyzeVarInBranch(in_data, ifNode->ifTrue.nodes, cast.declaration);
+					auto status = analyzeVarInBranch(in_data, ifNode->ifTrue.nodes, cast.target(), typesKnown);
 					if (status == VarBranchStatus::ASSIGNED_NON_NULL || status == VarBranchStatus::EXITS_EARLY) {
 						cast.apply();
 						activeGuardCasts.push_back(cast);
@@ -144,34 +158,34 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 				}
 			}
 
-			SmallVector<DeclarationNode *, 4> candidates;
+			SmallVector<AccessTarget, 4> candidates;
 			for (auto &c : ifNode->trueCasts) {
-				if (c.declaration && std::find(candidates.begin(), candidates.end(), c.declaration) == candidates.end()) {
-					candidates.push_back(c.declaration);
+				if (c.declaration && std::find(candidates.begin(), candidates.end(), c.target()) == candidates.end()) {
+					candidates.push_back(c.target());
 				}
 			}
 			for (auto &c : ifNode->falseCasts) {
-				if (c.declaration && std::find(candidates.begin(), candidates.end(), c.declaration) == candidates.end()) {
-					candidates.push_back(c.declaration);
+				if (c.declaration && std::find(candidates.begin(), candidates.end(), c.target()) == candidates.end()) {
+					candidates.push_back(c.target());
 				}
 			}
 			for (auto *stmt : ifNode->ifTrue.nodes) {
 				bool isNonNull = false;
-				auto *d = extractAssignmentTarget(in_data, stmt, isNonNull);
+				auto d = extractAssignmentTarget(in_data, stmt, isNonNull, typesKnown);
 				if (d && std::find(candidates.begin(), candidates.end(), d) == candidates.end()) {
 					candidates.push_back(d);
 				}
 			}
 
-			for (auto *decl : candidates) {
+			for (auto &decl : candidates) {
 				bool trueNonNull = false;
 				for (auto &c : ifNode->trueCasts) {
-					if (c.declaration == decl && !c.targetNullable) {
+					if (c.target() == decl && !c.targetNullable) {
 						trueNonNull = true;
 						break;
 					}
 				}
-				auto trueStatus = analyzeVarInBranch(in_data, ifNode->ifTrue.nodes, decl);
+				auto trueStatus = analyzeVarInBranch(in_data, ifNode->ifTrue.nodes, decl, typesKnown);
 				if (trueStatus == VarBranchStatus::ASSIGNED_NON_NULL || trueStatus == VarBranchStatus::EXITS_EARLY) {
 					trueNonNull = true;
 				} else if (trueStatus == VarBranchStatus::ASSIGNED_NULLABLE) {
@@ -180,12 +194,12 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 
 				bool falseNonNull = false;
 				for (auto &c : ifNode->falseCasts) {
-					if (c.declaration == decl && !c.targetNullable) {
+					if (c.target() == decl && !c.targetNullable) {
 						falseNonNull = true;
 						break;
 					}
 				}
-				auto falseStatus = analyzeVarInBranch(in_data, ifNode->ifFalse->nodes, decl);
+				auto falseStatus = analyzeVarInBranch(in_data, ifNode->ifFalse->nodes, decl, typesKnown);
 				if (falseStatus == VarBranchStatus::ASSIGNED_NON_NULL || falseStatus == VarBranchStatus::EXITS_EARLY) {
 					falseNonNull = true;
 				} else if (falseStatus == VarBranchStatus::ASSIGNED_NULLABLE) {
@@ -194,7 +208,8 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 
 				if (trueNonNull && falseNonNull) {
 					SmartCastInfo info;
-					info.declaration = decl;
+					info.declaration = decl.declaration;
+					info.path = decl.path;
 					info.targetNullable = false;
 					info.apply();
 					activeGuardCasts.push_back(info);
@@ -204,9 +219,28 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 	}
 }
 
+// A statement that fails inside a closure leaves the closure as the current
+// one. The statements after it must see the state from before the failure.
+struct ErrorRecovery {
+	ParserContext &context;
+	CreateClosureNode *closureNode;
+	HasClassIdNode *mustReturnValueNode;
+	JumpIfNullNode *jumpIfNullNode;
+	explicit ErrorRecovery(ParserContext &context)
+	    : context(context), closureNode(context.currentClosureNode),
+	      mustReturnValueNode(context.mustReturnValueNode),
+	      jumpIfNullNode(context.jumpIfNullNode) {}
+	void restore() {
+		context.currentClosureNode = closureNode;
+		context.mustReturnValueNode = mustReturnValueNode;
+		context.jumpIfNullNode = jumpIfNullNode;
+	}
+};
+
 ExprNode *BlockNode::resolve(in_func) {
 	ParserContext::mode = mode;
 	size_t i = 0;
+	ErrorRecovery errorRecovery(context);
 	SmallVector<SmartCastInfo, 4> activeGuardCasts;
 	while (i < nodes.size()) {
 		if (nodes[i] == nullptr) {
@@ -216,6 +250,7 @@ ExprNode *BlockNode::resolve(in_func) {
 		try {
 			nodes[i] = nodes[i]->resolve(in_data);
 		} catch (const ParserError &err) {
+			errorRecovery.restore();
 			context.hasError = true;
 			context.logError(err);
 			nodes[i] = nullptr;
@@ -230,7 +265,7 @@ ExprNode *BlockNode::resolve(in_func) {
 			continue;
 		}
 		if (nodes[i]) {
-			checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts);
+			checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts, false);
 		}
 		++i;
 	}
@@ -900,6 +935,7 @@ void BlockNode::loadClassAndOptimize(in_func) {
 			break;
 		}
 	}
+	NullReassignScope nullReassignScope(context.nullReassigned);
 	SmallVector<SmartCastInfo, 4> activeGuardCasts;
 	for (size_t i = 0; i < nodes.size(); ++i) {
 		auto *&node = nodes[i];
@@ -911,7 +947,7 @@ void BlockNode::loadClassAndOptimize(in_func) {
 			              hasValue, newClassDeclaration);
 		}
 		if (node) {
-			checkAndApplyGuardCasts(in_data, node, activeGuardCasts);
+			checkAndApplyGuardCasts(in_data, node, activeGuardCasts, true);
 		}
 	}
 	for (auto it = activeGuardCasts.rbegin(); it != activeGuardCasts.rend(); ++it) {
@@ -1070,13 +1106,16 @@ ExprNode *BlockNode::optimize(in_func) {
 		loadClassAndOptimize(in_data);
 		return this;
 	}
+	NullReassignScope nullReassignScope(context.nullReassigned);
+	ErrorRecovery errorRecovery(context);
 	SmallVector<SmartCastInfo, 4> activeGuardCasts;
 	for (size_t i = 0; i < nodes.size(); ++i) {
 		if (!nodes[i]) continue;
 		try {
 			nodes[i] = nodes[i]->optimize(in_data);
-			checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts);
+			checkAndApplyGuardCasts(in_data, nodes[i], activeGuardCasts, true);
 		} catch (const ParserError &err) {
+			errorRecovery.restore();
 			context.hasError = true;
 			context.logError(err);
 			nodes[i] = nullptr;

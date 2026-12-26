@@ -2424,6 +2424,30 @@ assert(gFlag == 2, "p12 runtime g closure call")
 			}
 		}
 
+		// Ca nghiệm thu: x?.f == giá trị khác null thì x khác null; vế kia có thể null thì không
+		{
+			struct SafeAccessCase {
+				const char *cond;
+				bool nullable;
+			};
+			const SafeAccessCase cases[] = {
+			    {"p?.n == 3", false},   {"3 == p?.n", false},
+			    {"p?.n != null", false}, {"p?.n == k", false},
+			    {"p?.n == m", true},     {"p?.n != 3", true},
+			    {"p?.n == null", true},  {"p?.n == 3 || k == 1", true},
+			};
+			for (const auto &item : cases) {
+				std::string code =
+				    std::string("class P(val n: Int)\nfun f(p: P?, k: Int, m: Int?) {\n if (") +
+				    item.cond + ") {\n  val z = p\n }\n}\n";
+				auto t = comp.typeOf(code.c_str(), 4, 11);
+				if (!t.has_value() || t->name != "P" || t->nullable != item.nullable) {
+					ok = false;
+					std::cerr << "P13c: wrong smart cast after '" << item.cond << "'\n";
+				}
+			}
+		}
+
 		// Ca nghiệm thu: scopeAt và typeOf trong for ở cấp file
 		{
 			const char *codeFileXs = "val xs = listOf<Int?>(1)\nfor (x in xs) {\n  \n}\n";

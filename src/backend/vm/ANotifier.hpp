@@ -189,6 +189,14 @@ class ANotifier {
 		}
 		return vm->stack.pop();
 	}
+	// Turns an owned reference (such as the result of callFunctionObject)
+	// into the unowned one a native function returns
+	static inline AObject *returnOwned(AObject *obj) {
+		if (obj && !(obj->flags & AObject::Flags::OBJ_IS_CONST) &&
+		    obj->refCount > 0)
+			--obj->refCount;
+		return obj;
+	}
 	inline std::string getClassName(ClassId classId) {
 		return vm->data.classes[classId]->getName(vm->data);
 	}

@@ -45,12 +45,17 @@ struct HandlerEntry {
 	enum Type : uint8_t { CATCH, FINALLY };
 	Type type;
 	uint32_t targetPos;
+	// Operand stack size when the block was entered: an exception can leave
+	// half evaluated operands above it
+	uint32_t stackSize;
 };
 
 struct FinallyState {
-	enum Reason : uint8_t { NORMAL, RETURN_VALUE, RETURN_VOID, EXCEPTION };
+	enum Reason : uint8_t { NORMAL, RETURN_VALUE, RETURN_VOID, EXCEPTION, RESUME };
 	Reason reason = NORMAL;
 	AObject *savedObj = nullptr;
+	// RESUME: where to go on after the finally body
+	uint32_t resumePos = 0;
 };
 
 struct CompiledProgram {

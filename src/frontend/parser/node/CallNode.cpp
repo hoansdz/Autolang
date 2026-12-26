@@ -1082,6 +1082,7 @@ ExprNode *CallNode::optimize(in_func) {
 				    in_data,
 				    "You should use '.' with non null value instead of '?.'");
 				accessNullable = false;
+				castAccess = isDeclaredNullableVar(caller);
 			}
 		}
 
@@ -1136,9 +1137,39 @@ ExprNode *CallNode::optimize(in_func) {
 			}
 		}
 
-		if (nameId == lexerIdlet || nameId == lexerIdalso || nameId == lexerIdapply ||
-		    nameId == lexerIdtakeIf || nameId == lexerIdtakeUnless ||
-		    (nameId == lexerIdrun && !arguments.empty())) {
+		// A member function of the receiver that accepts the arguments hides the
+		// built-in scope function that has the same name
+		auto isHiddenByMember = [&]() -> bool {
+			if (caller->classId >= compile.classes.size() ||
+			    !compile.classes[caller->classId]) {
+				return false;
+			}
+			auto &members = compile.classes[caller->classId]->funcMap;
+			auto it = members.find(context.lexerString[nameId]);
+			if (it == members.end()) {
+				return false;
+			}
+			for (auto id : it->second) {
+				auto member = compile.functions[id];
+				size_t skip =
+				    (member->functionFlags & FunctionFlags::FUNC_IS_STATIC) ? 0
+				                                                            : 1;
+				if (member->argSize != arguments.size() + skip) {
+					continue;
+				}
+				if (arguments.size() == 1 &&
+				    arguments[0]->kind == NodeType::CREATE_CLOSURE &&
+				    member->args[skip] != DefaultClass::functionClassId) {
+					continue;
+				}
+				return true;
+			}
+			return false;
+		};
+		if ((nameId == lexerIdlet || nameId == lexerIdalso || nameId == lexerIdapply ||
+		     nameId == lexerIdtakeIf || nameId == lexerIdtakeUnless ||
+		     (nameId == lexerIdrun && !arguments.empty())) &&
+		    !isHiddenByMember()) {
 			if (caller->kind == NodeType::CLASS_ACCESS) {
 				static_cast<ClassAccessNode *>(caller)->throwCannotUseAsValue(in_data);
 			}
@@ -1332,6 +1363,7 @@ ExprNode *CallNode::optimize(in_func) {
 						auto getPropNode = context.getPropPool.push(
 						    line, member, contextCallClassId, caller, nameId,
 						    false, nullable, accessNullable);
+						getPropNode->castAccess = castAccess;
 						return getPropNode->optimize(in_data);
 					}
 					if (accessNullable && caller->isNullable()) {
@@ -2146,6 +2178,14 @@ ExprNode *CallNode::optimize(in_func) {
 		}
 	}
 
+	{
+		size_t i = func->functionFlags & FunctionFlags::FUNC_IS_STATIC ? 0 : 1;
+		for (auto argument : arguments) {
+			if (funcInfo->parameter->parameters[i++]->nullable)
+				acceptNull(argument);
+		}
+	}
+
 	if (funcInfo->genericData) {
 		throwError(
 		    "Function " + funcName + " expects " +
@@ -2452,6 +2492,10 @@ void CallNode::matchFunction(in_func, bool mustInferenceGenericType) {
 		argument = converted;
 	}
 
+	for (size_t k = 0; k < arguments.size(); ++k) {
+		if (inputClass[k + 1]->nullable)
+			acceptNull(arguments[k]);
+	}
 	return;
 
 err:;
@@ -2825,6 +2869,12 @@ bool CallNode::match(in_func, MatchOverload &match,
 
 void CallNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
+	if (castAccess && caller && caller->kind == NodeType::VAR &&
+	    context.jumpIfNullNode) {
+		// The variable may be null again: '?.' decides, as without the cast
+		accessNullable = true;
+		static_cast<VarNode *>(caller)->skipNullCheck = true;
+	}
 	if (funcObject) {
 		if (caller && caller->kind != NodeType::CLASS_ACCESS) {
 			caller->putBytecodes(in_data, bytecodes);
@@ -2974,6 +3024,7 @@ ExprNode *CallNode::copy(in_func) {
 	    line, tokenIndex, context.currentClassId, newCaller, nameId,
 	    std::move(newArguments), justFindStatic, nullable, accessNullable);
 	newNode->copySpanFrom(this);
+	newNode->castAccess = castAccess;
 	newNode->nameLine = nameLine;
 	newNode->nameCol = nameCol;
 	newNode->nameEndLine = nameEndLine;
@@ -2982,7 +3033,7 @@ ExprNode *CallNode::copy(in_func) {
 	newNode->classId = classId;
 	newNode->classDeclaration = classDeclaration;
 	newNode->inputGenericArguments =
-	    inputGenericArguments ? inputGenericArguments->copy(in_data) : nullptr;
+	    inputGenericArguments ? inputGenericArguments->copy(in_data, false) : nullptr;
 	newNode->isForceNonNull = isForceNonNull;
 	if (funcObject) {
 		newNode->funcObject =

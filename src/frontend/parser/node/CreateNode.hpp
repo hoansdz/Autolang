@@ -13,6 +13,16 @@
 namespace Autolang {
 
 // var val name: className = value
+// A smart cast on a member. The member declaration is shared by every instance,
+// so the cast only holds for the access path it was proved for.
+struct MemberCast {
+	std::string path;
+	ClassDeclaration *classDeclaration = nullptr;
+	ClassId classId = 0;
+	bool hasClass = false;
+	bool nullable = false;
+};
+
 struct DeclarationNode : HasClassIdNode {
 	std::optional<ClassId> contextCallClassId;
 	LexerStringId baseName;
@@ -28,6 +38,13 @@ struct DeclarationNode : HasClassIdNode {
 	bool isLateInit = false;
 	bool isCapturedByClosure = false;
 	bool hasInitialValue = true;
+	// Some assignment after the declaration can store null. A read that a smart
+	// cast proved non-null then still needs a check at run time.
+	bool assignedNullable = false;
+	// A nullable value was assigned earlier in the block being optimized
+	bool nullReassigned = false;
+	// Casts of this member that hold right now, the innermost last
+	std::vector<MemberCast> memberCasts;
 	uint32_t tokenIndex = 0;
 	ExprNode *initNode = nullptr;
 	bool isInferring = false;

@@ -93,6 +93,11 @@ ExprNode *CreateArrayNode::optimize(in_func) {
 			throwError("Cannot use expression of type 'Void' as an Array element",
 			           "Array elements must evaluate to a value, not Void/Unit.");
 		}
+		if (!genericType->nullable && isNullableElement(value)) {
+			throwError("Elements in Array must be non-null", "The "
+				           "Array element type is non-nullable. Use Array<T?> "
+				           "to allow null elements.");
+		}
 		if (value->classId == valueMustBeClassId) {
 			continue;
 		}
@@ -362,10 +367,11 @@ void CreateArrayNode::optimizeAndInferenceType(in_func) {
 			}
 		}
 	}
+	for (auto *value : values)
+		nullable = nullable || isNullableElement(value);
+	valueClassDeclaration =
+	    createElementDeclaration(in_data, valueClassDeclaration, nullable);
 	valueClassDeclaration->classId = *valueMustBeClassId;
-	if (nullable) {
-		valueClassDeclaration->nullable = true;
-	}
 	if (valueClassDeclaration->baseClassLexerStringId == 0) {
 		valueClassDeclaration->baseClassLexerStringId =
 		    context.createLexerStringIfNotExists(
@@ -381,10 +387,14 @@ void CreateArrayNode::optimizeAndInferenceType(in_func) {
 }
 
 void CreateArrayNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
+	auto classInfo = context.classInfo[classId];
+	bool nullable = !classInfo->genericTypeId.empty() &&
+	                classInfo->genericTypeId[0]->nullable;
 	for (auto *value : values) {
+		if (nullable)
+			acceptNull(value);
 		value->putBytecodes(in_data, bytecodes);
 	}
-	auto classInfo = context.classInfo[classId];
 	ClassId keyId = DefaultClass::anyClassId;
 	if (!classInfo->genericTypeId.empty()) {
 		if (classInfo->genericTypeId[0]->nullable) {

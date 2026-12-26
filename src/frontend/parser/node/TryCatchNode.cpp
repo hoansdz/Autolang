@@ -200,14 +200,18 @@ void TryCatchNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		Offset jumpToFinallyPos = bytecodes.size() - context.currentBytecodePos;
 		put_opcode_u32(bytecodes, 0);
 
+		context.tryScopes.push_back(ParserContext::TryScope::FINALLY);
 		body.putBytecodes(in_data, bytecodes);
+		context.tryScopes.pop_back();
 
 		bytecodes.emplace_back(Opcode::REMOVE_FINALLY);
 		BytecodePos startFinallyPos = bytecodes.size() - context.currentBytecodePos;
 		rewrite_opcode_u32(bytecodes.data() + context.currentBytecodePos,
 		                   jumpToFinallyPos, startFinallyPos);
 		context.mustReturnValueNode = nullptr;
+		context.tryScopes.push_back(ParserContext::TryScope::IN_FINALLY);
 		finallyBody.putBytecodes(in_data, bytecodes);
+		context.tryScopes.pop_back();
 		bytecodes.emplace_back(Opcode::END_FINALLY);
 	} else if (hasFinally && hasCatch) {
 		bytecodes.emplace_back(Opcode::ADD_FINALLY_BLOCK);
@@ -218,7 +222,10 @@ void TryCatchNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		Offset jumpToCatchPos = bytecodes.size() - context.currentBytecodePos;
 		put_opcode_u32(bytecodes, 0);
 
+		context.tryScopes.push_back(ParserContext::TryScope::FINALLY);
+		context.tryScopes.push_back(ParserContext::TryScope::CATCH);
 		body.putBytecodes(in_data, bytecodes);
+		context.tryScopes.pop_back();
 
 		bytecodes.emplace_back(Opcode::REMOVE_TRY_AND_JUMP);
 		Offset jumpToAfterCatch = bytecodes.size() - context.currentBytecodePos;
@@ -232,19 +239,24 @@ void TryCatchNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		rewrite_opcode_u32(bytecodes.data() + context.currentBytecodePos,
 		                   jumpToAfterCatch,
 		                   bytecodes.size() - context.currentBytecodePos);
+		context.tryScopes.pop_back();
 
 		bytecodes.emplace_back(Opcode::REMOVE_FINALLY);
 		BytecodePos startFinallyPos = bytecodes.size() - context.currentBytecodePos;
 		rewrite_opcode_u32(bytecodes.data() + context.currentBytecodePos,
 		                   jumpToFinallyPos, startFinallyPos);
 		context.mustReturnValueNode = nullptr;
+		context.tryScopes.push_back(ParserContext::TryScope::IN_FINALLY);
 		finallyBody.putBytecodes(in_data, bytecodes);
+		context.tryScopes.pop_back();
 		bytecodes.emplace_back(Opcode::END_FINALLY);
 	} else {
 		bytecodes.emplace_back(Opcode::ADD_TRY_BLOCK);
 		Offset jumpToCatchPos = bytecodes.size() - context.currentBytecodePos;
 		put_opcode_u32(bytecodes, 0);
+		context.tryScopes.push_back(ParserContext::TryScope::CATCH);
 		body.putBytecodes(in_data, bytecodes);
+		context.tryScopes.pop_back();
 		bytecodes.emplace_back(Opcode::REMOVE_TRY_AND_JUMP);
 		Offset jumpToNewCommand = bytecodes.size() - context.currentBytecodePos;
 		put_opcode_u32(bytecodes, 0);
@@ -277,8 +289,7 @@ ExprNode *TryCatchNode::copy(in_func) {
 	newNode->classId = classId;
 	newNode->classDeclaration = classDeclaration;
 	newNode->nullable = nullable;
-	newNode->tempExceptionVar = tempExceptionVar;
-	newNode->exceptionDeclaration = exceptionDeclaration;
+	newNode->tempExceptionVar = reflectDeclaration(in_data, tempExceptionVar);
 	newNode->body.nodes.reserve(body.nodes.size());
 	for (auto node : body.nodes) {
 		newNode->body.nodes.push_back(node->copy(in_data));
@@ -286,7 +297,8 @@ ExprNode *TryCatchNode::copy(in_func) {
 	newNode->catchClauses.reserve(catchClauses.size());
 	for (auto &clause : catchClauses) {
 		CatchClause newClause(clause.body.line);
-		newClause.exceptionDeclaration = clause.exceptionDeclaration;
+		newClause.exceptionDeclaration =
+		    reflectDeclaration(in_data, clause.exceptionDeclaration);
 		newClause.classDeclaration = clause.classDeclaration;
 		newClause.exceptionClassId = clause.exceptionClassId;
 		newClause.isCatchAll = clause.isCatchAll;

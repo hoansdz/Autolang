@@ -95,6 +95,9 @@ ExprNode *CreateMapNode::optimize(in_func) {
 			throwError("Cannot use expression of type 'Void' as a Map key",
 			           "Map keys must evaluate to a value, not Void/Unit.");
 		}
+		if (!classInfo->genericTypeId[0]->nullable && isNullableElement(key)) {
+			throwError("Keys in Map must be non-null", "The Map key type is non-nullable. Use Map<K?, V> to allow null keys.");
+		}
 		if (key->classId == keyMustBeClassId ||
 		    compile.classes[key->classId]->inheritance.get(keyMustBeClassId)) {
 			goto loadValue;
@@ -177,6 +180,9 @@ ExprNode *CreateMapNode::optimize(in_func) {
 		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
 			throwError("Cannot use expression of type 'Void' as a Map value",
 			           "Map values must evaluate to a value, not Void/Unit.");
+		}
+		if (!classInfo->genericTypeId[1]->nullable && isNullableElement(value)) {
+			throwError("Values in Map must be non-null", "The Map value type is non-nullable. Use Map<K, V?> to allow null values.");
 		}
 		if (value->classId == valueMustBeClassId ||
 		    compile.classes[value->classId]->inheritance.get(
@@ -563,6 +569,16 @@ void CreateMapNode::optimizeAndInferenceType(in_func) {
 		}
 	}
 
+	bool nullableKey = false;
+	bool nullableValue = false;
+	for (auto &[key, value] : values) {
+		nullableKey = nullableKey || isNullableElement(key);
+		nullableValue = nullableValue || isNullableElement(value);
+	}
+	keyClassDeclaration =
+	    createElementDeclaration(in_data, keyClassDeclaration, nullableKey);
+	valueClassDeclaration =
+	    createElementDeclaration(in_data, valueClassDeclaration, nullableValue);
 	keyClassDeclaration->classId = *keyMustBeClassId;
 	if (keyClassDeclaration->baseClassLexerStringId == 0) {
 		keyClassDeclaration->baseClassLexerStringId =
@@ -585,11 +601,15 @@ void CreateMapNode::optimizeAndInferenceType(in_func) {
 }
 
 void CreateMapNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
+	auto classInfo = context.classInfo[classId];
 	for (auto it = values.rbegin(); it != values.rend(); ++it) {
+		if (classInfo->genericTypeId[0]->nullable)
+			acceptNull(it->first);
+		if (classInfo->genericTypeId[1]->nullable)
+			acceptNull(it->second);
 		it->first->putBytecodes(in_data, bytecodes);
 		it->second->putBytecodes(in_data, bytecodes);
 	}
-	auto classInfo = context.classInfo[classId];
 	auto keyId = *classInfo->genericTypeId[0]->classId;
 	bytecodes.emplace_back(Opcode::CREATE_MAP_OBJECT);
 	put_opcode_u32(bytecodes, classId);

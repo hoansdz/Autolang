@@ -537,10 +537,15 @@ ExprNode *ForNode::copy(in_func) {
 			    newCollectionNode->declaration;
 		}
 	}
+	std::vector<DeclarationNode *> newTargets;
+	newTargets.reserve(destructureTargets.size());
+	for (auto *target : destructureTargets) {
+		newTargets.push_back(reflectDeclaration(in_data, target));
+	}
 	auto newNode = context.forPool.push(
 	    line, newDetach,
 	    static_cast<HasClassIdNode *>(data->copy(in_data)), newIteratorNode,
-	    newDetachValue, newCollectionNode, destructureTargets);
+	    newDetachValue, newCollectionNode, std::move(newTargets));
 	newNode->copySpanFrom(this);
 	newNode->body.nodes.reserve(body.nodes.size());
 	for (auto *node : body.nodes) {
@@ -557,6 +562,9 @@ bool ForNode::putOptimizedRangeBytecode(in_func,
 	                            ? OperatorId::OP_GREATER_EQ
 	                            : OperatorId::OP_GREATER;
 	auto right = static_cast<RangeNode *>(data)->to;
+	if (cannotReadInPlace(right)) {
+		return false;
+	}
 	switch (right->kind) {
 		case NodeType::VAR: {
 			auto rightNode = static_cast<VarNode *>(right);
@@ -849,7 +857,7 @@ void ForNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	// body
 	auto lastMustReturnValueNode = context.mustReturnValueNode;
 	context.mustReturnValueNode = nullptr;
-	body.putBytecodes(in_data, bytecodes);
+	putBody(in_data, bytecodes);
 	context.mustReturnValueNode = lastMustReturnValueNode;
 	bytecodes.emplace_back(Opcode::JUMP);
 	put_opcode_u32(bytecodes, continuePos);

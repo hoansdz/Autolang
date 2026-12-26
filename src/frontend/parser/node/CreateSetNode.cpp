@@ -96,6 +96,9 @@ ExprNode *CreateSetNode::optimize(in_func) {
 			throwError("Cannot use expression of type 'Void' as a Set element",
 			           "Set elements must evaluate to a value, not Void/Unit.");
 		}
+		if (!genericType->nullable && isNullableElement(value)) {
+			throwError("Elements in Set must be non-null", "The Set element type is non-nullable. Use Set<T?> to allow null elements.");
+		}
 		if (value->classId == valueMustBeClassId ||
 		    compile.classes[value->classId]->inheritance.get(
 		        valueMustBeClassId)) {
@@ -353,10 +356,11 @@ void CreateSetNode::optimizeAndInferenceType(in_func) {
 			}
 		}
 	}
+	for (auto *value : values)
+		nullable = nullable || isNullableElement(value);
+	valueClassDeclaration =
+	    createElementDeclaration(in_data, valueClassDeclaration, nullable);
 	valueClassDeclaration->classId = *valueMustBeClassId;
-	if (nullable) {
-		valueClassDeclaration->nullable = true;
-	}
 	if (valueClassDeclaration->baseClassLexerStringId == 0) {
 		valueClassDeclaration->baseClassLexerStringId =
 		    context.createLexerStringIfNotExists(
@@ -372,10 +376,12 @@ void CreateSetNode::optimizeAndInferenceType(in_func) {
 }
 
 void CreateSetNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
+	auto classInfo = context.classInfo[classId];
 	for (auto *value : values) {
+		if (classInfo->genericTypeId[0]->nullable)
+			acceptNull(value);
 		value->putBytecodes(in_data, bytecodes);
 	}
-	auto classInfo = context.classInfo[classId];
 	auto keyId = *classInfo->genericTypeId[0]->classId;
 	bytecodes.emplace_back(Opcode::CREATE_SET_OBJECT);
 	put_opcode_u32(bytecodes, classId);

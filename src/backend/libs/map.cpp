@@ -2,6 +2,7 @@
 #define LIBS_MAP_CPP
 
 #include "map.hpp"
+#include "backend/libs/collection_cursor.hpp"
 #include "backend/vm/ANotifier.hpp"
 #include "frontend/ACompiler.hpp"
 #include "shared/DefaultClass.hpp"
@@ -144,39 +145,43 @@ AObject *for_each(NativeFuncInData) {
 	switch (hashMapData->type) {
 		case DefaultClass::intClassId: {
 			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
 				auto keyObj = notifier.createInt(k);
 				auto value = notifier.callFunctionObject(funcObject, keyObj, v);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(value);
 			}
 			break;
 		}
 		case DefaultClass::floatClassId: {
 			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
 				auto keyObj = notifier.createFloat(k);
 				auto value = notifier.callFunctionObject(funcObject, keyObj, v);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(value);
 			}
 			break;
 		}
 		case DefaultClass::stringClassId: {
 			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
 				auto value = notifier.callFunctionObject(funcObject, k, v);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(value);
 			}
 			break;
 		}
 		default: {
 			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
 				auto value = notifier.callFunctionObject(funcObject, k, v);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(value);
 			}
 			break;
 		}
@@ -670,7 +675,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (auto &[key, value] : *map) {
+			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
 				if (isFirst) {
 					str += std::to_string(key) + ": " +
 					       DefaultFunction::to_string(notifier, value);
@@ -688,7 +693,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (auto &[key, value] : *map) {
+			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
 				if (isFirst) {
 					str += std::to_string(key) + ": " +
 					       DefaultFunction::to_string(notifier, value);
@@ -706,7 +711,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (auto &[key, value] : *map) {
+			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
 				if (isFirst) {
 					str += std::string(key->str->data) + ": " +
 					       DefaultFunction::to_string(notifier, value);
@@ -724,7 +729,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (auto &[key, value] : *map) {
+			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
 				if (isFirst) {
 					str += DefaultFunction::to_string(notifier, key) + ": " +
 					       DefaultFunction::to_string(notifier, value);
@@ -810,7 +815,7 @@ AObject *filter(NativeFuncInData) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
 			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				auto res = notifier.callFunctionObject(funcObject, keyObj, v);
@@ -828,7 +833,7 @@ AObject *filter(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
 			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				auto res = notifier.callFunctionObject(funcObject, keyObj, v);
@@ -846,7 +851,7 @@ AObject *filter(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
 			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto res = notifier.callFunctionObject(funcObject, k, v);
 				if (notifier.hasException()) return nullptr;
 				if (res == notifier.getTrueObject()) {
@@ -862,7 +867,7 @@ AObject *filter(NativeFuncInData) {
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
 			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto res = notifier.callFunctionObject(funcObject, k, v);
 				if (notifier.hasException()) return nullptr;
 				if (res == notifier.getTrueObject()) {
@@ -1124,7 +1129,11 @@ AObject *get_or_put(NativeFuncInData) {
 	if (notifier.hasException()) return nullptr;
 	AObject *setArgs[3] = {mapObj, key, newVal};
 	set(notifier, setArgs, 3);
-	return newVal;
+	if (notifier.hasException()) {
+		notifier.release(newVal);
+		return nullptr;
+	}
+	return notifier.returnOwned(newVal);
 }
 
 AObject *get_or_else(NativeFuncInData) {
@@ -1136,7 +1145,7 @@ AObject *get_or_else(NativeFuncInData) {
 	if (v && v != DefaultClass::nullObject) {
 		return v;
 	}
-	return notifier.callFunctionObject(defaultBlock);
+	return notifier.returnOwned(notifier.callFunctionObject(defaultBlock));
 }
 
 AObject *filter_keys(NativeFuncInData) {
@@ -1151,7 +1160,7 @@ AObject *filter_keys(NativeFuncInData) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
 			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				auto res = notifier.callFunctionObject(funcObject, keyObj);
@@ -1169,7 +1178,7 @@ AObject *filter_keys(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
 			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				auto res = notifier.callFunctionObject(funcObject, keyObj);
@@ -1187,7 +1196,7 @@ AObject *filter_keys(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
 			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto res = notifier.callFunctionObject(funcObject, k);
 				if (notifier.hasException()) return nullptr;
 				if (res == notifier.getTrueObject()) {
@@ -1203,7 +1212,7 @@ AObject *filter_keys(NativeFuncInData) {
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
 			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto res = notifier.callFunctionObject(funcObject, k);
 				if (notifier.hasException()) return nullptr;
 				if (res == notifier.getTrueObject()) {
@@ -1232,7 +1241,7 @@ AObject *filter_values(NativeFuncInData) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
 			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				auto res = notifier.callFunctionObject(funcObject, v);
 				if (notifier.hasException()) {
@@ -1252,7 +1261,7 @@ AObject *filter_values(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
 			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				auto res = notifier.callFunctionObject(funcObject, v);
 				if (notifier.hasException()) {
@@ -1272,7 +1281,7 @@ AObject *filter_values(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
 			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				auto res = notifier.callFunctionObject(funcObject, v);
 				if (notifier.hasException()) {
@@ -1293,7 +1302,7 @@ AObject *filter_values(NativeFuncInData) {
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
 			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				auto res = notifier.callFunctionObject(funcObject, v);
 				if (notifier.hasException()) {
@@ -1359,7 +1368,7 @@ AObject *map_values(NativeFuncInData) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
 			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				AObject *newV = nullptr;
 				if (expectsTwo) {
@@ -1385,7 +1394,7 @@ AObject *map_values(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
 			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				AObject *newV = nullptr;
 				if (expectsTwo) {
@@ -1411,7 +1420,7 @@ AObject *map_values(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
 			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				auto newV = expectsTwo ? notifier.callFunctionObject(transform, k, v)
 				                       : (expectsEntry ? callWithEntry(k, v)
@@ -1427,7 +1436,7 @@ AObject *map_values(NativeFuncInData) {
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
 			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				v->retain();
 				auto newV = expectsTwo ? notifier.callFunctionObject(transform, k, v)
 				                       : (expectsEntry ? callWithEntry(k, v)
@@ -1502,7 +1511,7 @@ AObject *map_keys(NativeFuncInData) {
 	switch (hashMapData->type) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				auto newK = expectsTwo ? notifier.callFunctionObject(transform, keyObj, v)
@@ -1517,7 +1526,7 @@ AObject *map_keys(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				auto newK = expectsTwo ? notifier.callFunctionObject(transform, keyObj, v)
@@ -1532,7 +1541,7 @@ AObject *map_keys(NativeFuncInData) {
 		}
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto newK = expectsTwo ? notifier.callFunctionObject(transform, k, v)
 				                       : (expectsEntry ? callWithEntry(k, v)
 				                                       : notifier.callFunctionObject(transform, k));
@@ -1544,7 +1553,7 @@ AObject *map_keys(NativeFuncInData) {
 		}
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto newK = expectsTwo ? notifier.callFunctionObject(transform, k, v)
 				                       : (expectsEntry ? callWithEntry(k, v)
 				                                       : notifier.callFunctionObject(transform, k));
@@ -1633,7 +1642,7 @@ AObject *map(NativeFuncInData) {
 	switch (hashMapData->type) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				auto res = doTransform(keyObj, v);
@@ -1646,7 +1655,7 @@ AObject *map(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				auto res = doTransform(keyObj, v);
@@ -1659,7 +1668,7 @@ AObject *map(NativeFuncInData) {
 		}
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto res = doTransform(k, v);
 				if (notifier.hasException()) return nullptr;
 				notifier.arrayAdd(newArr, res);
@@ -1669,7 +1678,7 @@ AObject *map(NativeFuncInData) {
 		}
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto res = doTransform(k, v);
 				if (notifier.hasException()) return nullptr;
 				notifier.arrayAdd(newArr, res);
@@ -1910,7 +1919,7 @@ AObject *any_fn(NativeFuncInData) {
 	switch (hashMapData->type) {
 		case DefaultClass::intClassId: {
 			auto m = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
@@ -1922,7 +1931,7 @@ AObject *any_fn(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto m = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
@@ -1934,7 +1943,7 @@ AObject *any_fn(NativeFuncInData) {
 		}
 		case DefaultClass::stringClassId: {
 			auto m = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				if (testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(true);
 				if (notifier.hasException()) return nullptr;
 			}
@@ -1942,7 +1951,7 @@ AObject *any_fn(NativeFuncInData) {
 		}
 		default: {
 			auto m = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				if (testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(true);
 				if (notifier.hasException()) return nullptr;
 			}
@@ -1961,7 +1970,7 @@ AObject *all_fn(NativeFuncInData) {
 	switch (hashMapData->type) {
 		case DefaultClass::intClassId: {
 			auto m = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
@@ -1973,7 +1982,7 @@ AObject *all_fn(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto m = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
@@ -1985,7 +1994,7 @@ AObject *all_fn(NativeFuncInData) {
 		}
 		case DefaultClass::stringClassId: {
 			auto m = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				if (!testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(false);
 				if (notifier.hasException()) return nullptr;
 			}
@@ -1993,7 +2002,7 @@ AObject *all_fn(NativeFuncInData) {
 		}
 		default: {
 			auto m = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
 				if (!testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(false);
 				if (notifier.hasException()) return nullptr;
 			}
@@ -2026,7 +2035,7 @@ AObject *filter_not(NativeFuncInData) {
 		case DefaultClass::intClassId: {
 			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
 			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createInt(k);
 				keyObj->retain();
 				bool match = testMapEntryPredicate(notifier, funcObject, keyObj, v, expectsTwo);
@@ -2043,7 +2052,7 @@ AObject *filter_not(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
 			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				auto keyObj = notifier.createFloat(k);
 				keyObj->retain();
 				bool match = testMapEntryPredicate(notifier, funcObject, keyObj, v, expectsTwo);
@@ -2060,7 +2069,7 @@ AObject *filter_not(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
 			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				bool match = testMapEntryPredicate(notifier, funcObject, k, v, expectsTwo);
 				if (notifier.hasException()) return nullptr;
 				if (!match) {
@@ -2075,7 +2084,7 @@ AObject *filter_not(NativeFuncInData) {
 		default: {
 			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
 			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
 				bool match = testMapEntryPredicate(notifier, funcObject, k, v, expectsTwo);
 				if (notifier.hasException()) return nullptr;
 				if (!match) {

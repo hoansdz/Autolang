@@ -217,6 +217,10 @@ enum Opcode : uint8_t {
 	FOR_STRING,
 	TO_CHAR,
 	MOD_EQUAL,
+	// "break"/"continue" leaving a block with "finally": run it, then go on
+	RUN_FINALLY,
+	// "break"/"continue" inside a "finally" body: forget why it was entered
+	DROP_FINALLY_STATE,
 };
 
 }

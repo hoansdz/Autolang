@@ -4,6 +4,7 @@
 #include "set.hpp"
 #include "array.hpp"
 #include "map.hpp"
+#include "backend/libs/collection_cursor.hpp"
 #include "backend/vm/ANotifier.hpp"
 #include "frontend/ACompiler.hpp"
 #include "shared/DefaultClass.hpp"
@@ -290,39 +291,43 @@ AObject *for_each(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
-			for (int64_t value : *set) {
+			for (int64_t value : safeEntries(notifier, args[0], *set)) {
 				auto obj = notifier.createInt(value);
 				auto v = notifier.callFunctionObject(funcObject, obj);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(v);
 			}
 			break;
 		}
 		case DefaultClass::floatClassId: {
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
-			for (double value : *set) {
+			for (double value : safeEntries(notifier, args[0], *set)) {
 				auto obj = notifier.createFloat(value);
 				auto v = notifier.callFunctionObject(funcObject, obj);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(v);
 			}
 			break;
 		}
 		case DefaultClass::stringClassId: {
 			auto set = static_cast<StringHashSet *>(unorderedSetData->data);
-			for (AObject *value : *set) {
+			for (AObject *value : safeEntries(notifier, args[0], *set)) {
 				auto v = notifier.callFunctionObject(funcObject, value);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(v);
 			}
 			break;
 		}
 		default: {
 			auto set = static_cast<ObjectHashSet *>(unorderedSetData->data);
-			for (AObject *value : *set) {
+			for (AObject *value : safeEntries(notifier, args[0], *set)) {
 				auto v = notifier.callFunctionObject(funcObject, value);
 				if (notifier.hasException())
 					return nullptr;
+				notifier.release(v);
 			}
 			break;
 		}
@@ -556,7 +561,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (int64_t value : *set) {
+			for (int64_t value : safeEntries(notifier, obj, *set)) {
 				if (isFirst) {
 					str += std::to_string(value);
 					isFirst = false;
@@ -572,7 +577,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (double value : *set) {
+			for (double value : safeEntries(notifier, obj, *set)) {
 				if (isFirst) {
 					str += std::to_string(value);
 					isFirst = false;
@@ -588,7 +593,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (AObject *value : *set) {
+			for (AObject *value : safeEntries(notifier, obj, *set)) {
 				if (isFirst) {
 					str += value->str->data;
 					isFirst = false;
@@ -604,7 +609,7 @@ std::string to_string(ANotifier &notifier, AObject *obj) {
 				return "{}";
 			}
 			bool isFirst = true;
-			for (AObject *value : *set) {
+			for (AObject *value : safeEntries(notifier, obj, *set)) {
 				if (isFirst) {
 					str += DefaultFunction::to_string(notifier, value);
 					isFirst = false;
@@ -680,7 +685,7 @@ AObject *filter(NativeFuncInData) {
 		case DefaultClass::intClassId: {
 			auto s1 = static_cast<IntHashSet *>(unorderedSetData->data);
 			auto s2 = static_cast<IntHashSet *>(newSetData->data);
-			for (int64_t val : *s1) {
+			for (int64_t val : safeEntries(notifier, args[0], *s1)) {
 				auto item = notifier.createInt(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(funcObject, item);
@@ -697,7 +702,7 @@ AObject *filter(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto s1 = static_cast<FloatHashSet *>(unorderedSetData->data);
 			auto s2 = static_cast<FloatHashSet *>(newSetData->data);
-			for (double val : *s1) {
+			for (double val : safeEntries(notifier, args[0], *s1)) {
 				auto item = notifier.createFloat(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(funcObject, item);
@@ -714,7 +719,7 @@ AObject *filter(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto s1 = static_cast<StringHashSet *>(unorderedSetData->data);
 			auto s2 = static_cast<StringHashSet *>(newSetData->data);
-			for (auto item : *s1) {
+			for (auto item : safeEntries(notifier, args[0], *s1)) {
 				auto res = notifier.callFunctionObject(funcObject, item);
 				if (notifier.hasException()) return nullptr;
 				if (res == notifier.getTrueObject()) {
@@ -729,7 +734,7 @@ AObject *filter(NativeFuncInData) {
 		default: {
 			auto s1 = static_cast<ObjectHashSet *>(unorderedSetData->data);
 			auto s2 = static_cast<ObjectHashSet *>(newSetData->data);
-			for (auto item : *s1) {
+			for (auto item : safeEntries(notifier, args[0], *s1)) {
 				auto res = notifier.callFunctionObject(funcObject, item);
 				if (notifier.hasException()) return nullptr;
 				if (res == notifier.getTrueObject()) {
@@ -765,7 +770,7 @@ AObject *map(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
-			for (int64_t val : *set) {
+			for (int64_t val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createInt(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(funcObject, item);
@@ -778,7 +783,7 @@ AObject *map(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
-			for (double val : *set) {
+			for (double val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createFloat(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(funcObject, item);
@@ -791,7 +796,7 @@ AObject *map(NativeFuncInData) {
 		}
 		default: {
 			auto set = static_cast<ObjectHashSet *>(unorderedSetData->data);
-			for (auto item : *set) {
+			for (auto item : safeEntries(notifier, args[0], *set)) {
 				auto res = notifier.callFunctionObject(funcObject, item);
 				if (notifier.hasException()) return nullptr;
 				notifier.arrayAdd(newArr, res);
@@ -918,7 +923,7 @@ AObject *any_fn(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
-			for (int64_t val : *set) {
+			for (int64_t val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createInt(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(func, item);
@@ -932,7 +937,7 @@ AObject *any_fn(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
-			for (double val : *set) {
+			for (double val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createFloat(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(func, item);
@@ -946,7 +951,7 @@ AObject *any_fn(NativeFuncInData) {
 		}
 		default: {
 			auto set = static_cast<ObjectHashSet *>(unorderedSetData->data);
-			for (auto item : *set) {
+			for (auto item : safeEntries(notifier, args[0], *set)) {
 				auto res = notifier.callFunctionObject(func, item);
 				if (notifier.hasException()) return nullptr;
 				bool ok = (res == notifier.getTrueObject());
@@ -965,7 +970,7 @@ AObject *all_fn(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
-			for (int64_t val : *set) {
+			for (int64_t val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createInt(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(func, item);
@@ -979,7 +984,7 @@ AObject *all_fn(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
-			for (double val : *set) {
+			for (double val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createFloat(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(func, item);
@@ -993,7 +998,7 @@ AObject *all_fn(NativeFuncInData) {
 		}
 		default: {
 			auto set = static_cast<ObjectHashSet *>(unorderedSetData->data);
-			for (auto item : *set) {
+			for (auto item : safeEntries(notifier, args[0], *set)) {
 				auto res = notifier.callFunctionObject(func, item);
 				if (notifier.hasException()) return nullptr;
 				bool ok = (res == notifier.getTrueObject());
@@ -1012,7 +1017,7 @@ AObject *none_fn(NativeFuncInData) {
 	switch (unorderedSetData->type) {
 		case DefaultClass::intClassId: {
 			auto set = static_cast<IntHashSet *>(unorderedSetData->data);
-			for (int64_t val : *set) {
+			for (int64_t val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createInt(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(func, item);
@@ -1026,7 +1031,7 @@ AObject *none_fn(NativeFuncInData) {
 		}
 		case DefaultClass::floatClassId: {
 			auto set = static_cast<FloatHashSet *>(unorderedSetData->data);
-			for (double val : *set) {
+			for (double val : safeEntries(notifier, args[0], *set)) {
 				auto item = notifier.createFloat(val);
 				item->retain();
 				auto res = notifier.callFunctionObject(func, item);
@@ -1040,7 +1045,7 @@ AObject *none_fn(NativeFuncInData) {
 		}
 		default: {
 			auto set = static_cast<ObjectHashSet *>(unorderedSetData->data);
-			for (auto item : *set) {
+			for (auto item : safeEntries(notifier, args[0], *set)) {
 				auto res = notifier.callFunctionObject(func, item);
 				if (notifier.hasException()) return nullptr;
 				bool ok = (res == notifier.getTrueObject());

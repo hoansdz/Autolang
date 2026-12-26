@@ -86,7 +86,19 @@ ExprNode *NullCoalescingNode::resolve(in_func) {
 	// Unknown case are treated as nullable at resolve time
 	// Example: in `if (a != null) { a ?? b }`, a is still considered nullable
 	// in resolve.
-	if (!left->isNullable()) {
+	// Block-like expressions only learn it in optimize, from their branches.
+	bool isKnown = left->kind != NodeType::IF && left->kind != NodeType::WHEN &&
+	               left->kind != NodeType::TRY_CATCH &&
+	               left->kind != NodeType::NULL_COALESCING &&
+	               left->kind != NodeType::BLOCK;
+	// A nullable variable that is only smart cast here can hold null again
+	// after a later assignment: optimize decides.
+	if (left->kind == NodeType::VAR) {
+		auto var = static_cast<VarNode *>(left);
+		isKnown = var->isForceNonNull || !var->declaration ||
+		          !var->declaration->declaredNullable;
+	}
+	if (isKnown && !left->isNullable()) {
 		if (right && right->kind == NodeType::CLASS_ACCESS) {
 			right->optimize(in_data);
 		}
@@ -110,6 +122,15 @@ ExprNode *NullCoalescingNode::optimize(in_func) {
 	};
 
 	left = static_cast<HasClassIdNode *>(left->optimize(in_data));
+	if (left->kind == NodeType::VAR) {
+		auto var = static_cast<VarNode *>(left);
+		if (isDeclaredNullableVar(var) || var->needsNullCheck())
+			var->nullable = true;
+	}
+	// The value of a branch can be such a variable too
+	bool leftNullable = left->isNullable();
+	if (left->kind != NodeType::VAR && acceptNull(left))
+		leftNullable = true;
 
 	ClassId emptyCollBase = getUntypedEmptyCollectionBase(right);
 	if (emptyCollBase != DefaultClass::nullClassId) {
@@ -134,7 +155,7 @@ ExprNode *NullCoalescingNode::optimize(in_func) {
 	}
 
 	right = static_cast<HasClassIdNode *>(right->optimize(in_data));
-	if (!left->isNullable()) {
+	if (!leftNullable) {
 		warning(in_data, "Right expression won't never be used");
 	} else {
 		if (left->classId == DefaultClass::nullClassId) {
@@ -187,7 +208,7 @@ ExprNode *NullCoalescingNode::optimize(in_func) {
 		classId = commonId;
 		classDeclaration = ExprNode::getOrCreateClassDeclaration(in_data, commonId, line, rightEndsEarly ? false : right->isNullable());
 	}
-	nullable = rightEndsEarly ? false : right->isNullable();
+	nullable = leftNullable && !rightEndsEarly && right->isNullable();
 	if (!classDeclaration && classId != DefaultClass::nullClassId &&
 	    classId != DefaultClass::voidClassId) {
 		classDeclaration = ExprNode::getOrCreateClassDeclaration(
@@ -210,7 +231,8 @@ void NullCoalescingNode::putBytecodes(in_func,
 	}
 	auto lastJumpIfNullNode = context.jumpIfNullNode;
 	context.jumpIfNullNode = this;
-	if (left->kind == NodeType::OPTIONAL_ACCESS) {
+	if (left->kind == NodeType::OPTIONAL_ACCESS &&
+	    !static_cast<OptionalAccessNode *>(left)->isForceNonNull) {
 		static_cast<OptionalAccessNode *>(left)->value->putBytecodes(in_data,
 		                                                             bytecodes);
 	} else {
@@ -267,7 +289,8 @@ void NullCoalescingNode::rewrite(in_func, uint8_t *bytecodes) {
 	}
 	auto lastJumpIfNullNode = context.jumpIfNullNode;
 	context.jumpIfNullNode = this;
-	if (left->kind == NodeType::OPTIONAL_ACCESS) {
+	if (left->kind == NodeType::OPTIONAL_ACCESS &&
+	    !static_cast<OptionalAccessNode *>(left)->isForceNonNull) {
 		static_cast<OptionalAccessNode *>(left)->value->rewrite(in_data,
 		                                                        bytecodes);
 	} else {

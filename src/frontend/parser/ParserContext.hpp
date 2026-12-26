@@ -328,11 +328,18 @@ struct ParserContext {
 	// Be used when put bytecodes with break or continue
 	uint32_t continuePos = 0;
 	uint32_t breakPos = 0;
+	// Try blocks around the code being emitted, outermost first. "break" and
+	// "continue" leave the ones opened after loopTryScope.
+	enum class TryScope : uint8_t { CATCH, FINALLY, IN_FINALLY };
+	std::vector<TryScope> tryScopes;
+	size_t loopTryScope = 0;
 	uint32_t currentBytecodePos = 0;
 	size_t currentTokenPos = 0;
 	size_t currentOpcodeIndex = 0;
 	JumpIfNullNode *jumpIfNullNode = nullptr;
 	HasClassIdNode *mustReturnValueNode = nullptr;
+	// Variables that hold null in the block being optimized (NullReassignScope)
+	std::vector<DeclarationNode *> nullReassigned;
 
 	struct SaveMustReturnValueNode {
 		ParserContext &context;

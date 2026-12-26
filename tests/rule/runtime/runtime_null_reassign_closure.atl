@@ -1,0 +1,10 @@
+class A(var x: Int = 1, var n: A? = null) {}
+fun f(): Void {
+	var p: A? = A()
+	val c = { p = null }
+	if (p != null) {
+		c()
+		println(p.x)
+	}
+}
+f()

@@ -187,6 +187,21 @@ ExprNode *SetNode::resolve(in_func) {
 	return this;
 }
 
+// Remembers whether the variable holds null after 'variable = value'
+static void markNullReassign(in_func, HasClassIdNode *detach, bool isNullable) {
+	if (detach->kind != NodeType::VAR)
+		return;
+	auto varNode = static_cast<VarNode *>(detach);
+	auto declaration = varNode->declaration;
+	if (!declaration || varNode->isInitDeclaration)
+		return;
+	declaration->nullReassigned = isNullable;
+	if (!isNullable)
+		return;
+	declaration->assignedNullable = true;
+	context.nullReassigned.push_back(declaration);
+}
+
 ExprNode *SetNode::optimize(in_func) {
 	// Detach has nullClassId because it was not evaluated
 	detach = static_cast<HasClassIdNode *>(detach->optimize(in_data));
@@ -592,6 +607,7 @@ ExprNode *SetNode::optimize(in_func) {
 				node->declaration->nullable = true;
 				node->nullable = true;
 				detach->setNullable(true);
+				markNullReassign(in_data, detach, true);
 				return this;
 			}
 			break;
@@ -620,6 +636,8 @@ ExprNode *SetNode::optimize(in_func) {
 	changedValue:;
 		switch (value->kind) {
 			case NodeType::OPTIONAL_ACCESS: {
+				if (static_cast<OptionalAccessNode *>(value)->isForceNonNull)
+					break;
 				value = static_cast<OptionalAccessNode *>(value)->value;
 				goto changedValue;
 			}
@@ -691,6 +709,18 @@ ExprNode *SetNode::optimize(in_func) {
 			           "'", "Target variable is non-nullable. Unwrap assigned "
 			           "value using '!' or declare target as nullable.");
 		}
+	}
+
+	if (op == Lexer::TokenType::EQUAL) {
+		bool valueNullable = value->isNullable();
+		if (detachAllowsNullable && detachDecl && acceptNull(value))
+			detachDecl->assignedNullable = true;
+		markNullReassign(in_data, detach, valueNullable);
+	} else if (detach->classId == DefaultClass::stringClassId &&
+	           (value->classId == DefaultClass::stringClassId ||
+	            value->classId == DefaultClass::intClassId ||
+	            value->classId == DefaultClass::floatClassId)) {
+		acceptNull(value);
 	}
 
 	if (detachDecl && value->isNullable()) {
@@ -1051,6 +1081,9 @@ void SetNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			switch (value->kind) {
 				case NodeType::VAR: {
 					auto valueNode = static_cast<VarNode *>(value);
+					if (valueNode->needsNullCheck() || valueNode->isBoxed()) {
+						break;
+					}
 					if (detachNode->declaration->isGlobal) {
 						if (valueNode->cloneable) {
 							bytecodes.emplace_back(

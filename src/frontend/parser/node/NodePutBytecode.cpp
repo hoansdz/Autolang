@@ -9,6 +9,19 @@
 namespace Autolang {
 
 void SkipNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
+	for (size_t i = context.tryScopes.size(); i > context.loopTryScope; --i) {
+		switch (context.tryScopes[i - 1]) {
+			case ParserContext::TryScope::CATCH:
+				bytecodes.emplace_back(Opcode::REMOVE_TRY);
+				break;
+			case ParserContext::TryScope::FINALLY:
+				bytecodes.emplace_back(Opcode::RUN_FINALLY);
+				break;
+			case ParserContext::TryScope::IN_FINALLY:
+				bytecodes.emplace_back(Opcode::DROP_FINALLY_STATE);
+				break;
+		}
+	}
 	bytecodes.emplace_back(Opcode::JUMP);
 	jumpBytePos = bytecodes.size() - context.currentBytecodePos;
 	put_opcode_u32(bytecodes, 0);
@@ -43,9 +56,16 @@ void CanBreakContinueNode::rewrite(in_func, uint8_t *bytecodes) {
 	context.breakPos = lastBreakPos;
 }
 
+void CanBreakContinueNode::putBody(in_func, std::vector<uint8_t> &bytecodes) {
+	size_t lastLoopTryScope = context.loopTryScope;
+	context.loopTryScope = context.tryScopes.size();
+	body.putBytecodes(in_data, bytecodes);
+	context.loopTryScope = lastLoopTryScope;
+}
+
 void WhileNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
-	continuePos = bytecodes.size() - context.currentBytecodePos;
+	BytecodePos startPos = bytecodes.size() - context.currentBytecodePos;
 
 	if (condition->kind == NodeType::CONST_VAL) {
 		// Is bool because optimize forbiddened others
@@ -53,9 +73,13 @@ void WhileNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			warning(in_data, "While command won't never be called here");
 			return;
 		}
-		body.putBytecodes(in_data, bytecodes);
+		putBody(in_data, bytecodes);
+		continuePos = step.nodes.empty()
+		                  ? startPos
+		                  : bytecodes.size() - context.currentBytecodePos;
+		step.putBytecodes(in_data, bytecodes);
 		bytecodes.emplace_back(Opcode::JUMP);
-		put_opcode_u32(bytecodes, continuePos);
+		put_opcode_u32(bytecodes, startPos);
 		breakPos = bytecodes.size() - context.currentBytecodePos;
 		return;
 	}
@@ -64,9 +88,13 @@ void WhileNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	bytecodes.emplace_back(Opcode::JUMP_IF_FALSE);
 	size_t jumpIfFalseByte = bytecodes.size() - context.currentBytecodePos;
 	put_opcode_u32(bytecodes, 0);
-	body.putBytecodes(in_data, bytecodes);
+	putBody(in_data, bytecodes);
+	continuePos = step.nodes.empty()
+	                  ? startPos
+	                  : bytecodes.size() - context.currentBytecodePos;
+	step.putBytecodes(in_data, bytecodes);
 	bytecodes.emplace_back(Opcode::JUMP);
-	put_opcode_u32(bytecodes, continuePos);
+	put_opcode_u32(bytecodes, startPos);
 	rewrite_opcode_u32(bytecodes.data() + context.currentBytecodePos,
 	                   jumpIfFalseByte,
 	                   bytecodes.size() - context.currentBytecodePos);
@@ -81,7 +109,7 @@ void ReturnNode::putOptimizedBytecodes(in_func, HasClassIdNode *value,
 			bytecodes.emplace_back(Opcode::RETURN);
 			return;
 		}
-		switch (value->kind) {
+		switch (cannotReadInPlace(value) ? NodeType::UNKNOW : value->kind) {
 			case NodeType::VAR: {
 				auto node = static_cast<VarNode *>(value);
 				if (node->declaration->isCapturedByClosure && !node->declaration->isGlobal) {

@@ -175,13 +175,52 @@ ClassId loadClassGenerics(in_func, std::string &name,
 	std::vector<GenDeclSnapshot> genericDeclSnapshots;
 	genericDeclSnapshots.reserve(classInfo->genericData->genericDeclarations.size());
 
+	// The arguments may be type parameters of this very template, as in
+	// `P<V, K>` inside `class P<K, V>`: read all of them before the loop
+	// below rebinds the parameters one by one
+	std::vector<ClassDeclaration *> boundArguments;
+	boundArguments.reserve(classInfo->genericData->genericDeclarations.size());
+	for (size_t i = 0; i < classInfo->genericData->genericDeclarations.size(); ++i) {
+		auto &inputClass = classDeclaration->inputClassId[i];
+		ClassId inputClassId = *inputClass->classId;
+		ClassDeclaration *newClassDeclaration;
+		if (inputClass->isGeneric) {
+			newClassDeclaration = context.classDeclarationAllocator.push();
+			newClassDeclaration->classId = inputClassId;
+			newClassDeclaration->nullable = inputClass->nullable;
+			newClassDeclaration->line =
+			    classInfo->genericData->genericDeclarations[i]->line;
+			newClassDeclaration->isGeneric = true;
+			if (inputClass->baseClassLexerStringId != 0) {
+				newClassDeclaration->baseClassLexerStringId = inputClass->baseClassLexerStringId;
+			} else {
+				ClassId nameClassId = (compile.classes[inputClassId]->genericBaseClassId != 0)
+				    ? compile.classes[inputClassId]->genericBaseClassId
+				    : inputClassId;
+				newClassDeclaration->baseClassLexerStringId = context.createLexerStringIfNotExists(
+				    compile.classes[nameClassId]->getName(compile));
+			}
+			if (!inputClass->inputClassId.empty()) {
+				newClassDeclaration->inputClassId.reserve(
+				    inputClass->inputClassId.size());
+				for (auto classDeclaration : inputClass->inputClassId) {
+					newClassDeclaration->inputClassId.push_back(
+					    classDeclaration ? classDeclaration->copy(in_data, false) : nullptr);
+				}
+			}
+		} else {
+			newClassDeclaration = inputClass;
+		}
+		boundArguments.push_back(newClassDeclaration);
+	}
+
 	for (size_t i = 0; i < classInfo->genericData->genericDeclarations.size();
 	     ++i) {
 		auto &genericDeclaration =
 		    classInfo->genericData->genericDeclarations[i];
-		auto &inputClass = classDeclaration->inputClassId[i];
+		auto *newClassDeclaration = boundArguments[i];
 
-		ClassId inputClassId = *inputClass->classId;
+		ClassId inputClassId = *newClassDeclaration->classId;
 
 		// Save snapshot before mutating
 		GenDeclSnapshot snap;
@@ -207,35 +246,7 @@ ClassId loadClassGenerics(in_func, std::string &name,
 		}
 		// Change generics type
 		genericDeclaration->classId = inputClassId;
-		genericDeclaration->nullable = inputClass->nullable;
-		ClassDeclaration *newClassDeclaration;
-		if (inputClass->isGeneric) {
-			newClassDeclaration = context.classDeclarationAllocator.push();
-			newClassDeclaration->classId = inputClassId;
-			newClassDeclaration->nullable = inputClass->nullable;
-			newClassDeclaration->line = genericDeclaration->line;
-			newClassDeclaration->isGeneric = true;
-			if (inputClass->baseClassLexerStringId != 0) {
-				newClassDeclaration->baseClassLexerStringId = inputClass->baseClassLexerStringId;
-			} else {
-				ClassId nameClassId = (compile.classes[inputClassId]->genericBaseClassId != 0)
-				    ? compile.classes[inputClassId]->genericBaseClassId
-				    : inputClassId;
-				newClassDeclaration->baseClassLexerStringId = context.createLexerStringIfNotExists(
-				    compile.classes[nameClassId]->getName(compile));
-			}
-			if (!inputClass->inputClassId.empty()) {
-				newClassDeclaration->inputClassId.reserve(
-				    inputClass->inputClassId.size());
-				for (auto classDeclaration : inputClass->inputClassId) {
-					newClassDeclaration->inputClassId.push_back(
-					    classDeclaration ? classDeclaration->copy(in_data, false) : nullptr);
-				}
-			}
-		} else {
-			newClassDeclaration = inputClass;
-		}
-
+		genericDeclaration->nullable = newClassDeclaration->nullable;
 		genericTypeId.push_back(newClassDeclaration);
 
 		if (genericDeclaration->condition) {
@@ -264,7 +275,7 @@ ClassId loadClassGenerics(in_func, std::string &name,
 			classDeclaration->classId = inputClassId;
 			classDeclaration->inputClassId = newClassDeclaration->inputClassId;
 			if (classDeclaration->mustInference) {
-				classDeclaration->nullable = inputClass->nullable;
+				classDeclaration->nullable = newClassDeclaration->nullable;
 				// classDeclaration->mustInference = false;
 			}
 		}

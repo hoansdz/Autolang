@@ -128,20 +128,12 @@ void DestructureNode::rewrite(in_func, uint8_t *bytecodes) {
 }
 
 ExprNode *DestructureNode::copy(in_func) {
-	auto funcInfo = context.getCurrentFunctionInfo(in_data);
 	SmallVector<DeclarationNode *, 8> newTargets;
 	newTargets.reserve(targets.size());
-	for (auto *t : targets) {
-		if (t && funcInfo && funcInfo->reflectDeclarationMap.count(t)) {
-			newTargets.push_back(funcInfo->reflectDeclarationMap[t]);
-		} else {
-			newTargets.push_back(t);
-		}
+	for (auto *target : targets) {
+		newTargets.push_back(reflectDeclaration(in_data, target));
 	}
-	DeclarationNode *newTempDecl = tempDecl;
-	if (tempDecl && funcInfo && funcInfo->reflectDeclarationMap.count(tempDecl)) {
-		newTempDecl = funcInfo->reflectDeclarationMap[tempDecl];
-	}
+	DeclarationNode *newTempDecl = reflectDeclaration(in_data, tempDecl);
 	auto *newNode = context.destructurePool.push(
 	    line, static_cast<HasClassIdNode *>(sourceExpr->copy(in_data)), newTargets, newTempDecl);
 	newNode->copySpanFrom(this);

@@ -1,0 +1,62 @@
+class CapturedPoint(var n: Int, var on: Bool) {
+	var m: Int = 4
+}
+
+// A 'var' that a closure captures lives in a box: member access must go through it
+fun testCapturedObjectMembers(p: CapturedPoint): Int {
+	var v = CapturedPoint(3, true)
+	val read = { v.n }
+	val sum = { v.n + v.m }
+	val negate = {
+		val z = -v.n
+		z
+	}
+	val flip = {
+		val z = !v.on
+		z
+	}
+	val grow = {
+		v.n += 2
+		v.n
+	}
+	assert(read() == 3)
+	assert(sum() == 7)
+	assert(negate() == -3)
+	assert(!flip())
+	assert(grow() == 5)
+	assert(v.n == 5)
+	v = CapturedPoint(10, false)
+	assert(read() == 10)
+	assert(flip())
+	var steps = 0
+	for (i in 0..<v.n) {
+		steps += 1
+	}
+	assert(steps == 10)
+	assert(p.n == 7)
+	return v.n
+}
+
+assert(testCapturedObjectMembers(CapturedPoint(7, true)) == 10)
+
+fun testCapturedObjectCopy(): Int {
+	var a = CapturedPoint(3, true)
+	val b: CapturedPoint? = a
+	var d = CapturedPoint(1, true)
+	d = a
+	val read = { a.n }
+	a = CapturedPoint(9, true)
+	assert(b!.n == 3)
+	assert(d.n == 3)
+	return read()
+}
+
+assert(testCapturedObjectCopy() == 9)
+
+// The nullability of if/when on the left of '?:' comes from its branches
+fun testElvisAfterBlock(b: Bool): Int {
+	return (if (b) { 3 } else { null }) ?: 5
+}
+
+assert(testElvisAfterBlock(true) == 3)
+assert(testElvisAfterBlock(false) == 5)

@@ -21,6 +21,17 @@ ExprNode *OptionalAccessNode::resolve(in_func) {
 ExprNode *OptionalAccessNode::optimize(in_func) {
 	value = static_cast<HasClassIdNode *>(value->optimize(in_data));
 	classId = value->classId;
+	if (isForceNonNull) {
+		nullable = false;
+		classDeclaration = value->classDeclaration;
+		if (classDeclaration && classDeclaration->nullable) {
+			auto *cloned = context.classDeclarationAllocator.push();
+			*cloned = *classDeclaration;
+			cloned->nullable = false;
+			classDeclaration = cloned;
+		}
+		return this;
+	}
 	nullable = value->isNullable();
 	return this;
 }
@@ -34,6 +45,9 @@ void OptionalAccessNode::putBytecodes(in_func,
 	context.jumpIfNullNode = lastJumpIfNullNode;
 
 	jumpIfNullPos = bytecodes.size() - context.currentBytecodePos;
+	if (isForceNonNull && classId != DefaultClass::voidClassId) {
+		bytecodes.emplace_back(Opcode::CHECK_FORCE_NON_NULL);
+	}
 }
 
 void OptionalAccessNode::rewrite(in_func, uint8_t *bytecodes) {
@@ -47,6 +61,7 @@ ExprNode *OptionalAccessNode::copy(in_func) {
 	auto newNode = context.optionalAccessNodePool.push(
 	    line, static_cast<HasClassIdNode *>(value->copy(in_data)));
 	newNode->copySpanFrom(this);
+	newNode->isForceNonNull = isForceNonNull;
 	return newNode;
 }
 

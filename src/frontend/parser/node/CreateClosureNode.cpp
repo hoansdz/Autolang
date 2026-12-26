@@ -201,6 +201,10 @@ void CreateClosureNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		auto declaration = funcInfo->parameter->parameters[i];
 		declaration->id = listOffset[i];
 	}
+	// A declaration that has no generic type is shared by every instance
+	for (auto declaration : newDeclaration) {
+		declaration->id -= delta;
+	}
 	delete[] listOffset;
 }
 
@@ -326,6 +330,27 @@ ExprNode *CreateClosureNode::copy(in_func) {
 		    static_cast<HasClassIdNode *>(object->copy(in_data)));
 	}
 	auto newParam = parameter->copy(in_data);
+	// The copied body reads its declarations through reflectDeclarationMap, the
+	// parameters (captured variables included) and the locals of the closure
+	// must be those same declarations
+	auto &reflectMap =
+	    context.getCurrentFunctionInfo(in_data)->reflectDeclarationMap;
+	auto reflect = [&](DeclarationNode *declaration,
+	                   DeclarationNode *copied) -> DeclarationNode * {
+		auto it = reflectMap.find(declaration);
+		if (it != reflectMap.end() && it->second) {
+			return it->second;
+		}
+		if (!copied || copied == declaration) {
+			copied = static_cast<DeclarationNode *>(declaration->copy(in_data));
+		}
+		reflectMap[declaration] = copied;
+		return copied;
+	};
+	for (size_t i = 0; i < parameter->parameters.size(); ++i) {
+		newParam->parameters[i] =
+		    reflect(parameter->parameters[i], newParam->parameters[i]);
+	}
 	auto *newNode =
 	    context.createClosurePool.push(line, newParam);
 	newNode->copySpanFrom(this);
@@ -357,7 +382,10 @@ ExprNode *CreateClosureNode::copy(in_func) {
 	}
 	newNode->declarationCount = declarationCount;
 	newNode->maxDeclaration = maxDeclaration;
-	newNode->newDeclaration = newDeclaration;
+	newNode->newDeclaration.reserve(newDeclaration.size());
+	for (auto *declaration : newDeclaration) {
+		newNode->newDeclaration.push_back(reflect(declaration, nullptr));
+	}
 	newNode->parameterCountFirstTime = parameterCountFirstTime;
 	newNode->canImplicitIt = canImplicitIt;
 	if (declarationThis) {

@@ -1,0 +1,33 @@
+class LoopBox(val n: Int) {
+}
+
+fun changeInLoop() {
+    val s = setOf(1, 2, 3, 4)
+    var sum = 0
+    for (x in s) {
+        s.remove(x)
+        sum += x
+    }
+    assert(sum == 10, "every element visited once")
+    assert(s.size() == 0, "every element removed")
+
+    val m = mapOf("a" to LoopBox(7))
+    for (k, v in m) {
+        m.clear()
+        for (i in 1..200) {
+            m["k${i}"] = LoopBox(i)
+        }
+        assert(k == "a", "key stays alive")
+        assert(v.n == 7, "value stays alive")
+    }
+    assert(m.size() == 200, "added entries are not visited")
+
+    var calls = 0
+    m.forEach({ |k, v|
+        m.clear()
+        calls += 1
+    })
+    assert(calls == 1, "removed entries are skipped")
+    assert(["b", "a"].maxOf({ |x| "k" + x }) == "kb", "maxOf with String")
+}
+changeInLoop()

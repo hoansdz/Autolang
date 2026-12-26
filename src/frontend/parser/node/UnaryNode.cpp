@@ -375,7 +375,7 @@ template <Opcode normal, Opcode local, Opcode global, Opcode local_member,
           Opcode global_member>
 void UnaryNode::putOptimizedBytecodes(in_func,
                                       std::vector<uint8_t> &bytecodes) {
-	switch (value->kind) {
+	switch (cannotReadInPlace(value) ? NodeType::UNKNOW : value->kind) {
 		case NodeType::VAR: {
 			auto node = static_cast<VarNode *>(value);
 			if (node->declaration->isCapturedByClosure && !node->declaration->isGlobal) {

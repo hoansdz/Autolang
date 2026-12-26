@@ -98,6 +98,9 @@ class AVM {
 
 	void initGlobalVariables();
 	AObject **globalVariables = nullptr;
+	inline AObject **loopVariable(bool isGlobal, uint32_t index) {
+		return isGlobal ? &globalVariables[index] : &stackAllocator[index];
+	}
 	void *pointerVariable = nullptr;
 	ClassId pointerClassId = 0;
 	void setGlobalVariables(uint32_t i, AObject *object);

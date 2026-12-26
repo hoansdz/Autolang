@@ -1,0 +1,2 @@
+fun <T> id(v: T): Int { return v }
+println(id<Int?>(null))

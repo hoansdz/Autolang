@@ -2,6 +2,7 @@
 #define AVM_RUN_SWITCH_CPP
 
 #include "backend/libs/array.hpp"
+#include "backend/libs/collection_cursor.hpp"
 #include "backend/libs/map.hpp"
 #include "backend/libs/set.hpp"
 #include "backend/vm/AVM.hpp"
@@ -451,6 +452,9 @@ resumeCallFrame:;
 			pointerClassId = 0;
 			auto handler = data.allHandlers.back();
 			data.allHandlers.pop_back();
+			while (stack.getSize() > handler.stackSize) {
+				data.manager.release(stack.pop());
+			}
 			if (handler.type == HandlerEntry::CATCH) {
 				currentCallFrame->i = handler.targetPos;
 			} else {
@@ -669,7 +673,7 @@ resumeCallFrame:;
 					data.manager.release(*container);
 					*container = nullptr;
 					uint32_t newIndex = ++(*iterator)->i;
-					if (list->array->size == newIndex) {
+					if (list->array->size <= newIndex) {
 						data.manager.release(*iterator);
 						*iterator = nullptr;
 						data.manager.release(list);
@@ -731,687 +735,46 @@ resumeCallFrame:;
 					break;
 				}
 				case Autolang::Opcode::FOR_SET: {
-					auto setObject = stack.pop();
-					auto unorderedSetData =
-					    static_cast<Autolang::Libs::set::AUnorderedSet *>(
-					        setObject->data->data);
-					bool isGlobal = bytecodes[i++] == Opcode::STORE_GLOBAL;
-					AObject **iterator;
-					AObject **container;
-					if (isGlobal) {
-						container = &globalVariables[get_u32(bytecodes, i)];
-						iterator = &globalVariables[get_u32(bytecodes, i)];
+					auto collection = stack.pop();
+					const bool isGlobal = bytecodes[i++] == Opcode::STORE_GLOBAL;
+					AObject **key = loopVariable(isGlobal, get_u32(bytecodes, i));
+					AObject **iterator = loopVariable(isGlobal, get_u32(bytecodes, i));
+					if (Libs::stepCollectionLoop(*notifier, collection, false,
+					                             iterator, key, nullptr)) {
+						i += 4;
 					} else {
-						container = &stackAllocator[get_u32(bytecodes, i)];
-						iterator = &stackAllocator[get_u32(bytecodes, i)];
+						i = get_u32(bytecodes, i);
 					}
-
-					switch (unorderedSetData->type) {
-						case DefaultClass::intClassId: {
-							auto set =
-							    static_cast<Autolang::Libs::set::IntHashSet *>(
-							        unorderedSetData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (set->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto it = new Autolang::Libs::set::IntHashSet::
-								    iterator(set->begin());
-								*iterator = notifier->createNativeData(
-								    setObject->type, it,
-								    [](ANotifier &notifier,
-								       void *unorderedSetData) -> void {
-									    delete static_cast<
-									        Autolang::Libs::set::IntHashSet::
-									            iterator *>(unorderedSetData);
-								    });
-								(*iterator)->retain();
-								*container = notifier->createInt(**it);
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::set::IntHashSet::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == set->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = notifier->createInt(*it);
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-
-						case DefaultClass::floatClassId: {
-							auto set = static_cast<
-							    Autolang::Libs::set::FloatHashSet *>(
-							    unorderedSetData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (set->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto it = new Autolang::Libs::set::
-								    FloatHashSet::iterator(set->begin());
-								*iterator = notifier->createNativeData(
-								    setObject->type, it,
-								    [](ANotifier &notifier,
-								       void *unorderedSetData) -> void {
-									    delete static_cast<
-									        Autolang::Libs::set::FloatHashSet::
-									            iterator *>(unorderedSetData);
-								    });
-								(*iterator)->retain();
-								*container = notifier->createFloat(**it);
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::set::FloatHashSet::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == set->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = notifier->createFloat(*it);
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-
-						case DefaultClass::stringClassId: {
-							auto set = static_cast<
-							    Autolang::Libs::set::StringHashSet *>(
-							    unorderedSetData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (set->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto it = new Autolang::Libs::set::
-								    StringHashSet::iterator(set->begin());
-								*iterator = notifier->createNativeData(
-								    setObject->type, it,
-								    [](ANotifier &notifier,
-								       void *unorderedSetData) -> void {
-									    delete static_cast<
-									        Autolang::Libs::set::StringHashSet::
-									            iterator *>(unorderedSetData);
-								    });
-								(*iterator)->retain();
-								*container = **it;
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::set::StringHashSet::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == set->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = *it;
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-
-						default: {
-							auto set = static_cast<
-							    Autolang::Libs::set::ObjectHashSet *>(
-							    unorderedSetData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (set->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto it = new Autolang::Libs::set::
-								    ObjectHashSet::iterator(set->begin());
-								*iterator = notifier->createNativeData(
-								    setObject->type, it,
-								    [](ANotifier &notifier,
-								       void *unorderedSetData) -> void {
-									    delete static_cast<
-									        Autolang::Libs::set::ObjectHashSet::
-									            iterator *>(unorderedSetData);
-								    });
-								(*iterator)->retain();
-								*container = **it;
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::set::ObjectHashSet::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == set->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = *it;
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-					}
-					data.manager.release(setObject);
+					data.manager.release(collection);
 					break;
 				}
 				case Autolang::Opcode::FOR_MAP_KEY: {
-					auto mapObject = stack.pop();
-					auto hashMapData =
-					    static_cast<Autolang::Libs::map::AHashMap *>(
-					        mapObject->data->data);
-					bool isGlobal = bytecodes[i++] == Opcode::STORE_GLOBAL;
-					AObject **container;
-					AObject **iterator;
-					if (isGlobal) {
-						container = &globalVariables[get_u32(bytecodes, i)];
-						iterator = &globalVariables[get_u32(bytecodes, i)];
+					auto collection = stack.pop();
+					const bool isGlobal = bytecodes[i++] == Opcode::STORE_GLOBAL;
+					AObject **key = loopVariable(isGlobal, get_u32(bytecodes, i));
+					AObject **iterator = loopVariable(isGlobal, get_u32(bytecodes, i));
+					if (Libs::stepCollectionLoop(*notifier, collection, true,
+					                             iterator, key, nullptr)) {
+						i += 4;
 					} else {
-						container = &stackAllocator[get_u32(bytecodes, i)];
-						iterator = &stackAllocator[get_u32(bytecodes, i)];
+						i = get_u32(bytecodes, i);
 					}
-
-					switch (hashMapData->type) {
-						case DefaultClass::intClassId: {
-							auto map =
-							    static_cast<Autolang::Libs::map::IntHashMap *>(
-							        hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr =
-								    new Autolang::Libs::map::IntHashMap::
-								        iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::IntHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*container = notifier->createInt((*itPtr)->first);
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::IntHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = notifier->createInt(it->first);
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-
-						case DefaultClass::floatClassId: {
-							auto map = static_cast<
-							    Autolang::Libs::map::FloatHashMap *>(
-							    hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr = new Autolang::Libs::map::
-								    FloatHashMap::iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::FloatHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*container = notifier->createFloat((*itPtr)->first);
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::FloatHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = notifier->createFloat(it->first);
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-
-						case DefaultClass::stringClassId: {
-							auto map = static_cast<
-							    Autolang::Libs::map::StringHashMap *>(
-							    hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr = new Autolang::Libs::map::
-								    StringHashMap::iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::StringHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*container = (*itPtr)->first;
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::StringHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = it->first;
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-
-						default: {
-							auto map = static_cast<
-							    Autolang::Libs::map::ObjectHashMap *>(
-							    hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*container != nullptr) {
-									data.manager.release(*container);
-									*container = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr = new Autolang::Libs::map::
-								    ObjectHashMap::iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::ObjectHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*container = (*itPtr)->first;
-								(*container)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::ObjectHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*container);
-							*container = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*container = it->first;
-							(*container)->retain();
-							i += 4;
-							break;
-						}
-					}
-					data.manager.release(mapObject);
+					data.manager.release(collection);
 					break;
 				}
 				case Autolang::Opcode::FOR_MAP_KEY_VALUE: {
-					auto mapObject = stack.pop();
-					auto hashMapData =
-					    static_cast<Autolang::Libs::map::AHashMap *>(
-					        mapObject->data->data);
-					bool isGlobal = bytecodes[i++] == Opcode::STORE_GLOBAL;
-					AObject **keyContainer;
-					AObject **valContainer;
-					AObject **iterator;
-					if (isGlobal) {
-						keyContainer = &globalVariables[get_u32(bytecodes, i)];
-						valContainer = &globalVariables[get_u32(bytecodes, i)];
-						iterator = &globalVariables[get_u32(bytecodes, i)];
+					auto collection = stack.pop();
+					const bool isGlobal = bytecodes[i++] == Opcode::STORE_GLOBAL;
+					AObject **key = loopVariable(isGlobal, get_u32(bytecodes, i));
+					AObject **value = loopVariable(isGlobal, get_u32(bytecodes, i));
+					AObject **iterator = loopVariable(isGlobal, get_u32(bytecodes, i));
+					if (Libs::stepCollectionLoop(*notifier, collection, true,
+					                             iterator, key, value)) {
+						i += 4;
 					} else {
-						keyContainer = &stackAllocator[get_u32(bytecodes, i)];
-						valContainer = &stackAllocator[get_u32(bytecodes, i)];
-						iterator = &stackAllocator[get_u32(bytecodes, i)];
+						i = get_u32(bytecodes, i);
 					}
-
-					auto getValObj = [&](AObject *value) -> AObject * {
-						if (!value)
-							return DefaultClass::nullObject;
-						switch (value->type) {
-							case DefaultClass::intClassId:
-								return notifier->createInt(value->i);
-							case DefaultClass::floatClassId:
-								return notifier->createFloat(value->f);
-							default:
-								return value;
-						}
-					};
-
-					switch (hashMapData->type) {
-						case DefaultClass::intClassId: {
-							auto map =
-							    static_cast<Autolang::Libs::map::IntHashMap *>(
-							        hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*keyContainer != nullptr) {
-									data.manager.release(*keyContainer);
-									*keyContainer = nullptr;
-								}
-								if (*valContainer != nullptr) {
-									data.manager.release(*valContainer);
-									*valContainer = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr =
-								    new Autolang::Libs::map::IntHashMap::
-								        iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::IntHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*keyContainer =
-								    notifier->createInt((*itPtr)->first);
-								(*keyContainer)->retain();
-								*valContainer = getValObj((*itPtr)->second);
-								(*valContainer)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::IntHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*keyContainer);
-							*keyContainer = nullptr;
-							data.manager.release(*valContainer);
-							*valContainer = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*keyContainer = notifier->createInt(it->first);
-							(*keyContainer)->retain();
-							*valContainer = getValObj(it->second);
-							(*valContainer)->retain();
-							i += 4;
-							break;
-						}
-
-						case DefaultClass::floatClassId: {
-							auto map = static_cast<
-							    Autolang::Libs::map::FloatHashMap *>(
-							    hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*keyContainer != nullptr) {
-									data.manager.release(*keyContainer);
-									*keyContainer = nullptr;
-								}
-								if (*valContainer != nullptr) {
-									data.manager.release(*valContainer);
-									*valContainer = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr = new Autolang::Libs::map::
-								    FloatHashMap::iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::FloatHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*keyContainer =
-								    notifier->createFloat((*itPtr)->first);
-								(*keyContainer)->retain();
-								*valContainer = getValObj((*itPtr)->second);
-								(*valContainer)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::FloatHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*keyContainer);
-							*keyContainer = nullptr;
-							data.manager.release(*valContainer);
-							*valContainer = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*keyContainer = notifier->createFloat(it->first);
-							(*keyContainer)->retain();
-							*valContainer = getValObj(it->second);
-							(*valContainer)->retain();
-							i += 4;
-							break;
-						}
-
-						case DefaultClass::stringClassId: {
-							auto map = static_cast<
-							    Autolang::Libs::map::StringHashMap *>(
-							    hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*keyContainer != nullptr) {
-									data.manager.release(*keyContainer);
-									*keyContainer = nullptr;
-								}
-								if (*valContainer != nullptr) {
-									data.manager.release(*valContainer);
-									*valContainer = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr = new Autolang::Libs::map::
-								    StringHashMap::iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::StringHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*keyContainer = (*itPtr)->first;
-								(*keyContainer)->retain();
-								*valContainer = getValObj((*itPtr)->second);
-								(*valContainer)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::StringHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*keyContainer);
-							*keyContainer = nullptr;
-							data.manager.release(*valContainer);
-							*valContainer = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*keyContainer = it->first;
-							(*keyContainer)->retain();
-							*valContainer = getValObj(it->second);
-							(*valContainer)->retain();
-							i += 4;
-							break;
-						}
-
-						default: {
-							auto map = static_cast<
-							    Autolang::Libs::map::ObjectHashMap *>(
-							    hashMapData->data);
-							if (*iterator == DefaultClass::nullObject) {
-								if (*keyContainer != nullptr) {
-									data.manager.release(*keyContainer);
-									*keyContainer = nullptr;
-								}
-								if (*valContainer != nullptr) {
-									data.manager.release(*valContainer);
-									*valContainer = nullptr;
-								}
-								if (map->empty()) {
-									i = get_u32(bytecodes, i);
-									break;
-								}
-								auto itPtr = new Autolang::Libs::map::
-								    ObjectHashMap::iterator(map->begin());
-								*iterator = notifier->createNativeData(
-								    mapObject->type, itPtr,
-								    [](ANotifier &notifier,
-								       void *data) -> void {
-									    delete static_cast<
-									        Autolang::Libs::map::ObjectHashMap::
-									            iterator *>(data);
-								    });
-								(*iterator)->retain();
-								*keyContainer = (*itPtr)->first;
-								(*keyContainer)->retain();
-								*valContainer = getValObj((*itPtr)->second);
-								(*valContainer)->retain();
-								i += 4;
-								break;
-							}
-							auto &it = *static_cast<
-							    Autolang::Libs::map::ObjectHashMap::iterator *>(
-							    (*iterator)->data->data);
-							++it;
-							data.manager.release(*keyContainer);
-							*keyContainer = nullptr;
-							data.manager.release(*valContainer);
-							*valContainer = nullptr;
-							if (it == map->end()) {
-								data.manager.release(*iterator);
-								*iterator = nullptr;
-								i = get_u32(bytecodes, i);
-								break;
-							}
-							*keyContainer = it->first;
-							(*keyContainer)->retain();
-							*valContainer = getValObj(it->second);
-							(*valContainer)->retain();
-							i += 4;
-							break;
-						}
-					}
-					data.manager.release(mapObject);
+					data.manager.release(collection);
 					break;
 				}
 				case Autolang::Opcode::IN_RANGE: {
@@ -1547,6 +910,12 @@ resumeCallFrame:;
 						data.manager.release(obj);
 					}
 					AObject *&last = stackAllocator[get_u32(bytecodes, i)];
+					if (last && data.allHandlers.size() >
+					                currentCallFrame->handlerIndex) {
+						// A finally block still runs and can read the variable
+						stack.push(cloneIfPrimitive(notifier, last));
+						goto doneReturnFunction;
+					}
 					stack.push(last);
 					last = nullptr;
 					goto doneReturnFunction;
@@ -1607,11 +976,12 @@ resumeCallFrame:;
 					auto obj = Autolang::Libs::set::constructor(*notifier,
 					                                            classId, keyId);
 					obj->flags |= AObject::Flags::OBJ_IS_SET;
-					tempAllocateArea[0] = obj;
+					AObject *entry[2] = {obj};
 					for (; count-- > 0;) {
-						tempAllocateArea[1] = stack.pop();
-						Autolang::Libs::set::add(*notifier, tempAllocateArea,
+						entry[1] = stack.pop();
+						Autolang::Libs::set::add(*notifier, entry,
 						                         2);
+						data.manager.release(entry[1]);
 					}
 					stack.push(obj);
 					stack.top()->retain();
@@ -1624,12 +994,14 @@ resumeCallFrame:;
 					auto obj = Autolang::Libs::map::constructor(*notifier,
 					                                            classId, keyId);
 					obj->flags |= AObject::Flags::OBJ_IS_MAP;
-					tempAllocateArea[0] = obj;
+					AObject *entry[3] = {obj};
 					for (; count-- > 0;) {
-						tempAllocateArea[2] = stack.pop();
-						tempAllocateArea[1] = stack.pop();
-						Autolang::Libs::map::set(*notifier, tempAllocateArea,
+						entry[2] = stack.pop();
+						entry[1] = stack.pop();
+						Autolang::Libs::map::set(*notifier, entry,
 						                         3);
+						data.manager.release(entry[1]);
+						data.manager.release(entry[2]);
 					}
 					stack.push(obj);
 					stack.top()->retain();
@@ -1702,13 +1074,11 @@ resumeCallFrame:;
 					AObject *box = stackAllocator[pos];
 					if (box && (box->flags & AObject::Flags::OBJ_IS_BOX)) {
 						auto old = box->boxedValue;
-						box->boxedValue = obj;
-						if (obj) obj->retain();
+						box->boxedValue = obj; // takes the reference popped from the stack
 						if (old) data.manager.release(old);
 					} else {
 						stackAllocator.set(data.manager, pos, obj);
 					}
-					if (obj) notifier->release(obj);
 					break;
 				}
 					DATA_STORE_DATA(LOCAL_STORE_LOCAL, stackAllocator,
@@ -2116,7 +1486,7 @@ resumeCallFrame:;
 				}
 				case Autolang::Opcode::ADD_TRY_BLOCK: {
 					uint32_t tgt = get_u32(bytecodes, i);
-					data.allHandlers.push_back({HandlerEntry::CATCH, tgt});
+					data.allHandlers.push_back({HandlerEntry::CATCH, tgt, stack.getSize()});
 					break;
 				}
 				case Autolang::Opcode::REMOVE_TRY_AND_JUMP: {
@@ -2134,7 +1504,7 @@ resumeCallFrame:;
 				}
 				case Autolang::Opcode::ADD_FINALLY_BLOCK: {
 					uint32_t tgt = get_u32(bytecodes, i);
-					data.allHandlers.push_back({HandlerEntry::FINALLY, tgt});
+					data.allHandlers.push_back({HandlerEntry::FINALLY, tgt, stack.getSize()});
 					break;
 				}
 				case Autolang::Opcode::REMOVE_FINALLY: {
@@ -2145,12 +1515,35 @@ resumeCallFrame:;
 					    {FinallyState::NORMAL, nullptr});
 					break;
 				}
+				case Autolang::Opcode::RUN_FINALLY: {
+					assert(data.allHandlers.size() >
+					       currentCallFrame->handlerIndex);
+					uint32_t finallyPos = data.allHandlers.back().targetPos;
+					data.allHandlers.pop_back();
+					data.allFinallyStates.push_back(
+					    {FinallyState::RESUME, nullptr,
+					     static_cast<uint32_t>(i)});
+					i = finallyPos;
+					break;
+				}
+				case Autolang::Opcode::DROP_FINALLY_STATE: {
+					assert(!data.allFinallyStates.empty());
+					auto dropped = data.allFinallyStates.back().savedObj;
+					data.allFinallyStates.pop_back();
+					if (dropped) {
+						data.manager.release(dropped);
+					}
+					break;
+				}
 				case Autolang::Opcode::END_FINALLY: {
 					assert(!data.allFinallyStates.empty());
 					auto finState = data.allFinallyStates.back();
 					data.allFinallyStates.pop_back();
 					switch (finState.reason) {
 						case FinallyState::NORMAL:
+							break;
+						case FinallyState::RESUME:
+							i = finState.resumePos;
 							break;
 						case FinallyState::RETURN_VALUE:
 							stack.push(finState.savedObj);
@@ -2208,6 +1601,8 @@ resumeCallFrame:;
 					break;
 				}
 				case Autolang::Opcode::TO_FLOAT: {
+					if (stack.top() == Autolang::DefaultClass::nullObject)
+						break;
 					if (!operate<Autolang::DefaultFunction::to_float, 1>())
 						goto resumeCallFrame;
 					break;
@@ -2839,6 +2234,8 @@ resumeCallFrame:;
 					break;
 				}
 				case Autolang::Opcode::INT_TO_FLOAT: {
+					if (stack.top() == Autolang::DefaultClass::nullObject)
+						break;
 					AObject *obj = stack.pop();
 					auto newObj = data.manager.createFloatObject(
 					    static_cast<double>(obj->i));
@@ -2848,6 +2245,8 @@ resumeCallFrame:;
 					break;
 				}
 				case Autolang::Opcode::BOOL_TO_INT: {
+					if (stack.top() == Autolang::DefaultClass::nullObject)
+						break;
 					AObject *obj = stack.pop();
 					auto newObj = data.manager.createIntObject(
 					    static_cast<double>(obj->b));
@@ -2856,6 +2255,8 @@ resumeCallFrame:;
 					break;
 				}
 				case Autolang::Opcode::BOOL_TO_FLOAT: {
+					if (stack.top() == Autolang::DefaultClass::nullObject)
+						break;
 					AObject *obj = stack.pop();
 					auto newObj = data.manager.createFloatObject(
 					    static_cast<double>(obj->b));

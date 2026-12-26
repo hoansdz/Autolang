@@ -23,6 +23,8 @@
 @import("./basic/functional.atl")
 @import("./basic/position.atl")
 @import("./basic/closures.atl")
+@import("./basic/captured_object.atl")
+@import("./basic/change_in_loop.atl")
 @import("./basic/closure_mutate.atl")
 @import("./basic/closure_inference.atl")
 @import("./basic/raw_string.atl")

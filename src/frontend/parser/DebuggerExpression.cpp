@@ -504,9 +504,35 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				break;
 			}
 			case Lexer::TokenType::EXMARK: {
-				node->setNullable(false);
-				if (node->isNullableNode()) {
-					static_cast<NullableNode *>(node)->isForceNonNull = true;
+				if (token->line != endLine)
+					goto ret;
+				if (!(context.mode->flags &
+				      LibraryFlags::ALLOW_NON_NULL_ASSERTION)) {
+					throw ParserError(*token,
+					                  "Non-null assertion operator '!' is "
+					                  "disabled (enable 'allowNonNullAssertion' "
+					                  "option to use it)");
+				}
+				switch (node->kind) {
+					case NodeType::VAR:
+					case NodeType::UNKNOW:
+					case NodeType::GET_PROP:
+					case NodeType::CALL:
+						node->setNullable(false);
+						static_cast<NullableNode *>(node)->isForceNonNull = true;
+						break;
+					case NodeType::OPTIONAL_ACCESS:
+						static_cast<NullableNode *>(node)->isForceNonNull = true;
+						break;
+					default: {
+						// Any other expression, such as (a ?: b)! or (if ..)!
+						auto optNode =
+						    context.optionalAccessNodePool.push(firstLine, node);
+						optNode->copySpanFrom(node);
+						optNode->isForceNonNull = true;
+						node = optNode;
+						break;
+					}
 				}
 				while (
 				    nextTokenSameLine(&token, context.tokens, i, token->line) &&
@@ -597,6 +623,8 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 							gp->memberEndLine = token->endLine ? token->endLine : token->line;
 							gp->memberEndCol = token->endCol ? token->endCol : (token->col + 1);
 						}
+						static_cast<GetPropNode *>(node)->isForceNonNull =
+						    static_cast<NullableNode *>(temp)->isForceNonNull;
 						ExprNode::deleteNode(temp);
 						break;
 					}
@@ -616,6 +644,8 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 							gp->memberEndLine = token->endLine ? token->endLine : token->line;
 							gp->memberEndCol = token->endCol ? token->endCol : (token->col + 1);
 						}
+						static_cast<GetPropNode *>(node)->isForceNonNull =
+						    static_cast<NullableNode *>(temp)->isForceNonNull;
 						ExprNode::deleteNode(temp);
 						break;
 					}
@@ -734,6 +764,9 @@ ret:
 	if (addOptionalNode) {
 		auto optNode = context.optionalAccessNodePool.push(firstLine, node);
 		optNode->copySpanFrom(node);
+		// The '!' that ends a?.b! is about the whole chain
+		optNode->isForceNonNull = node->isNullableNode() &&
+		                          static_cast<NullableNode *>(node)->isForceNonNull;
 		return optNode;
 	}
 	return node;
@@ -1044,6 +1077,11 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			return callNode;
 		}
 		case Lexer::TokenType::LPAREN: {
+			// Like the postfix calls in parsePrimary: '(' on the next line starts
+			// a new statement. "${a}" also begins with this token.
+			if (token->line != identifier->line) {
+				break;
+			}
 			uint32_t firstLine = token->line;
 			std::vector<LexerStringId> argumentNames;
 			auto arguments = loadListArgument(in_data, i, &argumentNames);
