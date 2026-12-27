@@ -19,6 +19,8 @@ ExprNode *VarNode::resolve(in_func) {
 }
 
 ExprNode *VarNode::optimize(in_func) {
+	if (isThisBeforeSuper(in_data, this))
+		throwThisBeforeSuper(in_data, this);
 	// std::cerr << "loaded " << declaration->getName(compile) << " "
 	//           << compile.classes[declaration->classId]->getName(compile) <<
 	//           "\n";
@@ -111,6 +113,22 @@ bool isDeclaredNullableVar(HasClassIdNode *node) {
 	return !var->isForceNonNull && var->declaration &&
 	       var->declaration->declaredNullable &&
 	       (!var->declaration->isVal || var->declaration->assignedNullable);
+}
+
+bool isThisBeforeSuper(in_func, HasClassIdNode *node) {
+	return context.superArgumentOf && node->kind == NodeType::VAR &&
+	       static_cast<VarNode *>(node)->declaration ==
+	           context.classInfo[*context.superArgumentOf]->declarationThis;
+}
+
+void throwThisBeforeSuper(in_func, ExprNode *node) {
+	auto clazz = compile.classes[*context.superArgumentOf];
+	node->throwError(
+	    "Cannot use 'this' or members inherited from '" +
+	        compile.classes[clazz->parentId]->getName(compile) +
+	        "' in the arguments of super(...)",
+	    "The parent part of the object does not exist until super(...) "
+	    "returns. Pass constructor parameters instead.");
 }
 
 bool isNullableElement(HasClassIdNode *node) {

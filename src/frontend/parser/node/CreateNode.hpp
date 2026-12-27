@@ -41,6 +41,8 @@ struct DeclarationNode : HasClassIdNode {
 	// Some assignment after the declaration can store null. A read that a smart
 	// cast proved non-null then still needs a check at run time.
 	bool assignedNullable = false;
+	bool reassigned = false;
+	bool isLoopBinding = false;
 	// A nullable value was assigned earlier in the block being optimized
 	bool nullReassigned = false;
 	// Casts of this member that hold right now, the innermost last

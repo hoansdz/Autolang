@@ -1,0 +1,64 @@
+class EarlyReturnBase() {
+    fun label() = "base"
+}
+
+class EarlyReturnChild extends EarlyReturnBase {
+    constructor() { super() }
+    fun label() = "child"
+}
+
+fun <T> earlyReturnGeneric(t: T): T {
+    val choose = { p: Int ->
+        if (p == 1) { return t }
+        t
+    }
+    return choose(1)
+}
+
+fun closureEarlyReturn() {
+    val pick = { p: Int ->
+        if (p == 1) { return EarlyReturnChild() }
+        EarlyReturnBase()
+    }
+    assert(pick(0).label() == "base" && pick(1).label() == "child", "common base")
+    assert(earlyReturnGeneric<Int>(3) == 3, "generic Int")
+    assert(earlyReturnGeneric<String>("ok") == "ok", "generic String")
+
+    val first = { p: Int ->
+        for (x in [1, 2]) {
+            return x
+        }
+        7
+    }
+    assert(first(0) == 1, "return exits the loop and closure")
+
+    val widen = { p: Int ->
+        if (p > 1) { return p }
+        0.5
+    }
+    val reverse = { p: Int ->
+        if (p > 1) { return 0.5 }
+        p
+    }
+    assert(widen(3) / 2 == 1.5, "early Int widens")
+    assert(reverse(1) / 2 == 0.5, "last Int widens")
+
+    val maybe = { p: Int ->
+        if (p > 1) { return null }
+        "b"
+    }
+    assert(maybe(2) == null && maybe(0) == "b", "nullable result")
+
+    val outer = { p: Int ->
+        if (p < 0) { return "negative" }
+        val inner = { x: Int ->
+            while (x > 0) { return p }
+            0
+        }
+        if (inner(1) == 3) { return "three" }
+        "other"
+    }
+    assert(outer(-1) == "negative" && outer(3) == "three", "nested return")
+}
+
+closureEarlyReturn()

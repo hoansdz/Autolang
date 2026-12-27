@@ -73,6 +73,7 @@ void WhileNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			warning(in_data, "While command won't never be called here");
 			return;
 		}
+		ParserContext::SaveMustReturnValueNode mustReturnGuard(context);
 		putBody(in_data, bytecodes);
 		continuePos = step.nodes.empty()
 		                  ? startPos
@@ -88,6 +89,7 @@ void WhileNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	bytecodes.emplace_back(Opcode::JUMP_IF_FALSE);
 	size_t jumpIfFalseByte = bytecodes.size() - context.currentBytecodePos;
 	put_opcode_u32(bytecodes, 0);
+	ParserContext::SaveMustReturnValueNode mustReturnGuard(context);
 	putBody(in_data, bytecodes);
 	continuePos = step.nodes.empty()
 	                  ? startPos

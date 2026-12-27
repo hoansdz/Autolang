@@ -216,7 +216,6 @@ bool AVM::callFunction(CallFrame *&currentCallFrame, Function *currentFunction,
 	currentCallFrame->fromStackAllocator =
 	    stackAllocator.getTop() + currentFunction->maxDeclaration;
 	currentCallFrame->exception = nullptr;
-	currentCallFrame->startStackCount = stack.getSize();
 	currentCallFrame->handlerIndex = data.allHandlers.size();
 	currentCallFrame->savedPointerVariable = pointerVariable;
 	currentCallFrame->savedPointerClassId = pointerClassId;
@@ -253,6 +252,8 @@ bool AVM::callFunction(CallFrame *&currentCallFrame, Function *currentFunction,
 		}
 	}
 
+	// Arguments are no longer on the stack: a return drops everything above this
+	currentCallFrame->startStackCount = stack.getSize();
 	stackAllocator.ensure(currentCallFrame->func->maxDeclaration);
 
 	notifier->callFrame = currentCallFrame;
@@ -383,7 +384,6 @@ bool AVM::callFunctionObject(AObject *obj) {
 	currentCallFrame->fromStackAllocator = fromStackAllocator;
 	currentCallFrame->exception = nullptr;
 	currentCallFrame->func = funcObj->function;
-	currentCallFrame->startStackCount = stack.getSize();
 	currentCallFrame->handlerIndex = data.allHandlers.size();
 	currentCallFrame->savedPointerVariable = pointerVariable;
 	currentCallFrame->savedPointerClassId = pointerClassId;
@@ -396,6 +396,8 @@ bool AVM::callFunctionObject(AObject *obj) {
 	for (uint32_t i = argumentCount; i-- > funcObj->size;) {
 		stackAllocator[i] = stack.pop();
 	}
+	// Arguments are no longer on the stack: a return drops everything above this
+	currentCallFrame->startStackCount = stack.getSize();
 	for (uint32_t i = 0; i < funcObj->size; ++i) {
 		auto object = funcObj->args[i];
 		stackAllocator[i] = object;
@@ -417,7 +419,6 @@ bool AVM::callFunction(Function *currentFunction) {
 	    stackAllocator.getTop() + currentFunction->maxDeclaration;
 	currentCallFrame->exception = nullptr;
 	currentCallFrame->func = currentFunction;
-	currentCallFrame->startStackCount = stack.getSize();
 	currentCallFrame->handlerIndex = data.allHandlers.size();
 	currentCallFrame->savedPointerVariable = pointerVariable;
 	currentCallFrame->savedPointerClassId = pointerClassId;
@@ -432,6 +433,8 @@ bool AVM::callFunction(Function *currentFunction) {
 	for (uint32_t i = argumentCount; i-- > 0;) {
 		stackAllocator[i] = stack.pop();
 	}
+	// Arguments are no longer on the stack: a return drops everything above this
+	currentCallFrame->startStackCount = stack.getSize();
 
 	return callFunction(currentCallFrame, argumentCount);
 }

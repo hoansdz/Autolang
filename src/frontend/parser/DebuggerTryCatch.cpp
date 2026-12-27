@@ -97,12 +97,7 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 			    "Expected body to open with '{' after 'catch' but not found", ""
 			    "Open the catch block with '{' after catch (...)");
 		}
-		auto funcInfo = context.getCurrentFunctionInfo(in_data);
-		if (context.currentClosureNode) {
-			context.currentClosureNode->scopes.emplace_back();
-		} else {
-			funcInfo->scopes.emplace_back();
-		}
+		context.pushScope(in_data);
 		auto declarationNode = context.makeDeclarationNode(
 		    in_data, excTok.line, baseName, name, clause.classDeclaration, true,
 		    context.currentFunctionId == context.mainFunctionId &&
@@ -115,17 +110,11 @@ TryCatchNode *loadTryCatch(in_func, size_t &i, bool mustReturnValue) {
 		if (context.currentClosureNode) {
 			context.currentClosureNode->scopes.back()[baseName] = declarationNode;
 		} else {
-			funcInfo->scopes.back()[baseName] = declarationNode;
+			context.getCurrentFunctionInfo(in_data)->scopes.back()[baseName] = declarationNode;
 		}
 		clause.exceptionDeclaration = declarationNode;
 		loadBody<false>(in_data, clause.body.nodes, i, false, &clause.body);
-		if (context.currentClosureNode) {
-			context.currentClosureNode->declarationCount -=
-			    context.currentClosureNode->scopes.back().size();
-			context.currentClosureNode->scopes.pop();
-		} else {
-			funcInfo->popBackScope();
-		}
+		context.popScope(in_data);
 		node->catchClauses.push_back(std::move(clause));
 		if (!nextToken(&token, context.tokens, i)) {
 			token = nullptr;

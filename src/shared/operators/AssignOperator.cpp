@@ -4,6 +4,7 @@
 #include "backend/vm/AVM.hpp"
 #include "shared/DefaultClass.hpp"
 #include "shared/default_functions/ConversionFunctions.hpp"
+#include "shared/IntDivision.hpp"
 #include <cmath>
 
 namespace Autolang {
@@ -538,7 +539,7 @@ AObject *divide_eq(NativeFuncInData) {
 					case Autolang::DefaultClass::intClassId:
 						if (obj2->i == 0)
 							goto divideByZero;
-						assignIntSlot(notifier, obj1, ptr, obj1->i / obj2->i);
+						assignIntSlot(notifier, obj1, ptr, divideInt(obj1->i, obj2->i));
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
 						if (obj2->f == 0)
@@ -589,7 +590,7 @@ AObject *divide_eq(NativeFuncInData) {
 				case Autolang::DefaultClass::intClassId:
 					if (obj2->i == 0)
 						goto divideByZero;
-					obj1->i /= obj2->i;
+					obj1->i = divideInt(obj1->i, obj2->i);
 					return nullptr;
 				case Autolang::DefaultClass::floatClassId:
 					if (obj2->f == 0)
@@ -660,7 +661,7 @@ AObject *mod_eq(NativeFuncInData) {
 					case Autolang::DefaultClass::intClassId:
 						if (obj2->i == 0)
 							goto divideByZero;
-						assignIntSlot(notifier, obj1, ptr, obj1->i % obj2->i);
+						assignIntSlot(notifier, obj1, ptr, remainderInt(obj1->i, obj2->i));
 						return nullptr;
 					case Autolang::DefaultClass::floatClassId:
 						if (obj2->f == 0)
@@ -712,7 +713,7 @@ AObject *mod_eq(NativeFuncInData) {
 				case Autolang::DefaultClass::intClassId:
 					if (obj2->i == 0)
 						goto divideByZero;
-					obj1->i %= obj2->i;
+					obj1->i = remainderInt(obj1->i, obj2->i);
 					return nullptr;
 				case Autolang::DefaultClass::floatClassId:
 					if (obj2->f == 0)

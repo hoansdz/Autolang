@@ -73,10 +73,14 @@ main_cpp = os.path.join(BASE_DIR, "release/pybind11/main.cpp").replace("\\", "/"
 src_dir  = os.path.join(BASE_DIR, "src").replace("\\", "/")
 
 source_files = [main_cpp]
+# Files included by the sources: without them setuptools skips the build when only a header changed
+header_files = []
 for root, _, files in os.walk(src_dir):
     for f in files:
         if f.endswith(".cpp") and not f.startswith("AVM_run_"):
             source_files.append(os.path.join(root, f).replace("\\", "/"))
+        elif f.endswith((".hpp", ".h", ".cpp")):
+            header_files.append(os.path.join(root, f).replace("\\", "/"))
 
 include_dirs = [
     src_dir,
@@ -122,6 +126,7 @@ ext_modules = [
     Pybind11Extension(
         "autolang",
         source_files,
+        depends=header_files,
         include_dirs=include_dirs,
         extra_compile_args=extra_compile_args,
         extra_objects=extra_objects,

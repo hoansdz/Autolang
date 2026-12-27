@@ -3,6 +3,7 @@
 #include "backend/vm/AVM.hpp"
 #include "shared/DefaultClass.hpp"
 #include "shared/default_functions/ConversionFunctions.hpp"
+#include "shared/IntDivision.hpp"
 #include <cmath>
 
 namespace Autolang {
@@ -257,7 +258,7 @@ AObject *divide(NativeFuncInData) {
 				case Autolang::DefaultClass::intClassId: {
 					if (obj2->i == 0)
 						goto divideByZero;
-					return notifier.createInt((obj1->i) / (obj2->i));
+					return notifier.createInt(divideInt(obj1->i, obj2->i));
 				}
 				case Autolang::DefaultClass::floatClassId: {
 					if (obj2->f == 0)
@@ -343,7 +344,7 @@ AObject *mod(NativeFuncInData) {
 				case Autolang::DefaultClass::intClassId: {
 					if (obj2->i == 0)
 						goto divideByZero;
-					return notifier.createInt((obj1->i) % (obj2->i));
+					return notifier.createInt(remainderInt(obj1->i, obj2->i));
 				}
 				case Autolang::DefaultClass::floatClassId: {
 					if (obj2->f == 0)

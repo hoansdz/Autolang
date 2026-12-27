@@ -55,11 +55,32 @@ enum class VarBranchStatus {
 	EXITS_EARLY
 };
 
+bool alwaysExits(const ExprNode *node) {
+	if (!node) return false;
+	switch (node->kind) {
+		case NodeType::RET:
+		case NodeType::THROW:
+		case NodeType::SKIP:
+			return true;
+		case NodeType::BLOCK: {
+			auto &nodes = static_cast<const BlockNode *>(node)->nodes;
+			return !nodes.empty() && alwaysExits(nodes.back());
+		}
+		case NodeType::IF: {
+			auto *ifNode = static_cast<const IfNode *>(node);
+			return ifNode->ifFalse && alwaysExits(&ifNode->ifTrue) && alwaysExits(ifNode->ifFalse);
+		}
+		case NodeType::WHEN:
+			return alwaysExits(static_cast<const WhenNode *>(node)->ifNode);
+		default:
+			return false;
+	}
+}
+
 template <typename Container>
 static VarBranchStatus analyzeVarInBranch(in_func, const Container &nodes, const AccessTarget &targetDecl, bool typesKnown) {
 	if (nodes.empty() || !nodes.back()) return VarBranchStatus::UNMODIFIED;
-	auto lastKind = nodes.back()->kind;
-	if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
+	if (alwaysExits(nodes.back())) {
 		return VarBranchStatus::EXITS_EARLY;
 	}
 	for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
@@ -123,15 +144,30 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 		}
 	}
 
+	// "when" is a chain of if statements
+	if (node->kind == NodeType::WHEN) {
+		node = static_cast<WhenNode *>(node)->ifNode;
+		if (!node) return;
+	}
+
+	// Without a break, a loop ends only when its condition is false
+	if (node->kind == NodeType::WHILE) {
+		auto *loop = static_cast<WhileNode *>(node);
+		if (loop->hasBreak) return;
+		for (auto &cast : loop->falseCasts) {
+			if (!cast.declaration || cast.targetNullable) continue;
+			cast.apply();
+			activeGuardCasts.push_back(cast);
+		}
+		return;
+	}
+
 	// If statement flow analysis
 	if (node->kind == NodeType::IF) {
 		auto ifNode = static_cast<IfNode *>(node);
 		if (!ifNode->ifFalse) {
 			bool returns = ifNode->trueBranchReturns;
-			if (!returns && !ifNode->ifTrue.nodes.empty() && ifNode->ifTrue.nodes.back()) {
-				auto lastKind = ifNode->ifTrue.nodes.back()->kind;
-				returns = (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP);
-			}
+			if (!returns) returns = alwaysExits(&ifNode->ifTrue);
 			for (auto &cast : ifNode->falseCasts) {
 				if (!cast.declaration) continue;
 				if (returns) {
@@ -147,10 +183,7 @@ static void checkAndApplyGuardCasts(in_func, ExprNode *node, SmallVector<SmartCa
 			}
 		} else if (ifNode->ifFalse) {
 			bool returns = ifNode->falseBranchReturns;
-			if (!returns && !ifNode->ifFalse->nodes.empty() && ifNode->ifFalse->nodes.back()) {
-				auto falseLastKind = ifNode->ifFalse->nodes.back()->kind;
-				returns = (falseLastKind == NodeType::RET || falseLastKind == NodeType::THROW || falseLastKind == NodeType::SKIP);
-			}
+			if (!returns) returns = alwaysExits(ifNode->ifFalse);
 			if (returns) {
 				for (auto &cast : ifNode->trueCasts) {
 					cast.apply();
@@ -709,6 +742,14 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 					parentRequiresValue = static_cast<TryCatchNode *>(context.mustReturnValueNode)->mustReturnValue;
 				} else if (context.mustReturnValueNode->kind == NodeType::CREATE_CLOSURE) {
 					auto *cn = static_cast<CreateClosureNode *>(context.mustReturnValueNode);
+					if (cn->inferReturn && tc->hasCatch) {
+						for (auto *ret : cn->inferredReturns) {
+							if (ret->value && ret->value->classId != DefaultClass::voidClassId) {
+								parentRequiresValue = true;
+								break;
+							}
+						}
+					}
 					if (cn->classDeclaration && !cn->classDeclaration->inputClassId.empty() && cn->classDeclaration->inputClassId[0]) {
 						parentRequiresValue = (cn->classDeclaration->inputClassId[0]->classId.has_value() &&
 						                       *cn->classDeclaration->inputClassId[0]->classId != DefaultClass::voidClassId &&
@@ -773,7 +814,7 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 		case NodeType::RET: {
 			auto n = static_cast<ReturnNode *>(node);
 
-			if (!context.currentClosureNode) {
+			if (!context.currentClosureNode || context.currentClosureNode->inferReturn) {
 				node = node->optimize(in_data);
 				break;
 			}
@@ -881,6 +922,36 @@ void BlockNode::loadClassNode(in_func, ExprNode *&node,
 	}
 }
 
+static bool endsWithClosureExit(ExprNode *node) {
+	if (!node) return false;
+	if (node->kind == NodeType::RET || node->isNeverReturns()) return true;
+	switch (node->kind) {
+		case NodeType::BLOCK: {
+			auto &body = static_cast<BlockNode *>(node)->nodes;
+			return !body.empty() && endsWithClosureExit(body.back());
+		}
+		case NodeType::WHILE:
+			return static_cast<WhileNode *>(node)->isEndless();
+		case NodeType::WHEN:
+			return endsWithClosureExit(static_cast<WhenNode *>(node)->ifNode);
+		case NodeType::IF: {
+			auto *branch = static_cast<IfNode *>(node);
+			return endsWithClosureExit(&branch->ifTrue) && endsWithClosureExit(branch->ifFalse);
+		}
+		case NodeType::TRY_CATCH: {
+			auto *tc = static_cast<TryCatchNode *>(node);
+			if (tc->hasFinally && endsWithClosureExit(&tc->finallyBody)) return true;
+			if (!endsWithClosureExit(&tc->body)) return false;
+			for (auto &clause : tc->catchClauses) {
+				if (!endsWithClosureExit(&clause.body)) return false;
+			}
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
 void BlockNode::loadClassAndOptimize(in_func) {
 	std::optional<ClassId> currentClassId;
 	bool nullable = false;
@@ -952,6 +1023,60 @@ void BlockNode::loadClassAndOptimize(in_func) {
 	}
 	for (auto it = activeGuardCasts.rbegin(); it != activeGuardCasts.rend(); ++it) {
 		it->restore();
+	}
+	// Explicit exits and the fallthrough expression must agree before we
+	// insert conversions. A later Float can widen every earlier Int.
+	auto *closure = context.currentClosureNode;
+	if (closure && closure->inferReturn && context.mustReturnValueNode == closure &&
+	    !closure->inferredReturns.empty()) {
+		auto *tail = nodes.empty() ? nullptr : nodes.back();
+		if (endsWithClosureExit(tail)) {
+			currentClassId.reset();
+			newClassDeclaration = nullptr;
+			nullable = false;
+		} else if ((!hasValue || !currentClassId) && !nullable) {
+			currentClassId = DefaultClass::voidClassId;
+		}
+		auto tailId = currentClassId;
+		for (auto *ret : closure->inferredReturns) {
+			auto *value = ret->value;
+			auto id = value ? value->classId : DefaultClass::voidClassId;
+			if (value && value->isNullable()) {
+				nullable = true;
+				if (value->kind == NodeType::CONST_VAL) continue;
+			}
+			if (!currentClassId) {
+				currentClassId = id;
+				if (value && value->classDeclaration && !value->classDeclaration->inputClassId.empty())
+					newClassDeclaration = value->classDeclaration;
+				continue;
+			}
+			if (*currentClassId == id) continue;
+			auto previous = *currentClassId;
+			if (previous == DefaultClass::voidClassId || id == DefaultClass::voidClassId) {
+				ret->throwError("Closure must return a value on every path", "Return a value on all paths or none.");
+			}
+			if ((previous == DefaultClass::intClassId && id == DefaultClass::floatClassId) ||
+			    (previous == DefaultClass::floatClassId && id == DefaultClass::intClassId)) {
+				currentClassId = DefaultClass::floatClassId;
+			} else if (compile.classes[previous]->inheritance.get(id)) {
+				currentClassId = id;
+			} else if (!compile.classes[id]->inheritance.get(previous)) {
+				ret->throwError("Incompatible closure return types: " +
+				    compile.classes[previous]->getName(compile) + " and " +
+				    compile.classes[id]->getName(compile), "Return compatible values on all paths.");
+			}
+			if (*currentClassId != previous) newClassDeclaration = nullptr;
+		}
+		if (currentClassId == DefaultClass::floatClassId) {
+			autoCastToFloat = tailId == DefaultClass::intClassId;
+			for (auto *ret : closure->inferredReturns) {
+				if (ret->value && ret->value->classId == DefaultClass::intClassId) {
+					ret->value = context.castPool.push(ret->value, DefaultClass::floatClassId);
+				}
+			}
+		}
+		hasValue = currentClassId && currentClassId != DefaultClass::voidClassId;
 	}
 	this->nullable = nullable;
 	this->isStatic = isStatic;
@@ -1040,7 +1165,10 @@ void BlockNode::loadClassAndOptimize(in_func) {
 			    static_cast<HasClassIdNode *>(context.mustReturnValueNode);
 			if (!currentClassId ||
 			    currentClassId == DefaultClass::voidClassId) {
-				if (nullable) {
+				// A safe call of a Void function has no value on either path
+				bool isVoidSafeCall = currentClassId && !nodes.empty() && nodes.back() &&
+				                      nodes.back()->kind == NodeType::OPTIONAL_ACCESS;
+				if (nullable && !isVoidSafeCall) {
 					throwError("Cannot infer return type for closure because "
 					           "its body is a null literal", "Specify an explicit return type or return a typed expression instead of raw 'null'.");
 				}
@@ -1102,6 +1230,15 @@ void BlockNode::loadClassAndOptimize(in_func) {
 }
 
 ExprNode *BlockNode::optimize(in_func) {
+	if (context.currentClosureNode && context.currentClosureNode->inferReturn &&
+	    context.mustReturnValueNode == context.currentClosureNode &&
+	    this != &context.functionInfo[*context.currentClosureNode->funcId]->body) {
+		auto *closure = context.currentClosureNode;
+		context.mustReturnValueNode = nullptr;
+		auto *result = optimize(in_data);
+		context.mustReturnValueNode = closure;
+		return result;
+	}
 	if (context.mustReturnValueNode) {
 		loadClassAndOptimize(in_data);
 		return this;

@@ -450,11 +450,7 @@ AObject *get_or_default(NativeFuncInData) {
 			auto map = static_cast<IntHashMap *>(hashMapData->data);
 			auto it = map->find(args[1]->i);
 			if (it == map->end()) {
-				auto defaultObject = args[2];
-				defaultObject->retain();
-				(*map)[args[1]->i] = defaultObject;
-				notifier.addManagedMemory(32);
-				return defaultObject;
+				return args[2];
 			}
 
 			return it->second;
@@ -470,11 +466,7 @@ AObject *get_or_default(NativeFuncInData) {
 			auto map = static_cast<FloatHashMap *>(hashMapData->data);
 			auto it = map->find(args[1]->f);
 			if (it == map->end()) {
-				auto defaultObject = args[2];
-				defaultObject->retain();
-				(*map)[args[1]->f] = defaultObject;
-				notifier.addManagedMemory(32);
-				return defaultObject;
+				return args[2];
 			}
 
 			return it->second;
@@ -490,12 +482,7 @@ AObject *get_or_default(NativeFuncInData) {
 			auto map = static_cast<StringHashMap *>(hashMapData->data);
 			auto it = map->find(args[1]);
 			if (it == map->end()) {
-				auto defaultObject = args[2];
-				args[1]->retain();
-				defaultObject->retain();
-				(*map)[args[1]] = defaultObject;
-				notifier.addManagedMemory(32);
-				return defaultObject;
+				return args[2];
 			}
 
 			return it->second;
@@ -505,12 +492,7 @@ AObject *get_or_default(NativeFuncInData) {
 			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
 			auto it = map->find(args[1]);
 			if (it == map->end()) {
-				auto defaultObject = args[2];
-				args[1]->retain();
-				defaultObject->retain();
-				(*map)[args[1]] = defaultObject;
-				notifier.addManagedMemory(32);
-				return defaultObject;
+				return args[2];
 			}
 
 			return it->second;

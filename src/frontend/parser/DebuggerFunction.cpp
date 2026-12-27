@@ -915,8 +915,24 @@ createFunc:;
 			auto checkHasReturn = [](auto &self, ExprNode *exprNode) -> bool {
 				if (!exprNode)
 					return false;
-				if (exprNode->kind == NodeType::RET)
+				if (exprNode->kind == NodeType::RET ||
+				    exprNode->kind == NodeType::THROW)
 					return true;
+				if (exprNode->kind == NodeType::WHEN)
+					return self(self, static_cast<WhenNode *>(exprNode)->ifNode);
+				if (exprNode->kind == NodeType::BLOCK) {
+					for (auto child : static_cast<BlockNode *>(exprNode)->nodes) {
+						if (self(self, child))
+							return true;
+					}
+					return false;
+				}
+				// Every branch must return, so an "else" is needed
+				if (exprNode->kind == NodeType::IF) {
+					auto ifNode = static_cast<IfNode *>(exprNode);
+					return ifNode->ifFalse && self(self, &ifNode->ifTrue) &&
+					       self(self, ifNode->ifFalse);
+				}
 				if (exprNode->kind == NodeType::TRY_CATCH) {
 					auto tc = static_cast<TryCatchNode *>(exprNode);
 					for (auto child : tc->body.nodes) {
@@ -941,6 +957,12 @@ createFunc:;
 				return false;
 			};
 			bool hasReturn = false;
+			if (!funcInfo->body.nodes.empty()) {
+				auto *last = funcInfo->body.nodes.back();
+				if (last && last->kind == NodeType::WHILE) {
+					hasReturn = static_cast<WhileNode *>(last)->isEndless();
+				}
+			}
 			for (size_t i = funcInfo->body.nodes.size(); i-- > 0;) {
 				if (checkHasReturn(checkHasReturn, funcInfo->body.nodes[i])) {
 					hasReturn = true;
@@ -1127,6 +1149,9 @@ createClosure:;
 		scope[declaration->baseName] = declaration;
 		if (!classDeclaration->isGeneric) {
 			if (!declaration->classDeclaration) {
+				// Reads parsed before inference must consult the final parameter
+				// type. A smart cast in the body can still narrow individual reads.
+				declaration->nullable = true;
 				if (!createClosureNode->mustInfer) {
 					createClosureNode->mustInfer = true;
 				}
@@ -1173,9 +1198,9 @@ createClosure:;
 	context.currentClosureNode = createClosureNode;
 	context.closureScopes.push_back(createClosureNode);
 	if (loadedLBrace) {
-		loadBody<true>(in_data, createClosureNode->body.nodes, i, true, &createClosureNode->body);
+		loadBody<true>(in_data, createClosureNode->body.nodes, i, false, &createClosureNode->body);
 	} else {
-		loadBody<false>(in_data, createClosureNode->body.nodes, i, true, &createClosureNode->body);
+		loadBody<false>(in_data, createClosureNode->body.nodes, i, false, &createClosureNode->body);
 		nextToken(&token, context.tokens, i);
 	}
 	if (i < context.tokens.size()) {

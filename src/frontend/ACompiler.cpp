@@ -114,7 +114,9 @@ void ACompiler::lexerTextToToken(LibraryData *library) {
 	auto &compile = vm.data;
 
 	loadSource(library);
-	library->rawData.clear();
+	// Thư viện sẵn có sống suốt đời trình biên dịch nên trả lại phần nhớ dư
+	std::string().swap(library->rawData);
+	library->lexerContext.tokens.shrink_to_fit();
 }
 
 static void reportUnclosedBracket(ParserContext &context, LibraryData *library) {
@@ -257,8 +259,7 @@ void ACompiler::loadBuiltInFunctions() {
 	}
 	parserContext.importMap.clear();
 	loadedBuiltIn = true;
-	parserContext.stdLexerString = parserContext.lexerString;
-	parserContext.stdLexerStringMap = parserContext.lexerStringMap;
+	parserContext.stdLexerStringMark = parserContext.markLexerStrings();
 	AUTOLANG_PROFILE_MARK("Compile: Built-in Stdlib Done");
 }
 
@@ -1389,8 +1390,8 @@ void ACompiler::refresh() {
 	AUTOLANG_PROFILE_MARK("Cleanup: Refresh Start");
 	requireIdle("refresh");
 	releaseProgram();
-	// ParserContext::refresh khôi phục lexerString từ stdLexerString, vốn chỉ
-	// được chụp trong loadBuiltInFunctions. Gọi refresh() trên compiler chưa
+	// ParserContext::refresh cắt bảng chuỗi về stdLexerStringMark, vốn chỉ
+	// được ghi trong loadBuiltInFunctions. Gọi refresh() trên compiler chưa
 	// nạp thư viện sẵn có sẽ xóa trắng bảng chuỗi -> nạp trước.
 	if (!loadedBuiltIn && state != CompilerState::CT_ERROR) {
 		loadBuiltInFunctions();

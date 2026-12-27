@@ -501,7 +501,12 @@ handleCollectionArray:
 			break;
 		}
 	}
-	body.optimize(in_data);
+	{
+		// The last statement of a loop body is not the value of the closure or
+		// branch around the loop
+		ParserContext::SaveMustReturnValueNode mustReturnGuard(context);
+		body.optimize(in_data);
+	}
 	return this;
 }
 
@@ -561,7 +566,8 @@ bool ForNode::putOptimizedRangeBytecode(in_func,
 	OperatorId operatorId = static_cast<RangeNode *>(data)->lessThan
 	                            ? OperatorId::OP_GREATER_EQ
 	                            : OperatorId::OP_GREATER;
-	auto right = static_cast<RangeNode *>(data)->to;
+	auto *right = static_cast<RangeNode *>(data)->to;
+	if (right->kind != NodeType::CONST_VAL) right = iteratorNode;
 	if (cannotReadInPlace(right)) {
 		return false;
 	}
@@ -663,10 +669,19 @@ void ForNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 			detach->isStore = true;
 			detach->putBytecodes(in_data, bytecodes);
 
-			// Skip
+			// Snapshot before the first comparison, including for empty ranges.
+			auto *bound = rangeNode->to;
+			if (bound->kind != NodeType::CONST_VAL) {
+				bound->putBytecodes(in_data, bytecodes);
+				bytecodes.emplace_back(Opcode::CLONE);
+				iteratorNode->isStore = true;
+				iteratorNode->putBytecodes(in_data, bytecodes);
+				iteratorNode->isStore = false;
+				bound = iteratorNode;
+			}
 			detach->isStore = false;
 			detach->putBytecodes(in_data, bytecodes);
-			rangeNode->to->putBytecodes(in_data, bytecodes);
+			bound->putBytecodes(in_data, bytecodes);
 			bytecodes.emplace_back(rangeNode->lessThan ? Opcode::LESS_THAN
 			                                           : Opcode::LESS_THAN_EQ);
 			bytecodes.emplace_back(Opcode::JUMP_IF_FALSE);
@@ -688,7 +703,7 @@ void ForNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 				// compare
 				detach->putBytecodes(in_data, bytecodes);
 				bytecodes.emplace_back(Opcode::FAST_PLUS_PLUS);
-				rangeNode->to->putBytecodes(in_data, bytecodes);
+				bound->putBytecodes(in_data, bytecodes);
 				bytecodes.emplace_back(rangeNode->lessThan
 				                           ? Opcode::LESS_THAN
 				                           : Opcode::LESS_THAN_EQ);

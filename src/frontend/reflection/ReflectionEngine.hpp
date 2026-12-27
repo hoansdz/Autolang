@@ -31,9 +31,9 @@ namespace py = pybind11;
 namespace Autolang {
 
 struct StreamSilencer {
+	std::ostringstream dummy; // phải khai báo trước: hai trường dưới dùng nó khi khởi tạo
 	std::streambuf *origCout;
 	std::streambuf *origCerr;
-	std::ostringstream dummy;
 	StreamSilencer()
 	    : origCout(std::cout.rdbuf(dummy.rdbuf())),
 	      origCerr(std::cerr.rdbuf(dummy.rdbuf())) {}
@@ -41,6 +41,19 @@ struct StreamSilencer {
 		std::cout.rdbuf(origCout);
 		std::cerr.rdbuf(origCerr);
 	}
+};
+
+// Tắt in lỗi trong phạm vi sống của đối tượng rồi trả lại lựa chọn cũ
+struct SuppressErrorOutput {
+	bool &flag;
+	bool previous;
+	explicit SuppressErrorOutput(ParserContext &context)
+	    : flag(context.suppressErrorOutput), previous(flag) {
+		flag = true;
+	}
+	~SuppressErrorOutput() { flag = previous; }
+	SuppressErrorOutput(const SuppressErrorOutput &) = delete;
+	SuppressErrorOutput &operator=(const SuppressErrorOutput &) = delete;
 };
 
 struct ScopeFunctionEntry {
@@ -1446,16 +1459,12 @@ class ReflectionEngine {
 		}
 	}
 
-	// Biên dịch code và gom chẩn đoán đã sắp theo vị trí; ok = false nếu có lỗi.
-	// Chạy song song được giữa các trình biên dịch khác nhau: không đổi hướng
-	// cout/cerr (của chung cả tiến trình) mà tắt in lỗi bằng suppressErrorOutput.
-	static std::vector<Diagnostic> collectDiagnostics(ACompiler &compiler, const std::string &code,
-	                                                  const std::string &filePath, bool &ok) {
-		compiler.parserContext.suppressErrorOutput = true;
+	// Phân tích code để hỏi thông tin. Lỗi nằm trong trạng thái của compiler;
+	// lần gọi sau tự làm mới.
+	static void analyzeCode(ACompiler &compiler, const std::string &filePath, const std::string &code) {
 		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
 			compiler.refresh();
 		}
-		compiler.parserContext.suppressErrorOutput = true;
 		compiler.shouldRefresh = true;
 		const char *virtualPath = filePath.empty() ? "input.al" : filePath.c_str();
 		compiler.loadMainSource(virtualPath, code.c_str(), 0, EMPTY_NATIVE_MAP);
@@ -1464,27 +1473,31 @@ class ReflectionEngine {
 				compiler.generateBytecodes();
 			} catch (...) {}
 		}
-		ok = !compiler.hasError() && !compiler.hasException();
-		std::stable_sort(compiler.parserContext.diagnostics.begin(),
-		                 compiler.parserContext.diagnostics.end(),
-		                 [](const auto &a, const auto &b) {
-		                     if (a.line != b.line) return a.line < b.line;
-		                     return a.col < b.col;
-		                 });
-		std::vector<Diagnostic> diagList;
-		diagList.reserve(compiler.parserContext.diagnostics.size());
-		for (const auto &diag : compiler.parserContext.diagnostics) {
-			std::string sev = diag.severity;
-			if (sev == "ERROR") sev = "error";
-			else if (sev == "WARNING") sev = "warning";
-			else if (sev == "INFO") sev = "info";
-			uint32_t el = (diag.endLine > 0) ? diag.endLine : diag.line;
-			uint32_t ec = (diag.endCol > diag.col) ? diag.endCol : (diag.col + 1);
-			diagList.push_back(NativeReflectionAdapter::makeDiagnostic(
-				diag.file, diag.line, diag.col, el, ec,
-				sev, diag.code.empty() ? classifyErrorCode(diag.message) : diag.code, diag.message, diag
-			));
+	}
+
+	// Chẩn đoán của lần phân tích vừa rồi, sắp theo vị trí và điền đủ các trường.
+	static std::vector<Diagnostic> sortedDiagnostics(ACompiler &compiler) {
+		std::vector<Diagnostic> result = compiler.parserContext.diagnostics;
+		std::stable_sort(result.begin(), result.end(), [](const Diagnostic &a, const Diagnostic &b) {
+			return (a.line != b.line) ? (a.line < b.line) : (a.col < b.col);
+		});
+		for (auto &d : result) {
+			if (d.endLine == 0) d.endLine = d.line;
+			if (d.endCol <= d.col) d.endCol = d.col + 1;
+			if (d.code.empty()) d.code = classifyErrorCode(d.message);
 		}
+		return result;
+	}
+
+	// Biên dịch code và gom chẩn đoán đã sắp theo vị trí; ok = false nếu có lỗi.
+	// Chạy song song được giữa các trình biên dịch khác nhau: không đổi hướng
+	// cout/cerr (của chung cả tiến trình) mà tắt in lỗi bằng suppressErrorOutput.
+	static std::vector<Diagnostic> collectDiagnostics(ACompiler &compiler, const std::string &code,
+	                                                  const std::string &filePath, bool &ok) {
+		SuppressErrorOutput suppressed(compiler.parserContext);
+		analyzeCode(compiler, filePath, code);
+		ok = !compiler.hasError() && !compiler.hasException();
+		std::vector<Diagnostic> diagList = sortedDiagnostics(compiler);
 		if (!ok && compiler.parserContext.diagnostics.empty()) {
 			std::string msg = compiler.parserContext.lastErrorMessage;
 			if (msg.empty() && compiler.hasException() && !compiler.getException().empty()) {
@@ -1525,6 +1538,69 @@ class ReflectionEngine {
 		return "";
 	}
 
+	// Các dòng đầu của câu đang viết dở có khối còn mở (vd. `val x = a.apply { ... }.run {`):
+	// đi ngược từ dòng mở khối qua những khối và cặp ngoặc tròn đóng ngay trên dòng đó
+	// (vd. danh sách tham số viết trên nhiều dòng).
+	static std::unordered_set<uint32_t> openStatementLines(const PartialCheckResult &result,
+	                                                       const Lexer::BlockStructure &structure) {
+		std::vector<std::pair<uint32_t, uint32_t>> spans; // (dòng đóng, dòng mở)
+		for (const auto &block : structure.closedBlocks) spans.emplace_back(block.endLine, block.line);
+		for (const auto &paren : structure.multiLineParens) spans.emplace_back(paren.endLine, paren.line);
+		std::sort(spans.rbegin(), spans.rend());
+		std::unordered_set<uint32_t> lines;
+		for (const auto &open : result.openBlocks) {
+			uint32_t line = open.line;
+			for (const auto &[endLine, startLine] : spans) {
+				if (endLine == line && startLine < line) {
+					line = startLine;
+					lines.insert(line);
+				}
+			}
+		}
+		return lines;
+	}
+
+	// Câu cuối chưa viết xong: có một phần viết tiếp hợp lệ làm mất hết lỗi còn lại.
+	// `body` là mã đang viết (hết bằng xuống dòng), `closers` là các '}' đóng khối còn mở.
+	static bool canBeContinued(ACompiler &compiler, const std::string &body, const std::string &closers,
+	                           const std::string &filePath, const std::vector<PartialDiagnostic> &pending) {
+		static const char *const continuations[] = {
+			"0\n",
+			"true\n",
+			"throw Exception(\"\")\n",
+			"else { throw Exception(\"\") }\n",
+			"catch (e) { throw e }\n",
+			"{\nthrow Exception(\"\")\n}\n",
+			"if (true) { throw Exception(\"\") } else { throw Exception(\"\") }\n",
+			"{\nthrow Exception(\"\")\n}\ncatch (e) { throw e }\n",
+			"{\n0\n}\ncatch (e) { 0 }\n",
+			"{\nelse -> throw Exception(\"\")\n}\n",
+			"{ true }\n",
+		};
+		for (const char *continuation : continuations) {
+			bool ok = false;
+			std::vector<Diagnostic> diagnostics = collectDiagnostics(compiler, body + continuation + closers, filePath, ok);
+			bool resolved = true;
+			for (const auto &d : diagnostics) {
+				if (d.severity != "error") continue;
+				// Lỗi cú pháp làm bỏ qua bước kiểm nghĩa nên không kết luận được gì
+				bool stillThere = d.code == "SYNTAX";
+				for (const auto &old : pending) {
+					// Gọi hay tên không tồn tại tại đúng dòng đó: phần viết tiếp chỉ đổi lỗi này lấy lỗi khác
+					stillThere = stillThere || (old.line == d.line && (old.message == d.message || old.code == d.code ||
+					                                                   d.code == "OVERLOAD_NOT_FOUND" ||
+					                                                   d.code == "UNRESOLVED_NAME"));
+				}
+				if (stillThere) {
+					resolved = false;
+					break;
+				}
+			}
+			if (resolved) return true;
+		}
+		return false;
+	}
+
 	// Kiểm tra mã đang viết dở: đóng giúp các khối còn mở rồi kiểm như checkScript
 	static PartialCheckResult checkPartialScript(ACompiler &compiler, const std::string &code,
 	                                             const std::string &filePath = "input.al") {
@@ -1535,10 +1611,10 @@ class ReflectionEngine {
 		compiler.shouldRefresh = true;
 		std::string text(code.c_str());
 		Lexer::BlockStructure structure;
-		bool previousSuppress = compiler.parserContext.suppressErrorOutput;
-		compiler.parserContext.suppressErrorOutput = true;
-		structure = Lexer::scanBlockStructure(&compiler.parserContext, filePath, text);
-		compiler.parserContext.suppressErrorOutput = previousSuppress;
+		{
+			SuppressErrorOutput suppressed(compiler.parserContext);
+			structure = Lexer::scanBlockStructure(&compiler.parserContext, filePath, text);
+		}
 
 		PartialCheckResult result;
 		result.reason = unfinishedKindName(structure.unfinished);
@@ -1559,16 +1635,19 @@ class ReflectionEngine {
 		}
 
 		result.state = "checked";
+		std::string closers;
 		if (!result.openBlocks.empty()) {
 			if (text.back() != '\n' && text.back() != '\r') {
 				text += '\n';
 			}
 			for (size_t i = 0; i < result.openBlocks.size(); ++i) {
-				text += "}\n";
+				closers += "}\n";
 			}
 		}
 		bool ok = false;
-		std::vector<Diagnostic> diagnostics = collectDiagnostics(compiler, text, filePath, ok);
+		std::vector<Diagnostic> diagnostics = collectDiagnostics(compiler, text + closers, filePath, ok);
+		const std::unordered_set<uint32_t> statementLines = openStatementLines(result, structure);
+		std::vector<PartialDiagnostic> pending;
 		const std::string mainFile = (filePath.empty() || filePath == "input.al") ? "" : filePath;
 		result.diagnostics.reserve(diagnostics.size());
 		for (auto &d : diagnostics) {
@@ -1579,11 +1658,28 @@ class ReflectionEngine {
 				for (const auto &block : result.openBlocks) {
 					if (block.line == partial.line) partial.provisional = true;
 				}
+				// Tên sai thì viết tiếp cũng không đúng lại được
+				if (statementLines.count(partial.line) && partial.code != "UNRESOLVED_NAME" &&
+				    partial.code != "OVERLOAD_NOT_FOUND") {
+					partial.provisional = true;
+				}
 			}
 			if (partial.severity == "error" && !partial.provisional) {
 				result.ok = false;
+				pending.push_back(partial);
 			}
 			result.diagnostics.push_back(std::move(partial));
+		}
+		if (!pending.empty()) {
+			if (text.back() != '\n' && text.back() != '\r') {
+				text += '\n';
+			}
+			if (canBeContinued(compiler, text, closers, filePath, pending)) {
+				result.state = "incomplete";
+				result.reason = "statement";
+				result.ok = true;
+				result.diagnostics.clear();
+			}
 		}
 		return result;
 	}
@@ -1592,20 +1688,8 @@ class ReflectionEngine {
 	static typename Adapter::OptionalScriptSymbols getScriptSymbols(ACompiler &compiler, const std::string &code,
 	                                                                const std::string &filePath = "input.al") {
 		StreamSilencer silencer;
-		compiler.parserContext.suppressErrorOutput = true;
-		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
-			compiler.refresh();
-		}
-		compiler.parserContext.suppressErrorOutput = true;
-		compiler.shouldRefresh = true;
-		const char *virtualPath = filePath.empty() ? "input.al" : filePath.c_str();
-		compiler.loadMainSource(virtualPath, code.c_str(), 0, EMPTY_NATIVE_MAP);
-		if (compiler.hasError() || (compiler.mainSource && compiler.mainSource->lexerContext.hasError)) {
-			return Adapter::makeNullScriptSymbols();
-		}
-		try {
-			compiler.generateBytecodes();
-		} catch (...) {}
+		SuppressErrorOutput suppressed(compiler.parserContext);
+		analyzeCode(compiler, filePath, code);
 		bool onlyMissingReturn = compiler.parserContext.onlyMissingReturnErrors &&
 		                         !compiler.hasException() &&
 		                         !(compiler.mainSource && compiler.mainSource->lexerContext.hasError);
@@ -1894,6 +1978,9 @@ class ReflectionEngine {
 		if (stack.empty()) return code;
 
 		std::string closed = code;
+		if (inLineComment && stack.back() != '{') {
+			closed += "\n"; // không để dấu đóng rơi vào chú thích cuối
+		}
 		for (auto it = stack.rbegin(); it != stack.rend(); ++it) {
 			if (*it == '{') {
 				closed += "\n}";
@@ -2436,22 +2523,12 @@ class ReflectionEngine {
 	static typename Adapter::OptionalType typeOf(ACompiler &compiler, const std::string &code,
 	                                            uint32_t line, uint32_t col) {
 		StreamSilencer silencer;
-		compiler.parserContext.suppressErrorOutput = true;
+		SuppressErrorOutput suppressed(compiler.parserContext);
 		if (code.empty()) {
 			return Adapter::makeNullType();
 		}
 		std::string processedCode = autoCloseUnclosedBrackets(code);
-		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
-			compiler.refresh();
-		}
-		compiler.parserContext.suppressErrorOutput = true;
-		compiler.shouldRefresh = true;
-		compiler.loadMainSource("input.al", processedCode.c_str(), 0, EMPTY_NATIVE_MAP);
-		if (!compiler.hasError()) {
-			try {
-				compiler.generateBytecodes();
-			} catch (...) {}
-		}
+		analyzeCode(compiler, "", processedCode);
 		if (!compiler.mainSource || compiler.mainSource->lexerContext.hasError) {
 			return Adapter::makeNullType();
 		}
@@ -2585,7 +2662,7 @@ class ReflectionEngine {
 	static typename Adapter::ListVar scopeAt(ACompiler &compiler, const std::string &code,
 	                                         uint32_t line, uint32_t col) {
 		StreamSilencer silencer;
-		compiler.parserContext.suppressErrorOutput = true;
+		SuppressErrorOutput suppressed(compiler.parserContext);
 		typename Adapter::ListVar resultList;
 		if (code.empty()) {
 			return resultList;
@@ -2593,17 +2670,7 @@ class ReflectionEngine {
 
 		std::string processedCode = autoCloseUnclosedBrackets(code);
 
-		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
-			compiler.refresh();
-		}
-		compiler.parserContext.suppressErrorOutput = true;
-		compiler.shouldRefresh = true;
-		compiler.loadMainSource("input.al", processedCode.c_str(), 0, EMPTY_NATIVE_MAP);
-		if (!compiler.hasError()) {
-			try {
-				compiler.generateBytecodes();
-			} catch (...) {}
-		}
+		analyzeCode(compiler, "", processedCode);
 		if (!compiler.mainSource || compiler.mainSource->lexerContext.hasError) {
 			return resultList;
 		}

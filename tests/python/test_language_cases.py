@@ -935,20 +935,171 @@ CASES: list[tuple[str, str, str | None]] = [
         'println(f(false))\n',
         None,
     ),
+    (
+        'map_null_key_first',
+        'val m = mapOf(null to 1, "a" to 2)\n'
+        'println(m.size())\n'
+        'println(m["a"])\n',
+        '2\n2\n',
+    ),
+    (
+        'map_null_value_first',
+        'val m = mapOf(1 to null, 2 to "a")\n'
+        'println(m[1] == null)\n'
+        'println(m[2])\n',
+        'true\na\n',
+    ),
+    (
+        'map_literal_null_int_key',
+        'val m = [null to 1, 5 to 2]\n'
+        'println(m.size())\n',
+        '2\n',
+    ),
+    (
+        'super_argument_own_field',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(this.k)\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        '7\n',
+    ),
+    (
+        'super_argument_static',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(g())\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        '9\n',
+    ),
+    (
+        'super_argument_closure_own_field',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(h({ x -> x + k + nn }))\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        '12\n',
+    ),
+    (
+        'super_argument_parent_field',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(n)\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        None,
+    ),
+    (
+        'super_argument_parent_this_field',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(this.n)\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        None,
+    ),
+    (
+        'super_argument_parent_method',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(this.up())\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        None,
+    ),
+    (
+        'super_argument_this_passed',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(of(this))\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        None,
+    ),
+    (
+        'super_argument_closure_parent_field',
+        'class P(val n: Int) {\n'
+        '  fun up(): Int { return n }\n'
+        '}\n'
+        'fun h(f: (Int) -> Int): Int { return f(1) }\n'
+        'fun of(p: P): Int { return p.n }\n'
+        'class R extends P {\n'
+        '  val k = 7\n'
+        '  static fun g(): Int { return 9 }\n'
+        '  constructor(nn: Int) {\n'
+        '    super(h({ x -> x + n }))\n'
+        '  }\n'
+        '}\n'
+        'println(R(4).n)\n',
+        None,
+    ),
 ]
 
 # Tên ca -> lỗi đã xác nhận của trình biên dịch hoặc máy ảo
 KNOWN_BUGS: dict[str, str] = {
     'uninit_val_branch': "đọc 'val' chưa gán ở một nhánh làm sập máy ảo thay vì bị từ chối",
-    'when_once': "'when (g())' gọi lại g() ở mỗi nhánh",
-    'for_range_eval_once': "cận trên của 'for' bị tính lại ở mỗi vòng",
     'override_bad_ret': 'chấp nhận hàm ghi đè có kiểu trả về không tương thích',
     'lambda_ret_type': 'chấp nhận lambda trả về sai kiểu',
     'clo_loop_capture': 'closure tạo trong vòng lặp ở cấp file bắt sai biến của vòng (trong hàm thì đúng)',
-    'clo_loop_var': 'closure tạo trong vòng lặp ở cấp file bắt sai biến của vòng (trong hàm thì đúng)',
     'clo_loop_mut': 'closure tạo trong vòng lặp ở cấp file bắt sai biến của vòng (trong hàm thì đúng)',
-    'catch_mid_expr': 'báo thiếu return cho hàm chỉ có throw',
-    'when_is_cast': 'báo thiếu return dù mọi nhánh của when (có else) đều return',
 }
 
 

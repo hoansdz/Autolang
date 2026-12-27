@@ -17,6 +17,48 @@ ExprNode *TryCatchNode::resolve(in_func) {
 	return this;
 }
 
+// The last statement of a closure whose return type is inferred: "try" is its
+// value when every branch either ends with a value of one type or exits.
+static void inferTryValue(TryCatchNode &node) {
+	SmallVector<BlockNode *, 4> blocks;
+	blocks.push_back(&node.body);
+	for (auto &clause : node.catchClauses) blocks.push_back(&clause.body);
+
+	HasClassIdNode *result = nullptr;
+	bool nullable = false;
+	bool hasInt = false;
+	for (auto *block : blocks) {
+		if (alwaysExits(block)) continue;
+		if (!block->hasValue()) return;
+		auto *value = static_cast<HasClassIdNode *>(block->nodes.back());
+		if (value->classId == DefaultClass::voidClassId) return;
+		nullable = nullable || value->isNullable();
+		if (value->classId == DefaultClass::nullClassId) continue;
+		hasInt = hasInt || value->classId == DefaultClass::intClassId;
+		if (!result || result->classId == value->classId) {
+			result = value;
+			continue;
+		}
+		bool isNumber = (result->classId == DefaultClass::intClassId || result->classId == DefaultClass::floatClassId) &&
+		                (value->classId == DefaultClass::intClassId || value->classId == DefaultClass::floatClassId);
+		if (!isNumber) return;
+		if (value->classId == DefaultClass::floatClassId) result = value;
+	}
+	if (!result) return;
+	node.mustReturnValue = true;
+	node.classId = result->classId;
+	node.classDeclaration = result->classDeclaration;
+	node.nullable = nullable;
+	if (hasInt && node.classId == DefaultClass::floatClassId) {
+		for (auto *block : blocks) {
+			if (!alwaysExits(block) &&
+			    static_cast<HasClassIdNode *>(block->nodes.back())->classId == DefaultClass::intClassId) {
+				block->autoCastToFloat = true;
+			}
+		}
+	}
+}
+
 ExprNode *TryCatchNode::optimize(in_func) {
 	for (auto &clause : catchClauses) {
 		if (clause.classDeclaration) {
@@ -92,6 +134,13 @@ ExprNode *TryCatchNode::optimize(in_func) {
 		}
 		if (hasFinally) {
 			finallyBody.optimize(in_data);
+		}
+		if (lastMustReturnValueNode && hasCatch && context.currentClosureNode &&
+		    context.currentClosureNode->inferReturn) {
+			inferTryValue(*this);
+			if (mustReturnValue && !classDeclaration) {
+				classDeclaration = ExprNode::getOrCreateClassDeclaration(in_data, classId, line, nullable);
+			}
 		}
 	}
 	context.mustReturnValueNode = lastMustReturnValueNode;

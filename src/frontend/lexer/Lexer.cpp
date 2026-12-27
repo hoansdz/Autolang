@@ -196,6 +196,9 @@ static void closeBracket(Context &context, UnfinishedKind kind) {
 		}
 		if (current == UnfinishedKind::NONE && structure.templateDepth == 0) {
 			structure.closedBlocks.push_back({brackets[k].position.line, context.linePos});
+		} else if (current == UnfinishedKind::PAREN && structure.templateDepth == 0 &&
+		           brackets[k].position.line < context.linePos) {
+			structure.multiLineParens.push_back({brackets[k].position.line, context.linePos});
 		} else if (current == UnfinishedKind::TEMPLATE) {
 			--structure.templateDepth;
 		}
@@ -245,9 +248,12 @@ BlockStructure scanBlockStructure(ParserContext *mainContext, const std::string 
 	std::vector<Offset> importOffset;
 	LibraryData *previousMode = ParserContext::mode;
 	size_t diagnosticCount = mainContext->diagnostics.size();
+	auto stringMark = mainContext->markLexerStrings();
 	load(mainContext, &library, &importOffset);
 	// Cảnh báo từ vựng sẽ được lần kiểm tra thật ghi lại
 	mainContext->diagnostics.resize(diagnosticCount);
+	// Kết quả chỉ chứa vị trí nên không giữ lại chuỗi vừa tách
+	mainContext->rewindLexerStrings(stringMark);
 	ParserContext::mode = previousMode;
 	structure.lastLine = library.lexerContext.linePos;
 	if (structure.unfinished == UnfinishedKind::NONE) {
@@ -788,15 +794,7 @@ bool isKeyword(std::string_view name) {
 }
 
 uint32_t pushLexerString(Context &context, std::string_view str) {
-	auto it = context.mainContext->lexerStringMap.find(str);
-	if (it == context.mainContext->lexerStringMap.end()) {
-		uint32_t id = static_cast<uint32_t>(context.mainContext->lexerString.size());
-		std::string_view arenaStr = context.mainContext->stringArena.allocateView(str);
-		context.mainContext->lexerStringMap[arenaStr] = id;
-		context.mainContext->lexerString.push_back(arenaStr);
-		return id;
-	}
-	return it->second;
+	return context.mainContext->createLexerStringIfNotExists(str);
 }
 
 uint32_t pushLexerString(Context &context, std::string &&str) {

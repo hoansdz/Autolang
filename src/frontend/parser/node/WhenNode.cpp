@@ -7,11 +7,9 @@
 namespace Autolang {
 
 ExprNode *WhenNode::resolve(in_func) {
-	if (ifNode == nullptr)
-		return this;
 	if (value)
 		value = static_cast<HasClassIdNode *>(value->resolve(in_data));
-	ifNode->resolve(in_data);
+	if (ifNode) ifNode->resolve(in_data);
 	return this;
 }
 
@@ -48,6 +46,7 @@ ExprNode *WhenNode::optimize(in_func) {
 
 void WhenNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	loadOpcodeLine(in_data, bytecodes);
+	if (value) value->putBytecodes(in_data, bytecodes);
 	if (ifNode == nullptr)
 		return;
 	ifNode->putBytecodes(in_data, bytecodes);

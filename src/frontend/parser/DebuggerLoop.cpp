@@ -55,10 +55,10 @@ WhileNode *loadWhile(in_func, size_t &i) {
 			}
 		}
 	}
-	bool prevAllowTrailingClosure = context.allowTrailingClosure;
-	if (!hasOuterParen) context.allowTrailingClosure = false;
+	std::optional<ParserContext::NoTrailingClosureScope> noTrailingClosure;
+	if (!hasOuterParen) noTrailingClosure.emplace(context);
 	node->condition = loadExpression(in_data, 0, i);
-	context.allowTrailingClosure = prevAllowTrailingClosure;
+	noTrailingClosure.reset();
 	if (hasOuterParen) {
 		if (!nextToken(&token, context.tokens, i) ||
 		    !expect(token, Lexer::TokenType::RPAREN)) {
@@ -76,8 +76,7 @@ WhileNode *loadWhile(in_func, size_t &i) {
 		    "Expected body after while statement", "Provide a loop body "
 		    "enclosed in '{ ... }' after while (...)");
 	}
-	SmallVector<SmartCastInfo, 2> dummy;
-	extractSmartCasts(in_data, node->condition, node->trueCasts, dummy);
+	extractSmartCasts(in_data, node->condition, node->trueCasts, node->falseCasts);
 	for (auto &cast : node->trueCasts) cast.apply();
 	loadBody<false>(in_data, node->body.nodes, i, true, &node->body);
 	node->endLine = node->body.endLine;
@@ -122,7 +121,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 		}
 
 		if (isCStyleFor) {
-			context.getCurrentFunctionInfo(in_data)->scopes.emplace_back();
+			context.pushScope(in_data);
 			ExprNode *initNode = nullptr;
 			if (nextToken(&token, context.tokens, i)) {
 				if (!expect(token, Lexer::TokenType::SEMI_COLON)) {
@@ -171,11 +170,12 @@ ExprNode *loadFor(in_func, size_t &i) {
 			}
 
 			loadBody<false>(in_data, whileNode->body.nodes, i);
+			whileNode->hasBreak = context.loopHasBreak;
 			if (step) {
 				whileNode->step.nodes.push_back(step);
 			}
 
-			context.getCurrentFunctionInfo(in_data)->popBackScope();
+			context.popScope(in_data);
 
 			auto blockNode = context.blockNodePool.push(firstLine);
 			if (initNode) {
@@ -214,7 +214,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 	VarNode *declarationValue = nullptr;
 	std::vector<DeclarationNode *> destructureTargets;
 
-	context.getCurrentFunctionInfo(in_data)->scopes.emplace_back();
+	context.pushScope(in_data);
 
 	if (isDestructuring) {
 		while (true) {
@@ -357,10 +357,10 @@ ExprNode *loadFor(in_func, size_t &i) {
 		    "Expected iterable expression after 'in' in for statement", ""
 		    "Provide an array, range, or iterable object after 'in'");
 	}
-	bool prevAllowTrailingClosure = context.allowTrailingClosure;
-	if (!hasOuterParen) context.allowTrailingClosure = false;
+	std::optional<ParserContext::NoTrailingClosureScope> noTrailingClosure;
+	if (!hasOuterParen) noTrailingClosure.emplace(context);
 	HasClassIdNode *data = loadExpression(in_data, 0, i);
-	context.allowTrailingClosure = prevAllowTrailingClosure;
+	noTrailingClosure.reset();
 	if (nextTokenSameLine(&token, context.tokens, i, firstLine)) {
 		if (expect(token, Lexer::TokenType::IDENTIFIER) &&
 		    token->indexData == lexerIdstep) {
@@ -385,8 +385,8 @@ ExprNode *loadFor(in_func, size_t &i) {
 	}
 	VarNode *iteratorNode = nullptr;
 	VarNode *collectionNode = nullptr;
-	if (data->kind != NodeType::RANGE) {
-		// Create temp declaration
+	{
+		// Ranges use the iterator slot for their fixed upper bound.
 		auto declarationNode = context.makeDeclarationNode(
 		    in_data, token->line,
 		    context.createLexerStringIfNotExists(".iterator"), ".iterator",
@@ -399,7 +399,7 @@ ExprNode *loadFor(in_func, size_t &i) {
 		    context.varPool.push(firstLine, declarationNode, false, false);
 		iteratorNode->col = 0;
 		iteratorNode->endCol = 0;
-		if (data->kind != NodeType::VAR) {
+		if (data->kind != NodeType::VAR && data->kind != NodeType::RANGE) {
 			auto collectionDecl = context.makeDeclarationNode(
 			    in_data, token->line,
 			    context.createLexerStringIfNotExists(".collection"), ".collection",
@@ -431,12 +431,18 @@ ExprNode *loadFor(in_func, size_t &i) {
 		    "Expected body after for statement", "Provide a loop body "
 		    "enclosed in '{ ... }' after for (...)");
 	}
+	// File-level iteration variables have global storage, but their value
+	// belongs to the iteration in which a closure is created.
+	declaration->declaration->isLoopBinding = true;
+	if (declarationValue) declarationValue->declaration->isLoopBinding = true;
+	for (auto *target : destructureTargets)
+		if (target) target->isLoopBinding = true;
 	auto node =
 	    context.forPool.push(firstLine, declaration, data, iteratorNode, declarationValue, collectionNode, destructureTargets);
 	loadBody<false>(in_data, node->body.nodes, i, false, &node->body);
 	node->endLine = node->body.endLine;
 	node->endCol = node->body.endCol;
-	context.getCurrentFunctionInfo(in_data)->popBackScope();
+	context.popScope(in_data);
 	return node;
 	//}
 }

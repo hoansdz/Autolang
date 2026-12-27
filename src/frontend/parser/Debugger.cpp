@@ -231,6 +231,7 @@ initial:;
 				    "'" + Lexer::Token(0, token->type).toString(context) +
 				        "' only allowed inside a loop", "Move 'break' or "
 				        "'continue' inside a 'for' or 'while' loop");
+			if (token->type == Lexer::TokenType::BREAK) context.loopHasBreak = true;
 			return context.skipNodePool.push(token->type, token->line);
 		}
 		case Lexer::TokenType::TRY: {
@@ -257,18 +258,25 @@ initial:;
 			if (!isInFunction)
 				goto err_call_func;
 			bool lastCanBreakContinue = context.canBreakContinue;
+			bool lastLoopHasBreak = context.loopHasBreak;
 			context.canBreakContinue = true;
+			context.loopHasBreak = false;
 			auto node = loadFor(in_data, i);
 			context.canBreakContinue = lastCanBreakContinue;
+			context.loopHasBreak = lastLoopHasBreak;
 			return node;
 		}
 		case Lexer::TokenType::WHILE: {
 			if (!isInFunction)
 				goto err_call_func;
 			bool lastCanBreakContinue = context.canBreakContinue;
+			bool lastLoopHasBreak = context.loopHasBreak;
 			context.canBreakContinue = true;
+			context.loopHasBreak = false;
 			auto node = loadWhile(in_data, i);
+			node->hasBreak = context.loopHasBreak;
 			context.canBreakContinue = lastCanBreakContinue;
+			context.loopHasBreak = lastLoopHasBreak;
 			return node;
 		}
 		case Lexer::TokenType::FUNC: {
@@ -571,7 +579,7 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 	uint32_t firstLine = token->line;
 	uint32_t firstCol = token->col;
 	if (createScope)
-		context.getCurrentFunctionInfo(in_data)->scopes.emplace_back();
+		context.pushScope(in_data);
 	if constexpr (!loadedLBrace) {
 		if (token->type != Lexer::TokenType::LBRACE) {
 			if (block) {
@@ -587,7 +595,7 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 				nodes.push_back(lineNode);
 			}
 			if (createScope)
-				context.getCurrentFunctionInfo(in_data)->popBackScope();
+				context.popScope(in_data);
 			return true;
 		}
 		if (block) {
@@ -612,7 +620,7 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 				block->endCol = ExprNode::tokenLastCol(*token);
 			}
 			if (createScope)
-				context.getCurrentFunctionInfo(in_data)->popBackScope();
+				context.popScope(in_data);
 			return true;
 		}
 		try {
@@ -646,8 +654,7 @@ bool loadBody(in_func, SmallVector<ExprNode *, 8> &nodes, size_t &i,
 								block->endCol = ExprNode::tokenLastCol(*token);
 							}
 							if (createScope) {
-								context.getCurrentFunctionInfo(in_data)
-								    ->popBackScope();
+								context.popScope(in_data);
 							}
 							return false;
 						}

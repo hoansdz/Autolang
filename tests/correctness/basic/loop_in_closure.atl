@@ -1,0 +1,42 @@
+fun returnInExpression(a: Int, b: Int): Int {
+    return 1000 + if (a > b) {
+        for (x in [1, 2]) {
+            if (x == a) {
+                return 3
+            }
+        }
+        5
+    } else {
+        6
+    }
+}
+
+fun loopInClosure() {
+    val twoLoops = { p: Int ->
+        var n = 0
+        for (x in [1, 2]) {
+            n += x * p
+        }
+        for (x in [3, 4]) {
+            n += x
+        }
+        for (var i = 0; i < p; i++) {
+            n += i
+        }
+        while (n < 20) {
+            n++
+        }
+        n
+    }
+    assert(twoLoops(1) == 20, "loops of a closure")
+    assert(twoLoops(10) == 82, "loops of a closure")
+
+    var s = 0
+    for (var i = 0; i < 500; i++) {
+        s += returnInExpression(2, 1)
+    }
+    assert(s == 1500, "return leaves nothing on the stack")
+    assert(returnInExpression(5, 1) == 1005, "no return in the loop")
+}
+
+loopInClosure()

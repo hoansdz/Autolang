@@ -1,0 +1,67 @@
+// A null check stays valid after any statement whose other paths leave
+class FlowBox(val n: Int?) {}
+fun flowWhen(x: Int?): Int {
+    when (x) {
+        null -> return -1
+        2 -> println("two")
+        else -> println("other")
+    }
+    return x + 1
+}
+fun flowWhile(start: Int?): Int {
+    var x: Int? = start
+    var step = 0
+    while (x == null) {
+        step += 1
+        if (step == 3) { x = step }
+    }
+    return x + 1
+}
+fun flowNestedIf(x: Int?, y: Int): Int {
+    if (x == null) {
+        if (y > 0) { return y } else { return -y }
+    }
+    return x + 1
+}
+assert(flowWhen(2) == 3 && flowWhen(null) == -1)
+assert(flowWhile(null) == 4 && flowWhile(5) == 6)
+assert(flowNestedIf(null, 3) == 3 && flowNestedIf(null, -4) == 4 && flowNestedIf(6, 0) == 7)
+
+// `try` as the last expression of a lambda is its value
+val flowTry = { a: Int -> try { a * 2 } catch (e) { 0 } }
+assert(flowTry(3) == 6)
+assert(["3", "x"].map { try { it.toInt() } catch (e) { 7 } }.sum() == 10)
+assert(3.let { try { 1 } catch (e) { 4.5 } } == 1.0)
+assert(3.let { try { throw Exception("a") } catch (e) { it + 4 } } == 7)
+assert(3.let { try { [1, 2] } catch (e) { throw e } }[1] == 2)
+assert(3.let { if (it > 1) { try { it } catch (e) { 0 } } else { 5 } } == 3)
+assert(3.let { try { null } catch (e) { 4 } } == null)
+var flowSeen = 0
+[1, 2].forEach { try { flowSeen += it } catch (e) { println(e) } }
+assert(flowSeen == 3)
+
+// Keys and values sort upwards like any other array
+val flowNames = Map<Int, String>()
+flowNames[3] = "c"
+flowNames[1] = "a"
+flowNames[2] = "b"
+assert(flowNames.keys.sorted().joinToString(",") == "1,2,3")
+assert(flowNames.values.sorted().joinToString(",") == "a,b,c")
+assert(flowNames.keys.sortedDescending().joinToString(",") == "3,2,1")
+val flowPrices = Map<String, Float>()
+flowPrices["y"] = 2.5
+flowPrices["x"] = 1.5
+assert(flowPrices.keys.sorted().joinToString(",") == "x,y")
+assert(flowPrices.values.sorted()[0] == 1.5)
+
+// Reading with a default does not add the key
+assert(flowNames.getOrDefault(9, "z") == "z" && flowNames.getOrDefault(1, "z") == "a")
+assert(flowNames.size == 3 && !flowNames.containsKey(9))
+assert(flowPrices.getOrDefault("q", 7.5) == 7.5 && flowPrices.size == 2)
+val flowGroups = Map<Int, Array<Int>>()
+val flowShared = [1]
+for (i in 0..<5) { flowGroups.getOrDefault(i, flowShared).add(i) }
+assert(flowGroups.size == 0 && flowShared.size == 6)
+val flowCount = Map<String, Int>()
+for (w in ["a", "b", "a"]) { flowCount[w] = flowCount.getOrDefault(w, 0) + 1 }
+assert(flowCount["a"] == 2 && flowCount["b"] == 1)

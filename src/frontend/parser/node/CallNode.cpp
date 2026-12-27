@@ -292,6 +292,31 @@ static ClassDeclaration *tryInferGenericArguments(in_func, GenericData *genericD
 	return inferredClassDecl;
 }
 
+// A function declared by the script (in a file, the current class or one of its
+// parents) hides the built-in form of the same name, such as `run { }`
+static bool isDeclaredFunction(in_func, std::optional<ClassId> classId,
+                               LexerStringId nameId) {
+	if (context.globalFunction.find(nameId) != context.globalFunction.end() ||
+	    context.genericFunctionMap.find(nameId) !=
+	        context.genericFunctionMap.end()) {
+		return true;
+	}
+	while (classId) {
+		auto classInfo = context.classInfo[*classId];
+		if (classInfo &&
+		    (classInfo->allFunction.find(nameId) !=
+		         classInfo->allFunction.end() ||
+		     classInfo->genericFunctionMap.find(nameId) !=
+		         classInfo->genericFunctionMap.end())) {
+			return true;
+		}
+		auto parentId = compile.classes[*classId]->parentId;
+		if (!parentId || parentId == *classId) break;
+		classId = parentId;
+	}
+	return false;
+}
+
 ExprNode *CallNode::resolve(in_func) {
 	for (auto &argument : arguments) {
 		argument = static_cast<HasClassIdNode *>(argument->resolve(in_data));
@@ -310,6 +335,7 @@ ExprNode *CallNode::resolve(in_func) {
 		switch (checkNameId) {
 			case lexerIdrun: {
 				if (funcObject) break;
+				if (isDeclaredFunction(in_data, contextCallClassId, checkNameId)) break;
 				if (arguments.size() != 1) {
 					throwError(
 					    "Invalid call: run expects 1 argument (closure), but " +
@@ -322,6 +348,8 @@ ExprNode *CallNode::resolve(in_func) {
 				return this->resolve(in_data);
 			}
 			case lexerIdwith: {
+				if (funcObject) break;
+				if (isDeclaredFunction(in_data, contextCallClassId, checkNameId)) break;
 				if (arguments.size() != 2) {
 					throwError(
 					    "Invalid call: with expects 2 arguments (receiver, closure), but " +
@@ -691,6 +719,8 @@ ExprNode *CallNode::optimize(in_func) {
 		return this;
 	}
 	optimized = true;
+	ParserContext::SuperArgumentScope superArgument(
+	    context, isSuper ? contextCallClassId : context.superArgumentOf);
 	AClass *clazz =
 	    contextCallClassId ? compile.classes[*contextCallClassId] : nullptr;
 	std::string funcName;
@@ -1182,7 +1212,10 @@ ExprNode *CallNode::optimize(in_func) {
 			auto arg = arguments[0];
 			if (arg->kind == NodeType::CREATE_CLOSURE) {
 				auto closureNode = static_cast<CreateClosureNode *>(arg);
-				if (closureNode->parameter->parameters.size() == 1) {
+				// Captured variables are stored in front of the written parameter,
+				// so only the function type tells how many were written
+				if (closureNode->classDeclaration->inputClassId.size() == 2 &&
+				    !closureNode->parameter->parameters.empty()) {
 					auto paramDecl = context.classDeclarationAllocator.push();
 					if (caller->classDeclaration) {
 						*paramDecl = *caller->classDeclaration;
@@ -1192,13 +1225,13 @@ ExprNode *CallNode::optimize(in_func) {
 						    context.createLexerStringIfNotExists(
 						        compile.classes[caller->classId]->getName(compile));
 					}
-					if (accessNullable) {
+					// A smart cast receiver keeps its declared nullable type; the
+					// closure still only runs with the non null value
+					if (accessNullable || !caller->isNullable()) {
 						paramDecl->nullable = false;
 					}
-					if (closureNode->classDeclaration->inputClassId.size() > 1) {
-						closureNode->classDeclaration->inputClassId[1] = paramDecl;
-					}
-					auto currentParam = closureNode->parameter->parameters[0];
+					closureNode->classDeclaration->inputClassId[1] = paramDecl;
+					auto currentParam = closureNode->parameter->parameters.back();
 					currentParam->classDeclaration = paramDecl;
 					currentParam->classId = *paramDecl->classId;
 					currentParam->nullable = paramDecl->nullable;
@@ -2195,6 +2228,7 @@ ExprNode *CallNode::optimize(in_func) {
 	}
 
 	if (funcInfo->inferenceNode && !funcInfo->inferenceNode->loaded) {
+		ParserContext::SuperArgumentScope otherFunction(context, std::nullopt);
 		funcInfo->inferenceNode->resolve(in_data);
 		funcInfo->inferenceNode =
 		    static_cast<ReturnNode *>(funcInfo->inferenceNode->optimize(in_data));
@@ -2221,12 +2255,14 @@ ExprNode *CallNode::optimize(in_func) {
 		caller = context.varPool.push(
 		    line, context.classInfo[callerCanCallId]->declarationThis, false,
 		    false);
+		if (isThisBeforeSuper(in_data, caller))
+			throwThisBeforeSuper(in_data, this);
 		caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
 	}
 	if ((func->functionFlags & FunctionFlags::FUNC_IS_STATIC) && caller) {
 		switch (caller->kind) {
 			case NodeType::VAR: {
-				bool callerClassId = caller->classId;
+				ClassId callerClassId = caller->classId;
 				ExprNode::deleteNode(caller);
 				caller = context.classAccessPool.push(line, callerClassId);
 				break;

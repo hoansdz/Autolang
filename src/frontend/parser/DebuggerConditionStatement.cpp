@@ -71,10 +71,10 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 			}
 		}
 	}
-	bool prevAllowTrailingClosure = context.allowTrailingClosure;
-	if (!hasOuterParen) context.allowTrailingClosure = false;
+	std::optional<ParserContext::NoTrailingClosureScope> noTrailingClosure;
+	if (!hasOuterParen) noTrailingClosure.emplace(context);
 	node->condition = loadExpression(in_data, 0, i);
-	context.allowTrailingClosure = prevAllowTrailingClosure;
+	noTrailingClosure.reset();
 	if (hasOuterParen) {
 		if (!nextToken(&token, context.tokens, i) ||
 		    !expect(token, Lexer::TokenType::RPAREN)) {
@@ -94,12 +94,7 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	loadBody<false>(in_data, node->ifTrue.nodes, i, true, &node->ifTrue);
 	for (auto &cast : node->trueCasts) cast.restore();
 
-	if (!node->ifTrue.nodes.empty() && node->ifTrue.nodes.back()) {
-		auto lastKind = node->ifTrue.nodes.back()->kind;
-		if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
-			node->trueBranchReturns = true;
-		}
-	}
+	if (alwaysExits(&node->ifTrue)) node->trueBranchReturns = true;
 
 	if (!nextToken(&token, context.tokens, i) ||
 	    !expect(token, Lexer::TokenType::ELSE)) {
@@ -125,12 +120,7 @@ IfNode *loadIf(in_func, size_t &i, bool mustReturnValue) {
 	loadBody<false>(in_data, node->ifFalse->nodes, i, true, node->ifFalse);
 	for (auto &cast : node->falseCasts) cast.restore();
 
-	if (!node->ifFalse->nodes.empty() && node->ifFalse->nodes.back()) {
-		auto falseLastKind = node->ifFalse->nodes.back()->kind;
-		if (falseLastKind == NodeType::RET || falseLastKind == NodeType::THROW || falseLastKind == NodeType::SKIP) {
-			node->falseBranchReturns = true;
-		}
-	}
+	if (alwaysExits(node->ifFalse)) node->falseBranchReturns = true;
 
 	if (i < context.tokens.size()) {
 		node->setSpan(startTok, context.tokens[i]);

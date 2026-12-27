@@ -199,6 +199,8 @@ ExprNode *DeclarationNode::copy(in_func) {
 	newNode->copySpanFrom(this);
 	newNode->mustInferenceNullable = mustInferenceNullable;
 	newNode->declaredNullable = declaredNullable;
+	newNode->reassigned = reassigned;
+	newNode->isLoopBinding = isLoopBinding;
 	newNode->isCapturedByClosure = isCapturedByClosure;
 	newNode->hasInitialValue = hasInitialValue;
 	newNode->initNode = initNode;
@@ -330,8 +332,8 @@ void CreateConstructorNode::pushFunction(in_func) {
 ExprNode *CreateConstructorNode::copy(in_func) {
 	auto constructor = context.createConstructorPool.push(
 	    line, *context.currentClassId,
-	    context.lexerStringMap[compile.classes[*context.currentClassId]
-	                               ->getName(compile)],
+	    context.createLexerStringIfNotExists(
+		        compile.classes[*context.currentClassId]->getName(compile)),
 	    parameter->copy(in_data), true, functionFlags);
 	constructor->pushFunction(in_data);
 	return constructor;

@@ -1,0 +1,163 @@
+var semanticCalls = 0
+fun semanticNext(): Int {
+    semanticCalls += 1
+    return semanticCalls
+}
+val semanticChoice = when (semanticNext()) {
+    7, 8 -> 0
+    1 -> 1
+    else -> 2
+}
+assert(semanticChoice == 1 && semanticCalls == 1)
+fun semanticWhen(x: Any): Int {
+    return when (x) {
+        is String -> x.length
+        else -> 0
+    }
+}
+assert(semanticWhen("abc") == 3)
+val semanticNested = { x: Int ->
+    when (semanticNext()) {
+        9 -> 0
+        2 -> when (semanticNext()) {
+            4 -> 0
+            3 -> x
+            else -> 0
+        }
+        else -> 0
+    }
+}
+assert(semanticNested(7) == 7 && semanticCalls == 3)
+when (semanticNext()) {
+    7 -> assert(false)
+    4 -> assert(true)
+}
+assert(semanticCalls == 4)
+fun semanticBounds() {
+    var bound = 3
+    var total = 0
+    for (k in 0..<bound) {
+        bound--
+        total += k
+    }
+    assert(total == 3)
+    for (k in 3..semanticNext()) { total += k }
+    assert(total == 15 && semanticCalls == 5)
+    for (k in 8..<semanticNext()) { assert(false) }
+    assert(semanticCalls == 6)
+    for (k in 1..semanticNext() step 2) { total += k }
+    assert(total == 31 && semanticCalls == 7)
+    for (k in 10 downTo semanticNext()) { total += k }
+    assert(total == 58 && semanticCalls == 8)
+}
+semanticBounds()
+class SemanticPerson(val name: String?) {
+    fun size(): Int {
+        if (this.name == null) { return 0 }
+        return this.name.length()
+    }
+}
+class SemanticHolder(val person: SemanticPerson)
+fun semanticField(p: SemanticPerson): Int {
+    if (p.name != null && p.name.length() > 0) { return p.name.length() }
+    var result = -1
+    if (p.name == null) { result = -1 } else { result = p.name.length() }
+    return result
+}
+val semanticHolder = SemanticHolder(SemanticPerson("ab"))
+if (semanticHolder.person.name != null) { assert(semanticHolder.person.name.length() == 2) }
+assert(semanticField(semanticHolder.person) == 2 && semanticField(SemanticPerson(null)) == -1)
+assert(semanticHolder.person.size() == 2 && SemanticPerson(null).size() == 0)
+fun semanticStableLocal() {
+    var p = SemanticPerson("ok")
+    if (p.name != null) { assert(p.name.length() == 2) }
+}
+semanticStableLocal()
+fun semanticForever(x: Int): Int {
+    while (true) {
+        while (true) { break }
+        if (x > 0) { return x }
+        return 100
+    }
+}
+assert(semanticForever(5) == 5 && semanticForever(0) == 100)
+val semanticMin = -9223372036854775807 - 1
+assert((-9223372036854775807 - 1) / -1 == semanticMin)
+assert((-9223372036854775807 - 1) % -1 == 0)
+fun semanticDivide(a: Int, b: Int) {
+    assert(a / b == a && a % b == 0)
+    var num = a
+    num /= b
+    assert(num == a)
+    num %= b
+    assert(num == 0)
+}
+semanticDivide(semanticMin, -1)
+val semanticNames: Array<String> = ["a", "abc"]
+assert(semanticNames.map { |x| x.length() }.joinToString(",") == "1,3")
+val semanticMaybeNames: Array<String?> = ["a", null]
+assert(semanticMaybeNames.map { |x| x?.length() ?: 0 }.joinToString(",") == "1,0")
+fun semanticArrayMutation() {
+    val a = [3, 1, 2]
+    val sorted = a.sortedBy { |x| a.clear()
+        x }
+    assert(sorted.joinToString(",") == "1,2,3")
+    val b = ["b", "a"]
+    val mapped = b.map { |x| b.clear()
+        x.length() }
+    assert(mapped.joinToString(",") == "1,1")
+    val c = ["a", "b"]
+    val filtered = c.filter { |x| c.clear()
+        x == "b" }
+    assert(filtered.joinToString(",") == "b")
+    val d = [1, 2]
+    var count = 0
+    d.forEach { |x| d.add(x)
+        count += x }
+    assert(count == 3)
+    val e = [3, 1, 2]
+    e.sort { x, y -> e.clear()
+        x - y }
+    assert(e.joinToString(",") == "1,2,3")
+}
+semanticArrayMutation()
+val semanticFileFunctions: Array<() -> Int> = []
+for (i in 0..<3) { semanticFileFunctions.add({ -> i }) }
+assert(semanticFileFunctions.map { |f| f() }.joinToString(",") == "0,1,2")
+fun semanticLocalFunctions() {
+    val callbacks: Array<() -> Int> = []
+    for (i in 0..<3) { callbacks.add({ -> i }) }
+    assert(callbacks.map { |f| f() }.joinToString(",") == "0,1,2")
+}
+semanticLocalFunctions()
+val semanticFileItems: Array<() -> String> = []
+var semanticSuffix = "?"
+for (word in ["a", "b"]) { semanticFileItems.add({ -> word + semanticSuffix }) }
+semanticSuffix = "!"
+assert(semanticFileItems.map { |f| f() }.joinToString(",") == "a!,b!")
+class SemanticScope(val n: Int, val s: String?) {
+    var hits: Int = 0
+    fun hit() { this.hits = this.hits + 1 }
+}
+fun semanticScopeCapture(p: SemanticScope?): String {
+    val k = 10
+    val out: Array<String> = []
+    for (i in 1..2) {
+        p?.let { q -> q.s?.let { t -> out.add("${k}${t}${q.n}${i}") } }
+        i.let { v -> out.add("${v + i + k}") }
+    }
+    val hitter = { x: Int -> p?.hit() }
+    hitter(1)
+    hitter(2)
+    return out.joinToString(",")
+}
+val semanticScope = SemanticScope(1, "f")
+assert(semanticScopeCapture(semanticScope) == "10f11,12,10f12,14")
+assert(semanticScope.hits == 2)
+assert(semanticScopeCapture(null) == "12,14")
+class SemanticRunner() {
+    fun run(a: Int): Int { return a * 2 }
+    fun twice(a: Int): Int { return run(a) }
+}
+assert(SemanticRunner().twice(4) == 8)
+assert(run { 6 } == 6)

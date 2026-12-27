@@ -72,8 +72,12 @@ ExprNode *CreateClosureNode::optimize(in_func) {
 		++declarationCount;
 	}
 	funcInfo->declaration = declarationCount;
-	for (auto &obj : objects) {
-		obj = static_cast<HasClassIdNode *>(obj->optimize(in_data));
+	{
+		// Capturing 'this' is harmless, the body is checked where it uses it
+		ParserContext::SuperArgumentScope capture(context, std::nullopt);
+		for (auto &obj : objects) {
+			obj = static_cast<HasClassIdNode *>(obj->optimize(in_data));
+		}
 	}
 	auto lastMustReturnValueNode = context.mustReturnValueNode;
 	context.mustReturnValueNode = this;
@@ -83,13 +87,21 @@ ExprNode *CreateClosureNode::optimize(in_func) {
 		func->args[i] = parameter->parameters[i]->classId;
 	}
 	auto lastClosureNode = context.currentClosureNode;
+	auto lastClassId = lastClosureNode ? context.currentClosureCurrentClassId : nullptr;
+	auto lastNullable = lastClosureNode ? context.currentClosureNullable : nullptr;
+	auto lastStatic = lastClosureNode ? context.currentClosureIsStatic : nullptr;
 	context.currentClosureNode = this;
 	if (!classDeclaration->inputClassId.empty() && classDeclaration->inputClassId[0] &&
 	    classDeclaration->inputClassId[0]->classId) {
 		func->returnId = *classDeclaration->inputClassId[0]->classId;
+	} else {
+		inferReturn = true;
 	}
 	funcInfo->body.resolve(in_data);
 	funcInfo->body.optimize(in_data);
+	context.currentClosureCurrentClassId = lastClassId;
+	context.currentClosureNullable = lastNullable;
+	context.currentClosureIsStatic = lastStatic;
 	context.currentClosureNode = lastClosureNode;
 	context.mustReturnValueNode = lastMustReturnValueNode;
 	if (!classDeclaration->inputClassId.empty() && classDeclaration->inputClassId[0] &&
@@ -174,14 +186,17 @@ void CreateClosureNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 		// << "\n";
 		declaration->id += delta;
 	}
-	auto listOffset =
-	    new DeclarationOffset[funcInfo->parameter->parameters.size()];
+	std::vector<std::pair<DeclarationOffset, bool>> savedSlots;
+	savedSlots.reserve(funcInfo->parameter->parameters.size());
 	delete[] func->args;
 	func->args = funcInfo->parameter->parameters.empty() ? nullptr : new ClassId[funcInfo->parameter->parameters.size()];
 	func->argSize = funcInfo->parameter->parameters.size();
 	for (int i = 0; i < funcInfo->parameter->parameters.size(); ++i) {
 		auto declaration = funcInfo->parameter->parameters[i];
-		listOffset[i] = declaration->id;
+		savedSlots.emplace_back(declaration->id, declaration->isGlobal);
+		// Captures are parameters inside the closure, even if the original
+		// binding lives in the file-level frame.
+		if (declaration->isLoopBinding) declaration->isGlobal = false;
 		declaration->id = i;
 		func->args[i] = declaration->classId;
 	}
@@ -199,13 +214,13 @@ void CreateClosureNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
 	context.currentAllOpcodeLine = lastCurrentAllOpcodeLine;
 	for (int i = 0; i < funcInfo->parameter->parameters.size(); ++i) {
 		auto declaration = funcInfo->parameter->parameters[i];
-		declaration->id = listOffset[i];
+		declaration->id = savedSlots[i].first;
+		declaration->isGlobal = savedSlots[i].second;
 	}
 	// A declaration that has no generic type is shared by every instance
 	for (auto declaration : newDeclaration) {
 		declaration->id -= delta;
 	}
-	delete[] listOffset;
 }
 
 void CreateClosureNode::rewrite(in_func, uint8_t *bytecodes) {
@@ -235,7 +250,7 @@ void CreateClosureNode::inferFrom(in_func, ClassDeclaration *from) {
 		const auto &itName = context.lexerString[itNameId];
 		auto itDeclaration = context.makeDeclarationNode(
 		    in_data, line, itNameId, itName, from->inputClassId[1], true,
-		    false, false, false, false);
+		    false, !from->inputClassId[1] || from->inputClassId[1]->nullable, false, false);
 		itDeclaration->id = 0;
 		parameter->parameters.push_back(itDeclaration);
 		classDeclaration->inputClassId.push_back(from->inputClassId[1]);

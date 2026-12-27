@@ -393,6 +393,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 				    "'" + Lexer::Token(0, token->type).toString(context) +
 				        "' only allowed inside a loop", "Move 'break' or "
 				        "'continue' inside a 'for' or 'while' loop");
+			if (token->type == Lexer::TokenType::BREAK) context.loopHasBreak = true;
 			node = context.skipNodePool.push(token->type, token->line);
 			break;
 		}
@@ -467,7 +468,7 @@ HasClassIdNode *parsePrimary(in_func, size_t &i) {
 					goto ret;
 				size_t tokenIndex = i;
 				std::vector<LexerStringId> argumentNames;
-				auto arguments = loadListArgument(in_data, i, &argumentNames);
+				auto arguments = loadListArgument<true>(in_data, i, &argumentNames);
 				bool isForceNonNull = nextTokenIfMarkNonNull(in_data, i);
 				auto callNode = context.callNodePool.push(
 				    firstLine, tokenIndex, context.currentClassId, nullptr, 0,
@@ -1016,7 +1017,7 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 				arguments.push_back(closureNode);
 				argumentNames.push_back(0);
 			} else {
-				arguments = loadListArgument(in_data, i, &argumentNames);
+				arguments = loadListArgument<true>(in_data, i, &argumentNames);
 				if (context.allowTrailingClosure && nextToken(&token, context.tokens, i) &&
 				    expect(token, Lexer::TokenType::LBRACE)) {
 					addThisToClosure(in_data, i);
@@ -1084,7 +1085,7 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			}
 			uint32_t firstLine = token->line;
 			std::vector<LexerStringId> argumentNames;
-			auto arguments = loadListArgument(in_data, i, &argumentNames);
+			auto arguments = loadListArgument<true>(in_data, i, &argumentNames);
 			if (context.allowTrailingClosure && nextToken(&token, context.tokens, i) &&
 			    expect(token, Lexer::TokenType::LBRACE)) {
 				auto closureNode = loadClosure(in_data, i);
@@ -1263,7 +1264,7 @@ HasClassIdNode *loadIdentifier(in_func, size_t &i, bool allowAddThis) {
 			    firstLine, tokenIndex, context.currentClassId, nullptr,
 			    identifier->indexData,
 			    std::vector<HasClassIdNode *>{closureNode},
-			    context.justFindStatic, false, false);
+			    context.justFindStatic, true, false);
 			if (i < context.tokens.size()) {
 				cNode->setSpan(*identifier, context.tokens[i]);
 			} else {

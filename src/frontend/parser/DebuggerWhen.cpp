@@ -157,10 +157,10 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 			    "Open the when body with '{' after when (...)");
 		}
 	} else if (!expect(token, Lexer::TokenType::LBRACE)) {
-		bool prevAllowTrailingClosure = context.allowTrailingClosure;
-		context.allowTrailingClosure = false;
-		value = loadExpression(in_data, 0, i);
-		context.allowTrailingClosure = prevAllowTrailingClosure;
+		{
+			ParserContext::NoTrailingClosureScope noTrailingClosure(context);
+			value = loadExpression(in_data, 0, i);
+		}
 		if (!nextToken(&token, context.tokens, i)) {
 			--i;
 			throw ParserError(
@@ -175,6 +175,18 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 		    firstLine,
 		    "Expected body to open with '{' after 'when' but not found", ""
 		    "Open the when body with '{'");
+	}
+	DeclarationNode *subject = nullptr;
+	SetNode *initializer = nullptr;
+	if (value) {
+		subject = context.makeDeclarationNode(
+		    in_data, firstLine, context.createLexerStringIfNotExists(".when"), ".when",
+		    nullptr, true, context.currentFunctionId == context.mainFunctionId &&
+		                       !context.currentClosureNode, true, false, true);
+		auto *store = context.varPool.push(firstLine, subject, true, true);
+		store->isInitDeclaration = true;
+		initializer = context.setValuePool.push(firstLine, store, value, false);
+		subject->initNode = initializer;
 	}
 	IfNode *mainIfNode = nullptr;
 	IfNode *currentIfNode = nullptr;
@@ -196,7 +208,7 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 					    "value", "Add an 'else -> ...' branch to handle "
 					    "unmatched cases when evaluated as an expression");
 				}
-				auto whenNode = context.whenNodePool.push(firstLine, value, mainIfNode);
+				auto whenNode = context.whenNodePool.push(firstLine, initializer, mainIfNode);
 				whenNode->setSpan(startTok, *token);
 				return whenNode;
 			}
@@ -272,15 +284,23 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 					currentIfNode = ifNode;
 				}
 				extractSmartCasts(in_data, ifNode->condition, ifNode->trueCasts, ifNode->falseCasts);
+				// Extract casts against the source variable before replacing the
+				// generated comparisons (including comma-separated alternatives).
+				auto bindSubject = [&](auto &bind, HasClassIdNode *node) -> void {
+					if (!subject || node->kind != NodeType::BINARY) return;
+					auto *bin = static_cast<BinaryNode *>(node);
+					if (bin->left == value) {
+						bin->left = context.varPool.push(firstLine, subject, false, true);
+					} else if (bin->op == Lexer::TokenType::OR_OR) {
+						bind(bind, bin->left);
+						bind(bind, bin->right);
+					}
+				};
+				bindSubject(bindSubject, condition);
 				for (auto &cast : ifNode->trueCasts) cast.apply();
 				loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true);
 				for (auto &cast : ifNode->trueCasts) cast.restore();
-				if (!ifNode->ifTrue.nodes.empty() && ifNode->ifTrue.nodes.back()) {
-					auto lastKind = ifNode->ifTrue.nodes.back()->kind;
-					if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
-						ifNode->trueBranchReturns = true;
-					}
-				}
+				if (alwaysExits(&ifNode->ifTrue)) ifNode->trueBranchReturns = true;
 				break;
 			}
 		}

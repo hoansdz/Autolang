@@ -503,6 +503,9 @@ void CreateMapNode::optimizeAndInferenceType(in_func) {
 					break;
 				}
 				case DefaultClass::nullClassId: {
+					// 'null' stays null, only an empty literal takes the type
+					if (key->kind == NodeType::CONST_VAL)
+						break;
 					if (key->kind == NodeType::CREATE_SET) {
 						auto setNode = static_cast<CreateSetNode *>(key);
 						if (setNode->values.empty() &&
@@ -549,6 +552,9 @@ void CreateMapNode::optimizeAndInferenceType(in_func) {
 					break;
 				}
 				case DefaultClass::nullClassId: {
+					// 'null' stays null, only an empty literal takes the type
+					if (value->kind == NodeType::CONST_VAL)
+						break;
 					if (value->kind == NodeType::CREATE_SET) {
 						auto setNode = static_cast<CreateSetNode *>(value);
 						if (setNode->values.empty() &&

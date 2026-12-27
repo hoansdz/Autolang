@@ -265,6 +265,17 @@ Parameter *loadListDeclaration(in_func, size_t &i, bool allowVar) {
 				return parameter;
 			}
 			case TokenType::COMMA: {
+				// "(a: Int, b: Int,)": a comma may follow the last parameter
+				if constexpr (closeBracket == TokenType::RPAREN) {
+					if (i + 1 < context.tokens.size() &&
+					    context.tokens[i + 1].type == closeBracket) {
+						++i;
+						if (!addedDefaultValue) {
+							parameter->defaultValuePos = parameter->parameters.size();
+						}
+						return parameter;
+					}
+				}
 				break;
 			}
 			default: {

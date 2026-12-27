@@ -19,10 +19,28 @@ public:
 private:
 	std::vector<char *> pages;
 	std::vector<char *> large_pages;
-	size_t current_page_index = 0;
-	size_t current_page_offset = ARENA_PAGE_SIZE; // Set = ARENA_PAGE_SIZE so the first allocation creates page 0
+	size_t used_pages = 0;
+	size_t current_page_offset = ARENA_PAGE_SIZE; // Full, so the first allocation opens page 0
+
+	// Make room for `needed` bytes in the current page, opening the next one when it is full
+	void ensureRoom(size_t needed) {
+		if (current_page_offset + needed <= ARENA_PAGE_SIZE) return;
+		if (used_pages == pages.size()) {
+			pages.push_back(nullptr);
+			pages.back() = new char[ARENA_PAGE_SIZE];
+		}
+		++used_pages;
+		current_page_offset = 0;
+	}
 
 public:
+	// Position in the arena; everything allocated after it can be dropped by rewind()
+	struct Mark {
+		size_t usedPages = 0;
+		size_t pageOffset = ARENA_PAGE_SIZE;
+		size_t largePages = 0;
+	};
+
 	StringArena() = default;
 
 	~StringArena() {
@@ -41,7 +59,7 @@ public:
 			delete[] lp;
 		}
 		large_pages.clear();
-		current_page_index = 0;
+		used_pages = 0;
 		current_page_offset = ARENA_PAGE_SIZE;
 	}
 
@@ -49,32 +67,31 @@ public:
 		clear();
 	}
 
+	Mark mark() const {
+		return {used_pages, current_page_offset, large_pages.size()};
+	}
+
+	// Drop every string allocated after `position`. One spare page is kept for the next use
+	void rewind(const Mark &position) {
+		while (large_pages.size() > position.largePages) {
+			delete[] large_pages.back();
+			large_pages.pop_back();
+		}
+		while (pages.size() > position.usedPages + 1) {
+			delete[] pages.back();
+			pages.pop_back();
+		}
+		used_pages = position.usedPages;
+		current_page_offset = position.pageOffset;
+	}
+
+	size_t pageCount() const {
+		return pages.size() + large_pages.size();
+	}
+
 	// Allocate string in 8 KB page, returning char* pointer with stable address
 	char *allocate(std::string_view str) {
-		size_t len = str.length();
-		size_t needed = len + 1;
-
-		if (needed > ARENA_PAGE_SIZE) {
-			// String larger than 8 KB page capacity: allocate dedicated large block
-			char *large_buf = new char[needed];
-			memcpy(large_buf, str.data(), len);
-			large_buf[len] = '\0';
-			large_pages.push_back(large_buf);
-			return large_buf;
-		}
-
-		if (current_page_offset + needed > ARENA_PAGE_SIZE) {
-			char *new_page = new char[ARENA_PAGE_SIZE];
-			pages.push_back(new_page);
-			current_page_index = pages.size() - 1;
-			current_page_offset = 0;
-		}
-
-		char *dest = pages[current_page_index] + current_page_offset;
-		memcpy(dest, str.data(), len);
-		dest[len] = '\0';
-		current_page_offset += needed;
-		return dest;
+		return const_cast<char *>(get(push_back(str)));
 	}
 
 	// Allocate string and return std::string_view pointing directly into StringArena
@@ -98,14 +115,9 @@ public:
 			return (1u << 31) | idx;
 		}
 
-		if (current_page_offset + needed > ARENA_PAGE_SIZE) {
-			char *new_page = new char[ARENA_PAGE_SIZE];
-			pages.push_back(new_page);
-			current_page_index = pages.size() - 1;
-			current_page_offset = 0;
-		}
+		ensureRoom(needed);
 
-		uint32_t page_idx = static_cast<uint32_t>(current_page_index);
+		uint32_t page_idx = static_cast<uint32_t>(used_pages - 1);
 		uint32_t page_off = static_cast<uint32_t>(current_page_offset);
 
 		char *dest = pages[page_idx] + page_off;

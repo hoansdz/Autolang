@@ -103,8 +103,8 @@ ExprNode *CreateFuncNode::copy(in_func) {
 			           "declaration context");
 		}
 		newNameId =
-		    context.lexerStringMap[compile.classes[*context.currentClassId]
-		                               ->getName(compile)];
+		    context.createLexerStringIfNotExists(
+		        compile.classes[*context.currentClassId]->getName(compile));
 	}
 	auto newCreateFuncNode = context.newFunctions.push(
 	    line, tokenIndex, context.currentClassId, newNameId, nullptr,

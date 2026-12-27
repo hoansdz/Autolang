@@ -399,6 +399,11 @@ ExprNode *ClassAccessNode::optimize(in_func) {
 	throwCannotUseAsValue(in_data);
 }
 
+bool WhileNode::isEndless() const {
+	return !hasBreak && condition && condition->kind == NodeType::CONST_VAL &&
+	       static_cast<ConstValueNode *>(condition)->obj == DefaultClass::trueObject;
+}
+
 ExprNode *WhileNode::resolve(in_func) {
 	condition = static_cast<HasClassIdNode *>(condition->resolve(in_data));
 	for (auto &cast : trueCasts) cast.apply();
@@ -456,8 +461,13 @@ ExprNode *WhileNode::optimize(in_func) {
 		                                    condition->getClassName(in_data)));
 	mergeSafeAccessCasts(in_data, condition, &trueCasts, nullptr);
 	for (auto &cast : trueCasts) cast.apply();
-	body.optimize(in_data);
-	step.optimize(in_data);
+	{
+		// The last statement of a loop body is not the value of the closure or
+		// branch around the loop
+		ParserContext::SaveMustReturnValueNode mustReturnGuard(context);
+		body.optimize(in_data);
+		step.optimize(in_data);
+	}
 	for (auto &cast : trueCasts) cast.restore();
 	return this;
 }
@@ -467,8 +477,11 @@ ExprNode *WhileNode::copy(in_func) {
 	newNode->copySpanFrom(this);
 	newNode->condition =
 	    static_cast<HasClassIdNode *>(condition->copy(in_data));
+	newNode->hasBreak = hasBreak;
 	newNode->trueCasts = trueCasts;
+	newNode->falseCasts = falseCasts;
 	for (auto &cast : newNode->trueCasts) cast.reflect(in_data);
+	for (auto &cast : newNode->falseCasts) cast.reflect(in_data);
 	newNode->body.nodes.reserve(body.nodes.size());
 	for (auto node : body.nodes) {
 		newNode->body.nodes.push_back(node->copy(in_data));
@@ -511,6 +524,14 @@ ExprNode *ReturnNode::optimize(in_func) {
 	}
 	if (context.currentClosureNode && context.currentClosureNode->funcId) {
 		funcId = *context.currentClosureNode->funcId;
+		if (context.currentClosureNode->inferReturn) {
+			if (value) {
+				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
+			}
+			context.currentClosureNode->inferredReturns.push_back(this);
+			loaded = true;
+			return this;
+		}
 	}
 	auto func = compile.functions[funcId];
 	auto funcInfo = context.functionInfo[funcId];

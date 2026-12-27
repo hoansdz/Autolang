@@ -7625,6 +7625,18 @@ while (j < 5000) {
 			}
 		}
 
+		// Câu cuối còn viết tiếp được ở dòng sau: chưa kết luận
+		for (const char *code : {
+		         "val x =\n", "val x = 1 +\n", "val b = true &&\n",
+		         "fun f(a: Int): Int =\n", "fun f(): Int\n",
+		         "val a = 3\nval s = if (a > 5) {\n1\n}\n",
+		         "try {\nprintln(1)\n}\n", "val a = 3\nif (a > 1)\n"}) {
+			auto r = comp.checkPartialScript(code);
+			if (!r.ok || r.state != "incomplete" || r.reason != "statement" || !r.diagnostics.empty()) {
+				fail("unfinished statement " + r.state, code);
+			}
+		}
+
 		// Mọi tiền tố theo dòng: chẩn đoán giống checkScript của mã đã đóng khối
 		const std::string program =
 		    "class Order(val id: Int, val total: Float) {\n"
@@ -7688,6 +7700,101 @@ while (j < 5000) {
 			std::cout << "Passed testCheckPartialScript\n";
 		} else {
 			std::cerr << "Failed testCheckPartialScript\n";
+		}
+	}
+
+	// ==================== String table after refresh ====================
+	{
+		totalCount++;
+		bool ok = true;
+		auto fail = [&](const char *what) {
+			ok = false;
+			std::cerr << "FAIL [testStringTableRewind] " << what << "\n";
+		};
+		StringArena arena;
+		uint32_t first = arena.push_back("first");
+		auto mark = arena.mark();
+		for (int round = 0; round < 3; ++round) {
+			std::vector<uint32_t> ids;
+			for (int k = 0; k < 3000; ++k) ids.push_back(arena.push_back("item " + std::to_string(k)));
+			uint32_t large = arena.push_back(std::string(20000, 'z'));
+			for (int k = 0; k < 3000; ++k) {
+				if (std::string(arena.get(ids[k])) != "item " + std::to_string(k)) { fail("text after rewind"); break; }
+			}
+			if (std::string(arena.get(large)) != std::string(20000, 'z')) fail("large text");
+			arena.rewind(mark);
+			if (arena.pageCount() > 2) fail("pages kept after rewind");
+			if (std::string(arena.get(first)) != "first") fail("text before mark");
+		}
+		StringArena empty;
+		auto start = empty.mark();
+		empty.push_back("a");
+		empty.rewind(start);
+		if (std::string(empty.get(empty.push_back("b"))) != "b") fail("rewind to empty");
+
+		Autolang::ACompiler comp;
+		comp.setOnError([](std::string_view) {});
+		comp.checkScript("val warm = 1\n");
+		comp.refresh();
+		size_t names = comp.parserContext.lexerString.size();
+		size_t pages = comp.parserContext.stringArena.pageCount();
+		for (int k = 0; k < 60; ++k) {
+			std::string name = "name_" + std::to_string(k) + std::string(400, 'n');
+			if (!comp.checkScript("val " + name + " = 1\nprintln(" + name + ")\n").ok) fail("valid script rejected");
+			comp.checkPartialScript("val part_" + name + " = (");
+			comp.refresh();
+		}
+		if (comp.parserContext.lexerString.size() != names) fail("names kept after refresh");
+		if (comp.parserContext.lexerStringMap.size() != names) fail("name map differs from names");
+		if (comp.parserContext.stringArena.pageCount() > pages + 1) fail("arena grows after refresh");
+
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testStringTableRewind\n";
+		} else {
+			std::cerr << "Failed testStringTableRewind\n";
+		}
+	}
+
+	// ==================== 'this' before super(...) finishes ====================
+	{
+		totalCount++;
+		bool ok = true;
+		auto check = [&](const std::string &argument, uint32_t col) {
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			auto result = comp.checkScript(
+			    "class P(val n: Int) {\n"
+			    "  fun up(): Int { return n }\n"
+			    "}\n"
+			    "fun h(f: (Int) -> Int): Int { return f(1) }\n"
+			    "class R extends P {\n"
+			    "  val k = 7\n"
+			    "  static fun g(): Int { return 9 }\n"
+			    "  constructor(nn: Int) {\n"
+			    "    super(" + argument + ")\n"
+			    "  }\n"
+			    "}\n");
+			bool good = col == 0 ? result.ok
+			                     : !result.ok && !result.diagnostics.empty() &&
+			                           result.diagnostics[0].line == 9 &&
+			                           result.diagnostics[0].col == col;
+			if (!good) {
+				ok = false;
+				std::cerr << "FAIL [testThisBeforeSuper] " << argument << "\n";
+			}
+		};
+		for (const char *argument : {"nn", "k", "this.k + nn", "g()", "h({ x -> x + k + nn })"})
+			check(argument, 0);
+		check("n", 11);
+		check("up()", 11);
+		check("nn + n", 16);
+		check("h({ x -> x + n })", 24);
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testThisBeforeSuper\n";
+		} else {
+			std::cerr << "Failed testThisBeforeSuper\n";
 		}
 	}
 

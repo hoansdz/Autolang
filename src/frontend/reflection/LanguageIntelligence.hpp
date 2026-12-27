@@ -1546,35 +1546,13 @@ class LanguageIntelligenceEngine {
 		}
 
 		StreamSilencer silencer;
-		compiler.parserContext.suppressErrorOutput = true;
-		if (compiler.shouldRefresh || compiler.hasError() || compiler.hasException()) {
-			compiler.refresh();
-		}
-		compiler.parserContext.suppressErrorOutput = true;
-		compiler.shouldRefresh = true;
-		compiler.loadMainSource(virtualPath.c_str(), code.c_str(), 0, EMPTY_NATIVE_MAP);
-		if (!compiler.hasError()) {
-			try {
-				compiler.generateBytecodes();
-			} catch (...) {}
-		}
+		SuppressErrorOutput suppressed(compiler.parserContext);
+		ReflectionEngine::analyzeCode(compiler, virtualPath, code);
 
 		snap->ok = !compiler.hasError() && !compiler.hasException();
 
 		// 1. Diagnostics
-		std::stable_sort(compiler.parserContext.diagnostics.begin(),
-		                 compiler.parserContext.diagnostics.end(),
-		                 [](const auto &a, const auto &b) {
-		                     return (a.line != b.line) ? (a.line < b.line) : (a.col < b.col);
-		                 });
-		snap->diagnostics.reserve(compiler.parserContext.diagnostics.size());
-		for (const auto &diag : compiler.parserContext.diagnostics) {
-			Diagnostic d = diag;
-			if (d.endLine == 0) d.endLine = d.line;
-			if (d.endCol <= d.col) d.endCol = d.col + 1;
-			if (d.code.empty()) d.code = classifyErrorCode(d.message);
-			snap->diagnostics.push_back(std::move(d));
-		}
+		snap->diagnostics = ReflectionEngine::sortedDiagnostics(compiler);
 
 		snap->builtinClasses = ReflectionEngine::getClasses<NativeReflectionAdapter>(compiler);
 		snap->builtinFunctions = ReflectionEngine::getFunctions<NativeReflectionAdapter>(compiler);

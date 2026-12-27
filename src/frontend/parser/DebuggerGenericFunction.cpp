@@ -1009,6 +1009,7 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 		context.newPositionOfStaticDeclaration =
 		    lastNewPositionOfStaticDeclaration;
 
+		ParserContext::SuperArgumentScope otherFunction(context, std::nullopt);
 		newFuncInfo->body.resolve(in_data);
 		newFuncInfo->body.optimize(in_data);
 		newCreateFuncNode->optimize(in_data);

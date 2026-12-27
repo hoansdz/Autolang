@@ -246,6 +246,7 @@ struct BlockStructure {
 	};
 	std::vector<Bracket> brackets;
 	std::vector<ClosedBlock> closedBlocks;
+	std::vector<ClosedBlock> multiLineParens; // cặp '(' ... ')' đã đóng, nằm trên nhiều dòng
 	uint32_t templateDepth = 0;
 	UnfinishedKind unfinished = UnfinishedKind::NONE;
 	uint32_t lastLine = 0; // dòng cuối cùng của mã

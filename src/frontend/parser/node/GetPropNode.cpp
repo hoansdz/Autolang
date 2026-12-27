@@ -56,7 +56,23 @@ ExprNode *GetPropNode::resolve(in_func) {
 	return this;
 }
 
+// Fields of the class itself get their initial values before super(...), what
+// it inherits does not
+static ParserContext::SuperArgumentScope checkThisBeforeSuper(in_func,
+                                                              GetPropNode &node) {
+	if (!isThisBeforeSuper(in_data, node.caller))
+		return {context, context.superArgumentOf};
+	auto clazz = compile.classes[*context.superArgumentOf];
+	const auto &name = context.lexerString[node.nameId];
+	auto &inherited = compile.classes[clazz->parentId]->memberMap;
+	if (clazz->memberMap.find(name) == clazz->memberMap.end() ||
+	    inherited.find(name) != inherited.end())
+		throwThisBeforeSuper(in_data, &node);
+	return {context, std::nullopt};
+}
+
 bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
+	auto superArgument = checkThisBeforeSuper(in_data, *this);
 	if (caller->kind != NodeType::CLASS_ACCESS) {
 		caller->optimize(in_data);
 	}
@@ -203,6 +219,7 @@ void GetPropNode::applyMemberCast() {
 }
 
 ExprNode *GetPropNode::optimize(in_func) {
+	auto superArgument = checkThisBeforeSuper(in_data, *this);
 	if (caller->kind != NodeType::CLASS_ACCESS) {
 		caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
 	}

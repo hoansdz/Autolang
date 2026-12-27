@@ -2,6 +2,7 @@
 #define OPTIMIZE_NODE_CPP
 
 #include <charconv>
+#include "shared/IntDivision.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -276,7 +277,7 @@ ConstValueNode *divide(in_func, ConstValueNode *left, ConstValueNode *right) {
 			switch (right->classId) {
 				case Autolang::DefaultClass::intClassId:
 					return context.constValuePool.push(left->line,
-					                                   left->i / right->i);
+					                                   divideInt(left->i, right->i));
 				case Autolang::DefaultClass::floatClassId:
 					return context.constValuePool.push(left->line,
 					                                   left->i / right->f);
@@ -316,7 +317,7 @@ ConstValueNode *mod(in_func, ConstValueNode *left, ConstValueNode *right) {
 			switch (right->classId) {
 				case Autolang::DefaultClass::intClassId:
 					return context.constValuePool.push(left->line,
-					                                   left->i % right->i);
+					                                   remainderInt(left->i, right->i));
 				case Autolang::DefaultClass::floatClassId:
 					return context.constValuePool.push(
 					    left->line,

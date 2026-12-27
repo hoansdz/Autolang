@@ -1300,8 +1300,6 @@ KNOWN_BUGS: dict[str, str] = {
     's_bool_plus': "Bool cộng vào chuỗi in ra 1/0 thay vì true/false",
     's_plus_bool': "Bool cộng vào chuỗi in ra 1/0 thay vì true/false",
     's_toint_over': "toIntOrNull trả số lớn nhất khi tràn thay vì null",
-    'n_minint': "số Int nhỏ nhất chia cho -1 làm sập tiến trình",
-    'n_minint_mod': "số Int nhỏ nhất chia dư cho -1 làm sập tiến trình",
     'k_super': "gọi super.f() bên trong chính hàm ghi đè f bị từ chối",
     'k_super3': "gọi super.f() bên trong chính hàm ghi đè f bị từ chối",
     'k_default_ref': "giá trị mặc định không dùng được tham số đứng trước",
@@ -1310,7 +1308,6 @@ KNOWN_BUGS: dict[str, str] = {
     'k_noinit': "trường không có giá trị ban đầu chỉ báo lỗi lúc chạy",
     'k_ctor_noassign': "trường không được gán trong hàm tạo chỉ báo lỗi lúc chạy",
     'e_print': "nội suy giá trị enum vào chuỗi bị từ chối",
-    'g_lambda_null': "lambda nhận phần tử null của Array<T?> như giá trị khác null rồi sập máy ảo",
     'z_safe_set': "gán qua '?.' bị từ chối",
     'l_rec': "không gọi được trường hàm nullable bằng 'r.f!(x)'",
 }

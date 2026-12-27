@@ -715,6 +715,8 @@ struct SmartCastInfo {
 	bool originalNullReassigned = false;
 	// Inferred from a safe access chain (x?.f == value)
 	bool fromSafeAccess = false;
+	// Null check of a member that nothing can change afterwards
+	bool fromStableMember = false;
 
 	void apply();
 	void restore();
@@ -735,6 +737,10 @@ void extractSmartCasts(in_func, HasClassIdNode *cond,
 void mergeSafeAccessCasts(in_func, HasClassIdNode *cond,
                           SmallVector<SmartCastInfo, 2> *trueCasts,
                           SmallVector<SmartCastInfo, 2> *falseCasts);
+
+// True when the statement always leaves the block it is in: return, throw,
+// break, continue, or an if/when whose branches all do.
+bool alwaysExits(const ExprNode *node);
 
 struct IfNode : NullableNode {
 	HasClassIdNode *condition;
@@ -774,8 +780,13 @@ struct IfNode : NullableNode {
 struct WhileNode : CanBreakContinueNode {
 	HasClassIdNode *condition;
 	SmallVector<SmartCastInfo, 2> trueCasts;
+	// Hold after the loop when no "break" leaves it
+	SmallVector<SmartCastInfo, 2> falseCasts;
 	// The step of "for (init; condition; step)": runs after "continue" too
 	BlockNode step;
+	bool hasBreak = false;
+	// "while (true)" without a break: nothing after the loop runs
+	bool isEndless() const;
 	WhileNode(uint32_t line)
 	    : CanBreakContinueNode(NodeType::WHILE, line), step(line) {}
 	ExprNode *resolve(in_func) override;
@@ -868,6 +879,10 @@ ClassDeclaration *createElementDeclaration(in_func,
                                            ClassDeclaration *declaration,
                                            bool nullable);
 bool acceptNull(HasClassIdNode *node);
+
+// 'node' is 'this' inside the arguments of super(...)
+bool isThisBeforeSuper(in_func, HasClassIdNode *node);
+[[noreturn]] void throwThisBeforeSuper(in_func, ExprNode *node);
 
 // 'node' reads a variable whose declared type is nullable while its current
 // type may not be
@@ -970,6 +985,8 @@ struct FunctionAccessNode : HasClassIdNode {
 };
 
 struct CreateClosureNode : HasClassIdNode {
+	std::vector<ReturnNode *> inferredReturns;
+	bool inferReturn = false;
 	SmallVector<HasClassIdNode *, 4> objects;
 	SmallVector<DeclarationNode *, 4> newDeclaration;
 	std::vector<uint8_t> currentBytecodes;

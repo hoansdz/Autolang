@@ -422,8 +422,7 @@ void ParserContext::init(CompiledProgram &compile) {
 	                 {Lexer::TokenType::GTE, OP_GREATER_EQ},
 	                 {Lexer::TokenType::LTE, OP_LESS_EQ}};
 
-	stdLexerString = lexerString;
-	stdLexerStringMap = lexerStringMap;
+	stdLexerStringMark = markLexerStrings();
 }
 
 void ParserContext::refresh(CompiledProgram &compile) {
@@ -460,7 +459,10 @@ void ParserContext::refresh(CompiledProgram &compile) {
 
 	hasError = false;
 	canBreakContinue = false;
+	loopHasBreak = false;
 	justFindStatic = false;
+	justFindStaticMember = false;
+	allowTrailingClosure = true;
 	isInGeneric = false;
 	vtablesBuilt = false;
 
@@ -497,7 +499,6 @@ void ParserContext::refresh(CompiledProgram &compile) {
 	whilePool.destroy();
 	tryCatchPool.destroy();
 	skipNodePool.destroy();
-	closureScopes.clear();
 	genericDataPool.destroy();
 
 	declarationNodePool.refresh();
@@ -545,8 +546,7 @@ void ParserContext::refresh(CompiledProgram &compile) {
 	}
 	constStringMap.clear();
 	lastErrorMessage.clear();
-	lexerString = stdLexerString;
-	lexerStringMap = stdLexerStringMap;
+	rewindLexerStrings(stdLexerStringMark);
 }
 
 static std::string escapeJsonString(const std::string& str) {
@@ -696,15 +696,13 @@ HasClassIdNode *ParserContext::findDeclaration(in_func, uint32_t line,
 			return node;
 		}
 	}
-	if (currentFunctionId != mainFunctionId) {
+	if (currentFunctionId != mainFunctionId || (currentClosureNode && inGlobal && !currentClassId)) {
 		auto funcInfo = getCurrentFunctionInfo(in_data);
 		AccessNode *node =
 		    funcInfo->findDeclaration(in_data, line, nameId, justFindStatic);
 		if (node) {
-			if (context.currentClosureNode && !node->declaration->isGlobal) {
-				// if (node->declaration->isGlobal) {
-				// std::cerr << context.lexerString[nameId] << "\n";
-				// }
+			if (context.currentClosureNode &&
+			    (!node->declaration->isGlobal || node->declaration->isLoopBinding)) {
 				for (auto closure : context.closureScopes) {
 					closure->parameter->parameters.insert(
 					    closure->parameter->parameters.begin(),
@@ -751,6 +749,29 @@ isNotStatic:;
 	    std::string(name) +
 	        " is not static", "Non-static members require an instance to "
 	        "be accessed");
+}
+
+void ParserContext::pushScope(in_func) {
+	if (context.currentClosureNode) {
+		context.currentClosureNode->scopes.emplace_back();
+		return;
+	}
+	getCurrentFunctionInfo(in_data)->scopes.emplace_back();
+}
+
+void ParserContext::popScope(in_func) {
+	if (context.currentClosureNode) {
+		// The slots are not reused: optimizing the body may still add variables
+		context.currentClosureNode->scopes.pop();
+		return;
+	}
+	// Static initializers run before the file body. Reusing a file block's
+	// slots for a later static would let the loop overwrite that static.
+	if (currentFunctionId == mainFunctionId) {
+		getMainFunctionInfo(in_data)->scopes.pop();
+		return;
+	}
+	getCurrentFunctionInfo(in_data)->popBackScope();
 }
 
 DeclarationNode *ParserContext::makeDeclarationNode(

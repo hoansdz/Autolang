@@ -288,10 +288,34 @@ AObject *pop(NativeFuncInData) {
 	}
 }
 
+// A callback may clear or reallocate its receiver. Keep a shallow copy
+// alive across calls, including all object elements and exceptional exits.
+class ArraySnapshot {
+	ANotifier &notifier;
+	AObject *copy;
+
+public:
+	explicit ArraySnapshot(NativeFuncInData)
+	    : notifier(notifier), copy(clone(notifier, args, argSize)) {
+		copy->retain();
+	}
+	ArraySnapshot(const ArraySnapshot &) = delete;
+	~ArraySnapshot() { notifier.release(copy); }
+	AArray *get() const { return copy->array; }
+
+	void publish(AArray *target) {
+		// Preserve receiver identity and let the snapshot release the old data.
+		auto *source = get();
+		std::swap(target->size, source->size);
+		std::swap(target->maxSize, source->maxSize);
+		std::swap(target->raw, source->raw);
+	}
+};
+
 AObject *for_each(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 
 	switch (array->key) {
 		case DefaultClass::intClassId: {
@@ -333,9 +357,9 @@ AObject *for_each(NativeFuncInData) {
 }
 
 AObject *for_each_with_index(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 
 	auto indexObj = notifier.createInt(0);
 	indexObj->retain();
@@ -389,9 +413,9 @@ AObject *for_each_with_index(NativeFuncInData) {
 }
 
 AObject *for_each_indexed(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 
 	auto indexObj = notifier.createInt(0);
 	indexObj->retain();
@@ -447,7 +471,8 @@ AObject *for_each_indexed(NativeFuncInData) {
 AObject *filter(NativeFuncInData) {
 	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 
 	auto newArr = notifier.createArray(arr->type, array->key);
 	switch (array->key) {
@@ -510,7 +535,8 @@ AObject *filter(NativeFuncInData) {
 AObject *sort(NativeFuncInData) {
 	auto arr = args[0];
 	auto comparator = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 
 	if (array->size <= 1) {
 		return nullptr;
@@ -587,6 +613,7 @@ AObject *sort(NativeFuncInData) {
 		}
 	}
 
+	if (!hasErr) snapshot.publish(arr->array);
 	return nullptr;
 }
 
@@ -1247,21 +1274,21 @@ AObject *sorted(NativeFuncInData) {
 						std::stable_sort(array->objData, array->objData + array->size,
 						                 [](AObject *a, AObject *b) {
 							                 if (!a || !b) return a != nullptr;
-							                 return a->chr > b->chr;
+							                 return a->chr < b->chr;
 						                 });
 						break;
 					case DefaultClass::intClassId:
 						std::stable_sort(array->objData, array->objData + array->size,
 						                 [](AObject *a, AObject *b) {
 							                 if (!a || !b) return a != nullptr;
-							                 return a->i > b->i;
+							                 return a->i < b->i;
 						                 });
 						break;
 					case DefaultClass::floatClassId:
 						std::stable_sort(array->objData, array->objData + array->size,
 						                 [](AObject *a, AObject *b) {
 							                 if (!a || !b) return a != nullptr;
-							                 return a->f > b->f;
+							                 return a->f < b->f;
 						                 });
 						break;
 					case DefaultClass::stringClassId:
@@ -1270,7 +1297,7 @@ AObject *sorted(NativeFuncInData) {
 							                 if (!a || !b) return a != nullptr;
 							                 auto sa = std::string_view(a->str->data, a->str->size);
 							                 auto sb = std::string_view(b->str->data, b->str->size);
-							                 return sa > sb;
+							                 return sa < sb;
 						                 });
 						break;
 					default:
@@ -1569,9 +1596,9 @@ static inline ClassId getArrayGenericKey(ANotifier &notifier, ClassId classId) {
 }
 
 AObject *map(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 	ClassId returnId = notifier.callFrame->func->returnId;
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
@@ -2720,9 +2747,9 @@ static inline bool isNegativeResult(AObject *res) {
 static HashMap<AArray *, std::vector<double>> lastSortScores;
 
 AObject *sorted_by(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 	ClassId returnId = notifier.callFrame->func->returnId;
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
@@ -2774,9 +2801,9 @@ AObject *sorted_by(NativeFuncInData) {
 }
 
 AObject *sorted_by_descending(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 	ClassId returnId = notifier.callFrame->func->returnId;
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
@@ -2954,9 +2981,9 @@ AObject *then_by_descending(NativeFuncInData) {
 }
 
 AObject *sorted_with(NativeFuncInData) {
-	auto arr = args[0];
 	auto compObj = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 	ClassId returnId = notifier.callFrame->func->returnId;
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
@@ -3072,7 +3099,8 @@ AObject *sorted_with(NativeFuncInData) {
 AObject *sort_with(NativeFuncInData) {
 	auto arr = args[0];
 	auto compObj = args[1];
-	auto array = arr->array;
+	ArraySnapshot snapshot(notifier, args, argSize);
+	auto array = snapshot.get();
 	if (array->size <= 1) return arr;
 
 	AObject *selectorsArr = nullptr;
@@ -3187,6 +3215,7 @@ AObject *sort_with(NativeFuncInData) {
 			break;
 		}
 	}
+	if (!hasErr) snapshot.publish(arr->array);
 	return arr;
 }
 

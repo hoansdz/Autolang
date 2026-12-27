@@ -149,6 +149,21 @@ static AccessTarget extractDeclaration(in_func, HasClassIdNode *node) {
 	return {};
 }
 
+// A getter resolves to a call. Only direct reads through immutable
+// declarations can reuse a null check on a member in later statements.
+static bool isStableMember(HasClassIdNode *node) {
+	if (!node || node->kind != NodeType::GET_PROP) return false;
+	while (node && node->kind == NodeType::GET_PROP) {
+		auto *field = static_cast<GetPropNode *>(node);
+		if (!field->declaration || !field->declaration->isVal) return false;
+		node = field->caller;
+	}
+	if (!node || node->kind != NodeType::VAR) return false;
+	auto *decl = static_cast<VarNode *>(node)->declaration;
+	return decl && (decl->isVal || (!decl->isGlobal && !decl->isCapturedByClosure &&
+	                                !decl->reassigned));
+}
+
 static bool isNullNode(in_func, HasClassIdNode *node) {
 	if (!node) return false;
 	if (node->kind == NodeType::CONST_VAL && node->classId == DefaultClass::nullClassId) {
@@ -229,6 +244,18 @@ static void addSmartCast(SmallVector<SmartCastInfo, 2> &casts, const AccessTarge
 	info.targetClassId = classId;
 	info.targetClassDeclaration = classDecl;
 	casts.push_back(info);
+}
+
+// 'node' was compared with null
+static void addNullCheckCast(in_func, HasClassIdNode *node,
+                             SmallVector<SmartCastInfo, 2> &casts) {
+	auto target = extractDeclaration(in_data, node);
+	if (!target) return;
+	addSmartCast(casts, target, false);
+	if (!isStableMember(node)) return;
+	for (auto &cast : casts) {
+		if (cast.target() == target) cast.fromStableMember = true;
+	}
 }
 
 // Variable that must be non-null whenever the safe access chain is non-null:
@@ -317,7 +344,7 @@ void mergeSafeAccessCasts(in_func, HasClassIdNode *cond,
 	                SmallVector<SmartCastInfo, 2> *casts) {
 		if (!casts) return;
 		for (auto &cast : found) {
-			if (cast.fromSafeAccess) {
+			if (cast.fromSafeAccess || (cast.fromStableMember && !cast.hasTargetClass)) {
 				addSmartCast(*casts, cast.target(), false);
 			}
 		}
@@ -352,11 +379,9 @@ void extractSmartCasts(in_func, HasClassIdNode *cond,
 		case Lexer::TokenType::NOTEQ:
 		case Lexer::TokenType::NOTEQEQ: {
 			if (isNullNode(in_data, binary->right)) {
-				auto decl = extractDeclaration(in_data, binary->left);
-				if (decl) addSmartCast(trueCasts, decl, false);
+				addNullCheckCast(in_data, binary->left, trueCasts);
 			} else if (isNullNode(in_data, binary->left)) {
-				auto decl = extractDeclaration(in_data, binary->right);
-				if (decl) addSmartCast(trueCasts, decl, false);
+				addNullCheckCast(in_data, binary->right, trueCasts);
 			}
 			addSafeAccessCast(in_data, binary->left, binary->right, typesKnown,
 			                  falseCasts, trueCasts);
@@ -367,11 +392,9 @@ void extractSmartCasts(in_func, HasClassIdNode *cond,
 		case Lexer::TokenType::EQEQ:
 		case Lexer::TokenType::EQEQEQ: {
 			if (isNullNode(in_data, binary->right)) {
-				auto decl = extractDeclaration(in_data, binary->left);
-				if (decl) addSmartCast(falseCasts, decl, false);
+				addNullCheckCast(in_data, binary->left, falseCasts);
 			} else if (isNullNode(in_data, binary->left)) {
-				auto decl = extractDeclaration(in_data, binary->right);
-				if (decl) addSmartCast(falseCasts, decl, false);
+				addNullCheckCast(in_data, binary->right, falseCasts);
 			}
 			addSafeAccessCast(in_data, binary->left, binary->right, typesKnown,
 			                  trueCasts, falseCasts);
@@ -478,22 +501,12 @@ ExprNode *IfNode::resolve(in_func) {
 	for (auto &cast : trueCasts) cast.apply();
 	ifTrue.resolve(in_data);
 	for (auto &cast : trueCasts) cast.restore();
-	if (!ifTrue.nodes.empty() && ifTrue.nodes.back()) {
-		auto lastKind = ifTrue.nodes.back()->kind;
-		if (lastKind == NodeType::RET || lastKind == NodeType::THROW || lastKind == NodeType::SKIP) {
-			trueBranchReturns = true;
-		}
-	}
+	if (alwaysExits(&ifTrue)) trueBranchReturns = true;
 	if (ifFalse) {
 		for (auto &cast : falseCasts) cast.apply();
 		ifFalse->resolve(in_data);
 		for (auto &cast : falseCasts) cast.restore();
-		if (!ifFalse->nodes.empty() && ifFalse->nodes.back()) {
-			auto falseLastKind = ifFalse->nodes.back()->kind;
-			if (falseLastKind == NodeType::RET || falseLastKind == NodeType::THROW || falseLastKind == NodeType::SKIP) {
-				falseBranchReturns = true;
-			}
-		}
+		if (alwaysExits(ifFalse)) falseBranchReturns = true;
 	}
 	return this;
 }

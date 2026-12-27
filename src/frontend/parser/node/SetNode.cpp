@@ -13,6 +13,11 @@ ExprNode *SetNode::resolve(in_func) {
 		static_cast<UnknowNode *>(detach)->autoDeclare = true;
 	}
 	detach = static_cast<HasClassIdNode *>(detach->resolve(in_data));
+	if (detach->kind == NodeType::VAR) {
+		auto *target = static_cast<VarNode *>(detach);
+		if (target->declaration && !target->isInitDeclaration)
+			target->declaration->reassigned = true;
+	}
 	value = static_cast<HasClassIdNode *>(value->resolve(in_data));
 	if (detach->kind == NodeType::CALL) {
 		auto result = static_cast<CallNode *>(detach);

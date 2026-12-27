@@ -260,8 +260,12 @@ struct ParserContext {
 	std::vector<std::string_view> lexerString;
 	HashMap<std::string_view, LexerStringId> lexerStringMap;
 
-	std::vector<std::string_view> stdLexerString;
-	HashMap<std::string_view, LexerStringId> stdLexerStringMap;
+	// Phần đầu bảng chuỗi (từ khóa + thư viện sẵn có) được giữ lại khi refresh
+	struct LexerStringMark {
+		size_t count = 0;
+		StringArena::Mark arena;
+	};
+	LexerStringMark stdLexerStringMark;
 
 	Lexer::Context *mainLexerContext;
 	HashMap<std::string, LibraryData *> importMap;
@@ -312,6 +316,8 @@ struct ParserContext {
 
 	bool hasError = false;
 	bool canBreakContinue = false;
+	// A 'break' was parsed for the innermost loop being parsed
+	bool loopHasBreak = false;
 	bool allowTrailingClosure = true;
 	bool ignoreForeignImports = true;
 	bool kotlinCompatEnabled = true;
@@ -341,6 +347,30 @@ struct ParserContext {
 	// Variables that hold null in the block being optimized (NullReassignScope)
 	std::vector<DeclarationNode *> nullReassigned;
 
+	// The class whose constructor arguments of super(...) are being optimized:
+	// what it inherits does not exist yet
+	std::optional<ClassId> superArgumentOf = std::nullopt;
+	struct SuperArgumentScope {
+		std::optional<ClassId> &slot;
+		std::optional<ClassId> last;
+		SuperArgumentScope(ParserContext &context, std::optional<ClassId> value)
+		    : slot(context.superArgumentOf), last(slot) {
+			slot = value;
+		}
+		~SuperArgumentScope() { slot = last; }
+	};
+	// The "{" after a condition written without parentheses opens the body. An
+	// error thrown by the condition must not leave this setting behind.
+	struct NoTrailingClosureScope {
+		bool &slot;
+		bool last;
+		explicit NoTrailingClosureScope(ParserContext &context)
+		    : slot(context.allowTrailingClosure), last(slot) {
+			slot = false;
+		}
+		NoTrailingClosureScope(const NoTrailingClosureScope &) = delete;
+		~NoTrailingClosureScope() { slot = last; }
+	};
 	struct SaveMustReturnValueNode {
 		ParserContext &context;
 		HasClassIdNode *saved;
@@ -481,6 +511,9 @@ struct ParserContext {
 	inline Function *getCurrentFunction(in_func) {
 		return compile.functions[currentFunctionId];
 	}
+	// A block belongs to the closure being parsed, or else to the function
+	void pushScope(in_func);
+	void popScope(in_func);
 	inline FunctionInfo *getCurrentFunctionInfo(in_func) {
 		return functionInfo[currentFunctionId];
 	}
@@ -539,6 +572,17 @@ struct ParserContext {
 		lexerStringMap[arenaStr] = id;
 		lexerString.push_back(arenaStr);
 		return id;
+	}
+	inline LexerStringMark markLexerStrings() const {
+		return {lexerString.size(), stringArena.mark()};
+	}
+	// Bỏ các chuỗi thêm sau `mark`. Chỉ gọi khi không còn gì trỏ tới chúng.
+	inline void rewindLexerStrings(const LexerStringMark &mark) {
+		while (lexerString.size() > mark.count) {
+			lexerStringMap.erase(lexerString.back());
+			lexerString.pop_back();
+		}
+		stringArena.rewind(mark.arena);
 	}
 	static constexpr bool isInfixFunctionName(LexerStringId id) noexcept {
 		return id == lexerIdstep || id == lexerIddownTo;
