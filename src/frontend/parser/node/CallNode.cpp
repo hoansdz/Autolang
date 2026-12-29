@@ -1804,18 +1804,27 @@ ExprNode *CallNode::optimize(in_func) {
 
 		if (caller) {
 			auto callerClassInfo = context.classInfo[caller->classId];
+			// `Lớp.f()` only reaches static functions (see the check in the call
+			// resolution below); a constructor is never reached through `.`
+			bool staticAccess = caller->kind == NodeType::CLASS_ACCESS;
 			if (callerClassInfo) {
 				for (const auto &[fNameId, fIds] : callerClassInfo->allFunction) {
+					if (fIds.empty())
+						continue;
+					auto *fn = compile.functions[fIds[0]];
+					if (fn && (fn->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR))
+						continue;
+					if (fn && staticAccess &&
+					    !(fn->functionFlags & FunctionFlags::FUNC_IS_STATIC))
+						continue;
 					std::string desc;
-					if (!fIds.empty()) {
-						auto fInfo = context.functionInfo[fIds[0]];
-						if (fInfo)
-							desc = fInfo->description;
-					}
+					auto fInfo = context.functionInfo[fIds[0]];
+					if (fInfo)
+						desc = fInfo->description;
 					suggestions.add(context.lexerString[fNameId], true, desc);
 				}
 				for (auto *decl : callerClassInfo->member) {
-					if (decl)
+					if (decl && !staticAccess)
 						suggestions.add(decl->name);
 				}
 				for (const auto [_, declarationNode] :

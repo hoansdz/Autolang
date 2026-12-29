@@ -1438,8 +1438,13 @@ class LanguageIntelligenceEngine {
 					collectScopeVarsInBlock(compiler, file, fn->body, fRange, depth + 1, declIdMap, out);
 					break;
 				}
-				case NodeType::IF: {
-					auto *ifn = static_cast<IfNode *>(stmt);
+				case NodeType::IF:
+				case NodeType::WHEN: {
+					// `when` keeps its branches as a chain of IfNode
+					auto *ifn = stmt->kind == NodeType::WHEN ? static_cast<WhenNode *>(stmt)->ifNode
+					                                         : static_cast<IfNode *>(stmt);
+					if (!ifn)
+						break;
 					SourceRange tRange = blockToRange(file, ifn->ifTrue, blockRange);
 					collectScopeVarsInBlock(compiler, file, ifn->ifTrue, tRange, depth + 1, declIdMap, out);
 					if (ifn->ifFalse) {

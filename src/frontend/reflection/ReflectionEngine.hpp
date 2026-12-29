@@ -2225,6 +2225,11 @@ class ReflectionEngine {
 		for (size_t i = 0; i < nodes.size(); ++i) {
 			auto *stmt = nodes[i];
 			if (!stmt) continue;
+			// `when` keeps its branches as a chain of IfNode
+			if (stmt->kind == NodeType::WHEN) {
+				stmt = static_cast<WhenNode *>(stmt)->ifNode;
+				if (!stmt) continue;
+			}
 
 			auto *nc = extractElvisNode(stmt);
 			if (nc && isElvisRightExitsEarly(nc)) {
@@ -2415,6 +2420,11 @@ class ReflectionEngine {
 		for (size_t i = 0; i < block.nodes.size(); ++i) {
 			auto *stmt = block.nodes[i];
 			if (!stmt) continue;
+			// `when` keeps its branches as a chain of IfNode
+			if (stmt->kind == NodeType::WHEN) {
+				stmt = static_cast<WhenNode *>(stmt)->ifNode;
+				if (!stmt) continue;
+			}
 
 			if (stmt->kind == NodeType::DECLARATION) {
 				auto *decl = static_cast<DeclarationNode *>(stmt);

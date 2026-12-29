@@ -2653,6 +2653,177 @@ assert(gFlag == 2, "p12 runtime g closure call")
 		}
 	}
 
+	// Global `val n = c ?: ...` where `c` has no type (its initializer failed):
+	// the assignment used to be optimized twice and segfault. Must fail cleanly.
+	{
+		totalCount++;
+		bool ok = true;
+		const char *bad[] = {
+			"val c = undefinedFn(1)\nval n = c ?: 1\n",
+			"val c = undefinedFn(1)\nval n = c ?: \"\"\nprintln(n)\n",
+			"val c = undefinedFn(1)\nval d = c\nval n = d ?: 1\n",
+		};
+		for (const char *code : bad) {
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			auto res = comp.checkScript(code);
+			if (res.ok || res.diagnostics.empty()) {
+				ok = false;
+				std::cerr << "ElvisUntypedGlobal: expected compile error for: " << code << "\n";
+			}
+		}
+		// Valid globals with `?:` still compile and infer their type
+		const char *good[] = {
+			"val c: Int? = null\nval n = c ?: 1\nprintln(n + 1)\n",
+			"val c: String? = \"a\"\nval n = c ?: \"b\"\nprintln(n.length())\n",
+		};
+		for (const char *code : good) {
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			auto res = comp.checkScript(code);
+			if (!res.ok) {
+				ok = false;
+				std::cerr << "ElvisUntypedGlobal: expected success for: " << code << "\n";
+			}
+		}
+		// getCompletions repairs `c.x ?: 1` into `c ?: 1` and compiles it
+		{
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			comp.checkScript("val c = undefinedFn(1)\nval n = c.x ?: 1\n", "input.al");
+			(void)comp.getCompletions("input.al", 2, 11);
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testElvisUntypedGlobalNoCrash\n";
+		} else {
+			std::cerr << "Failed testElvisUntypedGlobalNoCrash\n";
+		}
+	}
+
+	// Unknown function called through a class or an object: suggestions list
+	// only what that access can reach. No constructor (`Repo.Repo` is not
+	// callable), and no instance members after `Repo.` (static access).
+	{
+		totalCount++;
+		bool ok = true;
+		const char *decls =
+		    "class Repo {\n"
+		    "    val label: String = \"r\"\n"
+		    "    static fun listItems(): Array<Int> { return [1] }\n"
+		    "    static fun searchItems(q: String): Array<Int> { return [2] }\n"
+		    "    fun getItem(id: Int): Int { return id }\n"
+		    "}\n";
+		struct Case {
+			const char *call;
+			const char *mustHave;
+			const char *mustNot[3];
+		};
+		const Case cases[] = {
+		    {"val x = Repo.getItems(1)\n", "listItems", {"Repo", "getItem", "label"}},
+		    {"val x = Repo?.getItems(1)\n", "listItems", {"Repo", "getItem", "label"}},
+		    {"val r = Repo()\nval x = r.getItems(1)\n", "getItem", {"Repo", nullptr, nullptr}},
+		};
+		for (const Case &c : cases) {
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			std::string code = std::string(decls) + c.call;
+			auto res = comp.checkScript(code);
+			const Autolang::Diagnostic *hit = nullptr;
+			for (const auto &d : res.diagnostics)
+				if (d.code == "OVERLOAD_NOT_FOUND") hit = &d;
+			if (!hit) {
+				ok = false;
+				std::cerr << "MemberSuggest: no OVERLOAD_NOT_FOUND for: " << c.call << "\n";
+				continue;
+			}
+			const auto &s = hit->suggestions;
+			if (std::find(s.begin(), s.end(), c.mustHave) == s.end()) {
+				ok = false;
+				std::cerr << "MemberSuggest: missing '" << c.mustHave << "' for: " << c.call << "\n";
+			}
+			for (const char *bad : c.mustNot) {
+				if (bad && std::find(s.begin(), s.end(), bad) != s.end()) {
+					ok = false;
+					std::cerr << "MemberSuggest: unexpected '" << bad << "' for: " << c.call << "\n";
+				}
+			}
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testMemberCallSuggestionsReachable\n";
+		} else {
+			std::cerr << "Failed testMemberCallSuggestionsReachable\n";
+		}
+	}
+
+	// Locals declared inside a `when` branch are in scope there (scopeAt and
+	// completions), the same as inside an `if` branch; a local of one branch is
+	// not visible in another.
+	{
+		totalCount++;
+		bool ok = true;
+		const std::string decls =
+		    "class P { val id: String = \"a\"; val keeperId: String = \"k\" }\n"
+		    "val n = 1\n";
+		auto hasName = [](const std::vector<Autolang::VarMeta> &vars, const char *name) {
+			for (const auto &v : vars)
+				if (v.name == name)
+					return true;
+			return false;
+		};
+		{
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			const std::string code = decls +
+			                         "when {\n"
+			                         "    n == 0 -> {\n"
+			                         "        val t: P? = P()\n"
+			                         "        println(t)\n"
+			                         "    }\n"
+			                         "    else -> {\n"
+			                         "        val u = P()\n"
+			                         "        println(u)\n"
+			                         "    }\n"
+			                         "}\n";
+			auto inFirst = comp.scopeAt(code, 6, 9);
+			auto inElse = comp.scopeAt(code, 10, 9);
+			if (!hasName(inFirst, "t") || !hasName(inElse, "u") || hasName(inElse, "t")) {
+				ok = false;
+				std::cerr << "WhenBranchScope: scopeAt t(first)=" << hasName(inFirst, "t")
+				          << " u(else)=" << hasName(inElse, "u") << " t(else)=" << hasName(inElse, "t") << "\n";
+			}
+		}
+		{
+			// Unknown member followed by `?:`: completions repair the line and
+			// must still find the type of the branch local `t`
+			Autolang::ACompiler comp;
+			comp.setOnError([](std::string_view) {});
+			const std::string code = decls +
+			                         "when {\n"
+			                         "    n == 0 -> {\n"
+			                         "        val t: P? = P()\n"
+			                         "        val z = t?.penId ?: \"\"\n";
+			comp.analyze("input.al", code);
+			auto items = comp.getCompletions("input.al", 6, 20);
+			bool hasKeeper = false;
+			for (const auto &it : items)
+				if (it.label == "keeperId")
+					hasKeeper = true;
+			if (!hasKeeper) {
+				ok = false;
+				std::cerr << "WhenBranchScope: completions after `t?.` in a when branch miss keeperId ("
+				          << items.size() << " items)\n";
+			}
+		}
+		if (ok) {
+			passedCount++;
+			std::cout << "Passed testWhenBranchScope\n";
+		} else {
+			std::cerr << "Failed testWhenBranchScope\n";
+		}
+	}
+
 	{
 		totalCount++;
 		bool ok = true;

@@ -2,6 +2,7 @@
 #define SET_NODE_CPP
 
 #include "Node.hpp"
+#include <exception>
 #include "frontend/parser/ImplicitConversion.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "shared/DefaultClass.hpp"
@@ -209,6 +210,29 @@ static void markNullReassign(in_func, HasClassIdNode *detach, bool isNullable) {
 
 ExprNode *SetNode::optimize(in_func) {
 	// Detach has nullClassId because it was not evaluated
+	// A global declared by this very assignment must not infer its type from it
+	// while it runs: that optimizes `value` twice, and the first pass can free
+	// nodes the second one still uses (`val c = nope(1)` then `val n = c ?: 1`).
+	// The type is set from `value` below.
+	// If this assignment fails, drop the initializer like inferGlobalType does,
+	// so later reads of the global do not run it again and repeat the error.
+	struct SelfInitGuard {
+		DeclarationNode *decl = nullptr;
+		int pendingExceptions = std::uncaught_exceptions();
+		~SelfInitGuard() {
+			if (!decl) return;
+			decl->isInferring = false;
+			if (std::uncaught_exceptions() > pendingExceptions) decl->initNode = nullptr;
+		}
+	} selfInit;
+	if (detach->kind == NodeType::VAR) {
+		auto *target = static_cast<VarNode *>(detach);
+		if (target->declaration && target->declaration->initNode == this &&
+		    !target->declaration->isInferring) {
+			selfInit.decl = target->declaration;
+			selfInit.decl->isInferring = true;
+		}
+	}
 	detach = static_cast<HasClassIdNode *>(detach->optimize(in_data));
 
 	switch (value->classId) {

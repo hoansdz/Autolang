@@ -210,6 +210,21 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 				}
 				auto whenNode = context.whenNodePool.push(firstLine, initializer, mainIfNode);
 				whenNode->setSpan(startTok, *token);
+				// A branch after the first lives in the previous branch's
+				// `ifFalse` block; that block and its IfNode run to the closing
+				// '}' so position lookups (scopeAt, completions) can find it;
+				// the `else` body (col set by loadBody) ends the chain
+				for (IfNode *link = mainIfNode; link; ) {
+					link->endLine = token->line;
+					link->endCol = ExprNode::tokenLastCol(*token);
+					BlockNode *next = link->ifFalse;
+					if (!next || next->col != 0 || next->nodes.size() != 1 ||
+					    next->nodes[0]->kind != NodeType::IF)
+						break;
+					next->endLine = token->line;
+					next->endCol = ExprNode::tokenLastCol(*token);
+					link = static_cast<IfNode *>(next->nodes[0]);
+				}
 				return whenNode;
 			}
 			case Lexer::TokenType::ELSE: {
@@ -244,13 +259,13 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 					    context.constValuePool.push(token->line, true);
 					ifNode->condition->col = 0;
 					ifNode->condition->endCol = 0;
-					loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true);
+					loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true, &ifNode->ifTrue);
 					break;
 				}
 				currentIfNode->ifFalse =
 				    context.blockNodePool.push(token->line);
 				loadBody<false>(in_data, currentIfNode->ifFalse->nodes, i,
-				                true);
+				                true, currentIfNode->ifFalse);
 				break;
 			}
 			default: {
@@ -298,7 +313,7 @@ HasClassIdNode *loadWhen(in_func, size_t &i, bool mustReturnValue) {
 				};
 				bindSubject(bindSubject, condition);
 				for (auto &cast : ifNode->trueCasts) cast.apply();
-				loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true);
+				loadBody<false>(in_data, ifNode->ifTrue.nodes, i, true, &ifNode->ifTrue);
 				for (auto &cast : ifNode->trueCasts) cast.restore();
 				if (alwaysExits(&ifNode->ifTrue)) ifNode->trueBranchReturns = true;
 				break;
