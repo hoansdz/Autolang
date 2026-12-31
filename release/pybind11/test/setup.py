@@ -37,7 +37,7 @@ src_dir = os.path.join(BASE_DIR, "src").replace("\\", "/")
 source_files = [main_cpp]
 for root, _, files in os.walk(src_dir):
     for f in files:
-        if f.endswith(".cpp") and not f.startswith("AVM_run_"):
+        if f.endswith(".cpp") and f != "AVM_run.cpp":
             source_files.append(os.path.join(root, f).replace("\\", "/"))
 
 include_dirs = [

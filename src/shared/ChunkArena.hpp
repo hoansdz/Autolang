@@ -31,6 +31,29 @@ template <typename T, size_t size> class ChunkArena {
 		}
 		return obj;
 	}
+	struct Mark {
+		ListChunk *chunk = nullptr;
+		uint32_t index = 0;
+	};
+	Mark mark() const noexcept { return {listChunk, index}; }
+	void rewind(const Mark &m) {
+		while (listChunk != m.chunk) {
+			for (uint32_t i = 0; i < index; ++i) {
+				listChunk->chunkArena[i].~T();
+			}
+			::operator delete(listChunk->chunkArena);
+			ListChunk *old = listChunk;
+			listChunk = listChunk->next;
+			delete old;
+			index = listChunk ? static_cast<uint32_t>(size) : 0;
+		}
+		if (listChunk && index > m.index) {
+			for (uint32_t i = m.index; i < index; ++i) {
+				listChunk->chunkArena[i].~T();
+			}
+			index = m.index;
+		}
+	}
 	void destroy() {
 		if (listChunk) {
 			for (size_t i = 0; i < index; ++i) {

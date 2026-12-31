@@ -59,7 +59,7 @@ FetchContent_MakeAvailable(rapidfuzz)
 # 2. AUTOLANG STATIC LIBRARY
 # -------------------------------------------------------------------
 file(GLOB_RECURSE SRC CONFIGURE_DEPENDS "src/*.cpp")
-list(FILTER SRC EXCLUDE REGEX ".*AVM_run_(computed_goto|switch)\\.cpp$")
+list(FILTER SRC EXCLUDE REGEX ".*AVM_run\\.cpp$")
 
 add_library(autolang_lib STATIC ${SRC})
 
@@ -88,10 +88,11 @@ if(EMSCRIPTEN)
   add_executable(autolang_wasm "release/wasm/main.cpp")
   target_link_libraries(autolang_wasm PRIVATE autolang_lib)
 
+  set(AUTOLANG_WASM_OUTPUT_DIR "${CMAKE_SOURCE_DIR}/../AutoLangNpm/bin" CACHE PATH "Output directory for WASM artifacts")
   set_target_properties(autolang_wasm PROPERTIES
     OUTPUT_NAME "autolang"
     SUFFIX ".js"
-    RUNTIME_OUTPUT_DIRECTORY "D:/code/AutoLangNpm/bin"
+    RUNTIME_OUTPUT_DIRECTORY "${AUTOLANG_WASM_OUTPUT_DIR}"
   )
 
   target_link_options(autolang_wasm PRIVATE
@@ -106,19 +107,65 @@ if(EMSCRIPTEN)
     "-sMODULARIZE=1"
     "-sEXPORT_NAME=AutoLangModule"
     "-sENVIRONMENT=web,node"
+    "-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPF64,HEAP32"
   )
 else()
-  add_executable(autolang "tests/main.cpp")
+  set(TEST_SOURCES
+    "tests/main.cpp"
+    "tests/compiler/compiler_tests.cpp"
+    "tests/vm/vm_tests.cpp"
+    "tests/libraries/library_tests.cpp"
+    "tests/bindings/binding_tests.cpp"
+    "tests/intelligence/intelligence_tests.cpp"
+    "tests/regression/regression_tests.cpp"
+    "tests/runtime_intelligence/runtime_intelligence_tests.cpp"
+    "tests/ai/ai_integration_tests.cpp"
+    "tests/tooling/tooling_tests.cpp"
+    "tests/compiled_program/compiled_program_tests.cpp"
+  )
+  add_executable(autolang ${TEST_SOURCES})
+  target_include_directories(autolang PRIVATE tests)
   target_compile_definitions(autolang PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(autolang PRIVATE autolang_lib)
+
+  enable_testing()
+  foreach(SUITE correctness compiler vm libraries bindings intelligence regression runtime_intelligence ai_integration tooling compiled_program rules)
+    add_test(NAME autolang_${SUITE}
+             COMMAND $<TARGET_FILE:autolang> --suite ${SUITE}
+             WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  endforeach()
 
   add_executable(autolang_cli "release/cli/main.cpp")
   target_compile_definitions(autolang_cli PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
   target_link_libraries(autolang_cli PRIVATE autolang_lib)
 
+  add_executable(autolang_lsp "release/lsp/main.cpp")
+  target_compile_definitions(autolang_lsp PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(autolang_lsp PRIVATE autolang_lib)
+
+  add_executable(compiled_program_bench "benchmarks/compiled_program_bench.cpp")
+  target_compile_definitions(compiled_program_bench PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(compiled_program_bench PRIVATE autolang_lib)
+
+  add_executable(fast_execution_bench "benchmarks/fast_execution_bench.cpp")
+  target_compile_definitions(fast_execution_bench PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(fast_execution_bench PRIVATE autolang_lib)
+
+  add_executable(autolang_fast_execution "tests/compiled_program/fast_execution_tests.cpp")
+  target_compile_definitions(autolang_fast_execution PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(autolang_fast_execution PRIVATE autolang_lib)
+  add_test(NAME autolang_fast_execution
+           COMMAND $<TARGET_FILE:autolang_fast_execution>
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+  add_executable(compiled_program_examples "examples/compiled_program_examples.cpp")
+  target_compile_definitions(compiled_program_examples PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_link_libraries(compiled_program_examples PRIVATE autolang_lib)
+
   if(MSVC)
     target_link_options(autolang PRIVATE "/STACK:16777216")
     target_link_options(autolang_cli PRIVATE "/STACK:16777216")
+    target_link_options(autolang_lsp PRIVATE "/STACK:16777216")
   endif()
 
   add_library(autolang_cabi STATIC "release/golang/cabi/autolang_cabi.cpp")

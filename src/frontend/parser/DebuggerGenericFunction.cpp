@@ -3,6 +3,7 @@
 
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "frontend/parser/IntrinsicFunctions.hpp"
 #include <rapidfuzz/fuzz.hpp>
 
@@ -190,6 +191,8 @@ void loadFunctionGenerics(in_func, std::string &name,
 		if (createFuncNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 			newCreateFuncNode->pushNativeFunction(
 			    in_data, compile.functions[createFuncNode->id]->native);
+			compile.functions[newCreateFuncNode->id]->nativeNameStringOffset =
+			    compile.functions[createFuncNode->id]->nativeNameStringOffset;
 		} else {
 			newCreateFuncNode->pushFunction(in_data);
 		}
@@ -791,6 +794,8 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 		if (resolvedCreateFuncNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 			newCreateFuncNode->pushNativeFunction(
 			    in_data, compile.functions[resolvedFuncId]->native);
+			compile.functions[newCreateFuncNode->id]->nativeNameStringOffset =
+			    compile.functions[resolvedFuncId]->nativeNameStringOffset;
 		} else {
 			newCreateFuncNode->pushFunction(in_data);
 		}
@@ -1023,7 +1028,13 @@ void loadMemberFunctionGenerics(in_func, ClassId callerClassId,
 			}
 		}
 		if (!foundFunc) {
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordClassAllFuncTouch(callerClassId, nameId);
+			}
 			funcList.push_back(newFunc->id);
+		}
+		if (context.undoLog && context.undoLog->active) {
+			context.undoLog->recordClassCreateFuncNodesTouch(callerClassId, callerClassInfo->createFunctionNodes.size());
 		}
 		callerClassInfo->createFunctionNodes.push_back(newCreateFuncNode);
 

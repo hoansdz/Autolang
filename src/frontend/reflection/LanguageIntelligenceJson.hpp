@@ -19,6 +19,10 @@ inline nlohmann::json sourceRangeToJson(const SourceRange &r) {
 }
 
 inline nlohmann::json diagnosticToJson(const Diagnostic &d) {
+	ErrorCode ec = mapLegacyCodeToErrorCode(d.code, d.message);
+	std::string stdCode = d.errorCode.empty() ? errorCodeToString(ec) : d.errorCode;
+	std::string cat = d.category.empty() ? diagnosticCategoryToString(errorCodeCategory(ec)) : d.category;
+	std::string phase = d.phase.empty() ? diagnosticPhaseToString(inferDiagnosticPhase(ec)) : d.phase;
 	return {
 		{"file", d.file},
 		{"line", d.line},
@@ -26,6 +30,9 @@ inline nlohmann::json diagnosticToJson(const Diagnostic &d) {
 		{"endLine", d.endLine},
 		{"endCol", d.endCol},
 		{"code", d.code},
+		{"errorCode", stdCode},
+		{"category", cat},
+		{"phase", phase},
 		{"message", d.message},
 		{"severity", d.severity},
 		{"suggestions", d.suggestions},
@@ -215,6 +222,7 @@ inline nlohmann::json signatureHelpToJson(const SignatureHelpResult &sh) {
 
 inline nlohmann::json analysisSummaryToJson(const AnalysisSnapshot &snap) {
 	nlohmann::json j;
+	j["id"] = snap.id;
 	j["ok"] = snap.ok;
 	j["file"] = snap.filePath;
 	nlohmann::json diags = nlohmann::json::array();

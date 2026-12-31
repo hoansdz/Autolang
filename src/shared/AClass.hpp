@@ -29,7 +29,21 @@ struct AClass
 	SmallVector<FunctionId, 4> vtable; // Override function
 	HashMap<std::string_view, MemberOffset> memberMap;
 	HashMap<std::string_view, std::vector<FunctionId>> funcMap;
+	// Maps enum entry names to their constPool index (empty for non-enum classes).
+	std::vector<std::pair<std::string_view, Offset>> enumEntries;
 	InheritanceBitset inheritance;
+	Offset findEnumEntry(std::string_view entryName) const noexcept {
+		for (const auto &entry : enumEntries) {
+			if (entry.first == entryName) return entry.second;
+		}
+		return UINT32_MAX;
+	}
+	std::string_view findEnumEntryName(Offset constPoolId) const noexcept {
+		for (const auto &entry : enumEntries) {
+			if (entry.second == constPoolId) return entry.first;
+		}
+		return {};
+	}
 	AClass(){}
 	// AClass(std::string name, uint32_t id) : name(std::move(name)), id(id) {}
 	void log(CompiledProgram& data);

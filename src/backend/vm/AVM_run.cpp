@@ -1,5 +1,5 @@
-#ifndef AVM_RUN_SWITCH_CPP
-#define AVM_RUN_SWITCH_CPP
+#ifndef AVM_RUN_CPP
+#define AVM_RUN_CPP
 
 #include "backend/libs/array.hpp"
 #include "backend/libs/collection_cursor.hpp"
@@ -508,24 +508,52 @@ resumeCallFrame:;
 
 #ifdef AUTOLANG_LIMIT_OPCODE
 			if (--currentLimitOpcodeCount == 0) {
-				notifier->throwFatalException("Instruction limit exceeded (" +
-				                              std::to_string(limitOpcodeCount) +
-				                              ")");
+				if (isCancellationRequested()) {
+					stopWithReason(TerminationReason::Cancelled,
+					               ErrorCode::Cancelled, "Execution cancelled");
+				} else {
+					stopWithReason(
+					    TerminationReason::OpcodeLimitExceeded,
+					    ErrorCode::LimitOpcode,
+					    "Instruction limit exceeded (" +
+					        std::to_string(limitOpcodeCount) + ")",
+					    limitOpcodeCount);
+				}
 				goto resumeCallFrame;
 			}
 #endif
-			if (executionTimeoutMs > 0 && --timeoutCheckCounter == 0) {
+			if (hasPeriodicGuard && --timeoutCheckCounter == 0) {
 				timeoutCheckCounter = TIMEOUT_CHECK_INTERVAL;
-				if (std::chrono::steady_clock::now() >= executionDeadline) {
-					notifier->throwFatalException("Execution timed out (" +
-					                              std::to_string(executionTimeoutMs) +
-					                              "ms)");
+				if (isCancellationRequested()) {
+					stopWithReason(TerminationReason::Cancelled,
+					               ErrorCode::Cancelled, "Execution cancelled");
+					goto resumeCallFrame;
+				}
+				if (executionTimeoutMs > 0 &&
+				    std::chrono::steady_clock::now() >= executionDeadline) {
+					stopWithReason(
+					    TerminationReason::ExecutionTimeout,
+					    ErrorCode::LimitTimeout,
+					    "Execution timed out (" +
+					        std::to_string(executionTimeoutMs) + "ms)",
+					    executionTimeoutMs);
 					goto resumeCallFrame;
 				}
 			}
 			if (data.manager.areaAllocator.changedMemory) {
 				if (!data.manager.checkAndCollectIfNeeded(0)) {
-					notifier->throwMemoryLimitExceeded();
+					if (isCancellationRequested()) {
+						stopWithReason(TerminationReason::Cancelled,
+						               ErrorCode::Cancelled,
+						               "Execution cancelled");
+					} else {
+						terminationReason =
+						    TerminationReason::MemoryLimitExceeded;
+						terminationErrorCode = ErrorCode::MemoryLimitExceeded;
+						terminationLimit = getMaxManagedMemory();
+						terminationFunction.reset();
+						notifier->throwMemoryLimitExceeded();
+					}
 					goto resumeCallFrame;
 				}
 				data.manager.areaAllocator.changedMemory = false;
@@ -1451,6 +1479,7 @@ resumeCallFrame:;
 						break;
 					}
 					notifier->throwException(
+					    ErrorCode::TypeInvalidCast,
 					    "Cannot cast '" + notifier->getClassName(obj->type) +
 					    "' to '" + notifier->getClassName(classId) + "'");
 					data.manager.release(stack.pop());
@@ -1465,6 +1494,7 @@ resumeCallFrame:;
 						break;
 					}
 					notifier->throwException(
+					    ErrorCode::TypeInvalidCast,
 					    "Cannot cast '" + notifier->getClassName(obj->type) +
 					    "' to '" + notifier->getClassName(classId) + "'");
 					data.manager.release(stack.pop());
@@ -2420,6 +2450,14 @@ resumeCallFrame:;
 				currentCallFrame->i = handler.targetPos;
 				goto resumeCallFrame;
 			}
+		}
+		if (traceConfig.enabled && !traceConfig.nativeCallsOnly &&
+		    currentCallFrame->func && currentCallFrame->func != data.main) {
+			TraceEvent ev;
+			ev.type = TraceEventType::FunctionExit;
+			ev.function = currentCallFrame->func->getName(data);
+			ev.depth = callFrames.getSize();
+			executionTrace.record(traceConfig, std::move(ev));
 		}
 		stackAllocator.clear(data.manager, currentCallFrame->fromStackAllocator,
 		                     stackAllocator.getTop() +

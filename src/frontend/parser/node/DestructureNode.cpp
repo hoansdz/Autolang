@@ -24,6 +24,11 @@ ExprNode *DestructureNode::optimize(in_func) {
 		throwError("Cannot destructure expression of type " +
 		           compile.classes[srcClassId]->getName(compile));
 	}
+	if (sourceExpr->isNullable()) {
+		throwError("Cannot destructure nullable expression of type '" +
+		               compile.classes[srcClassId]->getName(compile) + "?'",
+		           "Check for null, provide a fallback with '?:', or assert non-null with '!' before destructuring");
+	}
 
 	auto *clazz = compile.classes[srcClassId];
 	auto *classInfo = context.classInfo[srcClassId];

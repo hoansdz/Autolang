@@ -1,14 +1,14 @@
 #ifndef CREATE_SET_NODE_CPP
 #define CREATE_SET_NODE_CPP
 
-#include "Node.hpp"
-#include "frontend/parser/ClassDeclaration.hpp"
-#include "frontend/parser/Debugger.hpp"
-#include "frontend/parser/ImplicitConversion.hpp"
-#include "frontend/parser/ParserContext.hpp"
-#include "shared/DefaultClass.hpp"
+#include "CollectionTypeInference.hpp"
 
 namespace Autolang {
+
+namespace {
+constexpr CollectionInference::ElementInferenceOptions kSetElemOpts{
+    "Set", "element", "Elements", "Set<T?>", true, true};
+} // namespace
 
 ExprNode *CreateSetNode::resolve(in_func) {
 	for (auto *&value : values) {
@@ -18,132 +18,24 @@ ExprNode *CreateSetNode::resolve(in_func) {
 }
 
 ExprNode *CreateSetNode::optimize(in_func) {
-	if (classDeclaration) {
-		if (!classDeclaration->classId.has_value()) {
-			classDeclaration->template load<true>(in_data);
-		}
-		classId = *classDeclaration->classId;
-	}
-	ClassId targetExpectedId = classId;
-	if (classId == DefaultClass::nullClassId ||
-	    (!classDeclaration && compile.classes[classId]->genericBaseClassId != DefaultClass::setClassId)) {
+	bool needsInference = false;
+	ClassId targetExpectedId =
+	    CollectionInference::resolveCollectionTargetClassId(
+	        in_data, this, DefaultClass::setClassId, "Set", "a Set<T>",
+	        needsInference);
+	if (needsInference) {
 		optimizeAndInferenceType(in_data);
-		if (targetExpectedId != DefaultClass::nullClassId && targetExpectedId != DefaultClass::anyClassId) {
-			bool ok = (classId == targetExpectedId);
-			if (!ok && targetExpectedId < compile.classes.size() && compile.classes[classId]) {
-				ok = compile.classes[classId]->inheritance.get(targetExpectedId) ||
-				     canImplicitConvert(in_data, targetExpectedId, this);
-			}
-			if (!ok) {
-				throwError("Type mismatch: Expected " +
-				           compile.classes[targetExpectedId]->getName(compile) +
-				           " but '" +
-				           compile.classes[classId]->getName(compile) +
-				           "' found", "Ensure target variable type is compatible with Set.", "",
-				    DiagnosticDetails::typeMismatch(compile.classes[targetExpectedId]->getName(compile),
-				                                    compile.classes[classId]->getName(compile)));
-			}
-		}
+		CollectionInference::validateTargetCollectionType(
+		    in_data, this, targetExpectedId, "Set");
 		return this;
 	}
-	auto clazz = compile.classes[classId];
 	auto classInfo = context.classInfo[classId];
-	if (clazz->genericBaseClassId != DefaultClass::setClassId) {
-		throwError("Type mismatch, expected Set<> but '" +
-		           compile.classes[classId]->getName(compile) + "' found", "Ensure target variable type is a Set<T> instance.", "",
-		    DiagnosticDetails::typeMismatch("Set<>",
-		                                    compile.classes[classId]->getName(compile)));
-	}
 	auto genericType = classInfo->genericTypeId[0];
 	auto valueMustBeClassId = *genericType->classId;
 	for (auto *&value : values) {
-		switch (value->kind) {
-			case NodeType::CREATE_ARRAY: {
-				if (compile.classes[valueMustBeClassId]->genericBaseClassId == DefaultClass::arrayClassId) {
-					static_cast<CreateArrayNode *>(value)->classId =
-					    valueMustBeClassId;
-				}
-				break;
-			}
-			case NodeType::CREATE_SET: {
-				if (compile.classes[valueMustBeClassId]->genericBaseClassId == DefaultClass::setClassId) {
-					static_cast<CreateSetNode *>(value)->classId =
-					    valueMustBeClassId;
-				}
-				break;
-			}
-			case NodeType::CREATE_MAP: {
-				if (compile.classes[valueMustBeClassId]->genericBaseClassId == DefaultClass::mapClassId) {
-					static_cast<CreateMapNode *>(value)->classId =
-					    valueMustBeClassId;
-				}
-				break;
-			}
-			case NodeType::NULL_COALESCING: {
-				if (valueMustBeClassId != DefaultClass::nullClassId &&
-				    valueMustBeClassId != DefaultClass::anyClassId &&
-				    valueMustBeClassId != DefaultClass::voidClassId &&
-				    static_cast<HasClassIdNode *>(value)->classId == DefaultClass::nullClassId) {
-					static_cast<HasClassIdNode *>(value)->classId = valueMustBeClassId;
-				}
-				break;
-			}
-			default:
-				break;
-		}
-		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
-			throwError("Cannot use expression of type 'Void' as a Set element",
-			           "Set elements must evaluate to a value, not Void/Unit.");
-		}
-		if (!genericType->nullable && isNullableElement(value)) {
-			throwError("Elements in Set must be non-null", "The Set element type is non-nullable. Use Set<T?> to allow null elements.");
-		}
-		if (value->classId == valueMustBeClassId ||
-		    compile.classes[value->classId]->inheritance.get(
-		        valueMustBeClassId)) {
-			continue;
-		}
-		switch (value->classId) {
-			case DefaultClass::intClassId: {
-				if (valueMustBeClassId == DefaultClass::floatClassId) {
-					value = context.castPool.push(value,
-					                              DefaultClass::floatClassId);
-					continue;
-				}
-				break;
-			}
-			case DefaultClass::boolClassId: {
-				switch (valueMustBeClassId) {
-					case DefaultClass::intClassId: {
-						value = context.castPool.push(value,
-						                              DefaultClass::intClassId);
-						continue;
-					}
-					case DefaultClass::floatClassId: {
-						value = context.castPool.push(
-						    value, DefaultClass::floatClassId);
-						continue;
-					}
-				}
-				break;
-			}
-			case DefaultClass::nullClassId: {
-				if (genericType->nullable) {
-					continue;
-				}
-				// std::cerr << compile.classes[classId]->getName(compile) << "\n";
-				throwError("Elements in Set must be non-null", "The Set element type is non-nullable. Use Set<T?> to allow null elements.");
-			}
-		}
-		if (valueMustBeClassId == DefaultClass::anyClassId) {
-			continue;
-		}
-		throwError("Cannot cast " + compile.classes[value->classId]->getName(compile) +
-		           " to " + compile.classes[valueMustBeClassId]->getName(compile) +
-		           "", "Ensure all elements in the Set match the expected element type or provide an explicit conversion.", "",
-		    DiagnosticDetails::typeMismatch(compile.classes[valueMustBeClassId]->getName(compile),
-		                                    compile.classes[value->classId]->getName(compile)));
+		CollectionInference::validateAndCastExplicitElement(
+		    in_data, value, valueMustBeClassId, genericType->nullable,
+		    kSetElemOpts);
 	}
 	return this;
 }
@@ -153,226 +45,38 @@ void CreateSetNode::optimizeAndInferenceType(in_func) {
 		if (canSkipFindType)
 			return;
 		throwError(
-		    "Cannot infer element type for Set initialization", "Provide "
-		    "an explicit type annotation or add typed elements to the Set.");
+		    "Cannot infer element type for Set initialization",
+		    "Provide an explicit type annotation or add typed elements to the "
+		    "Set.");
 		return;
 	}
-	std::optional<ClassId> valueMustBeClassId;
-	bool nullable = false;
-	ClassDeclaration *valueClassDeclaration = nullptr;
-	bool mustReload = false;
+	CollectionInference::InferredElementType valueState;
 	for (auto *&value : values) {
-		if (value->kind == NodeType::CREATE_ARRAY ||
-		    value->kind == NodeType::CREATE_SET ||
-		    value->kind == NodeType::CREATE_MAP) {
-			if (valueMustBeClassId) {
-				if (value->kind == NodeType::CREATE_SET &&
-				    static_cast<CreateSetNode *>(value)->values.empty() &&
-				    compile.classes[*valueMustBeClassId]->genericBaseClassId ==
-				        DefaultClass::mapClassId) {
-					value = context.createMapPool.push(
-					    value->line, nullptr,
-					    std::vector<std::pair<HasClassIdNode *,
-					                          HasClassIdNode *>>());
-				}
-				value->classDeclaration = valueClassDeclaration;
-			} else {
-				switch (value->kind) {
-					case NodeType::CREATE_ARRAY: {
-						static_cast<CreateArrayNode *>(value)->canSkipFindType =
-						    true;
-						break;
-					}
-					case NodeType::CREATE_SET: {
-						static_cast<CreateSetNode *>(value)->canSkipFindType =
-						    true;
-						break;
-					}
-					case NodeType::CREATE_MAP: {
-						static_cast<CreateMapNode *>(value)->canSkipFindType =
-						    true;
-						break;
-					}
-					default:
-						break;
-				}
-				value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-				if (value->classId == DefaultClass::nullClassId) {
-					mustReload = true;
-					continue;
-				}
-				goto doneOptimizeValue;
-			}
-		}
-		value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-	doneOptimizeValue:;
-		if (value->classId == DefaultClass::voidClassId && !value->isNeverReturns()) {
-			throwError("Cannot use expression of type 'Void' as a Set element",
-			           "Set elements must evaluate to a value, not Void/Unit.");
-		}
-		if (!valueMustBeClassId) {
-			if (value->classId == DefaultClass::nullClassId) {
-				nullable = true;
-			} else {
-				valueMustBeClassId = value->classId;
-				if (value->classDeclaration) {
-					valueClassDeclaration = value->classDeclaration;
-				} else {
-					valueClassDeclaration =
-					    context.classDeclarationAllocator.push();
-					valueClassDeclaration->classId = value->classId;
-					valueClassDeclaration->baseClassLexerStringId =
-					    context.createLexerStringIfNotExists(
-					        compile.classes[value->classId]->getName(compile));
-					valueClassDeclaration->line = line;
-					valueClassDeclaration->isGeneric = false;
-				}
-			}
-			continue;
-		}
-		if (value->classId == *valueMustBeClassId ||
-		    compile.classes[value->classId]->inheritance.get(
-		        *valueMustBeClassId)) {
-			continue;
-		}
-		switch (value->classId) {
-			case DefaultClass::intClassId: {
-				if (valueMustBeClassId == DefaultClass::floatClassId) {
-					value = context.castPool.push(value,
-					                              DefaultClass::floatClassId);
-					continue;
-				}
-				if (*valueMustBeClassId == DefaultClass::boolClassId) {
-					valueMustBeClassId = DefaultClass::intClassId;
-					mustReload = true;
-					continue;
-				}
-				break;
-			}
-			case DefaultClass::floatClassId: {
-				if (*valueMustBeClassId == DefaultClass::intClassId ||
-				    *valueMustBeClassId == DefaultClass::boolClassId) {
-					valueMustBeClassId = DefaultClass::floatClassId;
-					value = context.castPool.push(value,
-					                              DefaultClass::floatClassId);
-					mustReload = true;
-					continue;
-				}
-				break;
-			}
-			case DefaultClass::boolClassId: {
-				switch (*valueMustBeClassId) {
-					case DefaultClass::intClassId: {
-						value = context.castPool.push(value,
-						                              DefaultClass::intClassId);
-						continue;
-					}
-					case DefaultClass::floatClassId: {
-						value = context.castPool.push(
-						    value, DefaultClass::floatClassId);
-						continue;
-					}
-				}
-				break;
-			}
-			case DefaultClass::nullClassId: {
-				nullable = true;
-				continue;
-			}
-		}
-		if (valueMustBeClassId == DefaultClass::anyClassId) {
-			continue;
-		}
-		if (valueMustBeClassId) {
-			ClassId commonId = ExprNode::getCommonSuperType(in_data, *valueMustBeClassId, value->classId);
-			if (commonId != *valueMustBeClassId) {
-				valueMustBeClassId = commonId;
-				valueClassDeclaration = ExprNode::getOrCreateClassDeclaration(in_data, commonId, line, false);
-				mustReload = true;
-				continue;
-			}
-		}
+		CollectionInference::optimizeAndInferElement(
+		    in_data, value, line, valueState, kSetElemOpts);
 	}
-	if (!valueMustBeClassId) {
+	if (!valueState.classId) {
 		throwError(
-		    "Cannot infer element type for Set initialization", "Provide "
-		    "an explicit type annotation or add typed elements to the Set.");
+		    "Cannot infer element type for Set initialization",
+		    "Provide an explicit type annotation or add typed elements to the "
+		    "Set.");
 		return;
 	}
-	if (mustReload) {
+	if (valueState.mustReload) {
 		for (auto *&value : values) {
-			if (value->classId == *valueMustBeClassId) {
-				continue;
-			}
-			switch (value->classId) {
-				case DefaultClass::intClassId: {
-					if (*valueMustBeClassId == DefaultClass::floatClassId) {
-						value = context.castPool.push(value, DefaultClass::floatClassId);
-					}
-					continue;
-				}
-				case DefaultClass::boolClassId: {
-					switch (*valueMustBeClassId) {
-						case DefaultClass::intClassId:
-							value = context.castPool.push(value, DefaultClass::intClassId);
-							break;
-						case DefaultClass::floatClassId:
-							value = context.castPool.push(value, DefaultClass::floatClassId);
-							break;
-						default:
-							break;
-					}
-					continue;
-				}
-				case DefaultClass::nullClassId: {
-					switch (value->kind) {
-						case NodeType::CREATE_SET: {
-							auto setNode = static_cast<CreateSetNode *>(value);
-							if (setNode->values.empty() &&
-							    compile.classes[*valueMustBeClassId]->genericBaseClassId ==
-							        DefaultClass::mapClassId) {
-								value = context.createMapPool.push(
-								    value->line, nullptr,
-								    std::vector<std::pair<HasClassIdNode *,
-								                          HasClassIdNode *>>());
-							}
-							value->classId = *valueMustBeClassId;
-							value->classDeclaration = valueClassDeclaration;
-							value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-							continue;
-						}
-						case NodeType::CREATE_MAP:
-						case NodeType::CREATE_ARRAY: {
-							value->classId = *valueMustBeClassId;
-							value->classDeclaration = valueClassDeclaration;
-							value = static_cast<HasClassIdNode *>(value->optimize(in_data));
-							continue;
-						}
-						default:
-							break;
-					}
-					continue;
-				}
-			}
+			CollectionInference::reloadInferredElement(in_data, value,
+			                                           valueState, false);
 		}
 	}
-	for (auto *value : values)
-		nullable = nullable || isNullableElement(value);
-	valueClassDeclaration =
-	    createElementDeclaration(in_data, valueClassDeclaration, nullable);
-	valueClassDeclaration->classId = *valueMustBeClassId;
-	if (valueClassDeclaration->baseClassLexerStringId == 0) {
-		valueClassDeclaration->baseClassLexerStringId =
-		    context.createLexerStringIfNotExists(
-		        compile.classes[*valueMustBeClassId]->getName(compile));
+	for (auto *value : values) {
+		valueState.nullable = valueState.nullable || isNullableElement(value);
 	}
-	classDeclaration = context.classDeclarationAllocator.push();
-	classDeclaration->baseClassLexerStringId = lexerIdSet;
-	classDeclaration->inputClassId = std::vector{valueClassDeclaration};
-	classDeclaration->line = line;
-	classDeclaration->isGeneric = false;
-	classDeclaration->template load<true, false, true>(in_data);
-	classId = *classDeclaration->classId;
+	auto *valueClassDeclaration =
+	    CollectionInference::finalizeElementDeclaration(
+	        in_data, valueState.declaration, *valueState.classId,
+	        valueState.nullable);
+	CollectionInference::buildGenericCollectionClass(
+	    in_data, this, lexerIdSet, std::vector{valueClassDeclaration});
 }
 
 void CreateSetNode::putBytecodes(in_func, std::vector<uint8_t> &bytecodes) {
@@ -408,28 +112,8 @@ ExprNode *CreateSetNode::copy(in_func) {
 		newNode->values.push_back(
 		    static_cast<HasClassIdNode *>(value->copy(in_data)));
 	}
-	if (classDeclaration) {
-		if (classDeclaration->isGeneric) {
-			resetClassDeclTree(classDeclaration);
-		}
-		if (!classDeclaration->classId) {
-			classDeclaration->template load<false>(in_data);
-			if (!classDeclaration->classId) {
-				classDeclaration->template load<true>(in_data);
-			}
-			if (!classDeclaration->classId) {
-				throwError("Bug: DeclarationNode copy: Unresolved class " +
-				           classDeclaration->getName(in_data) +
-				           "", "Internal compiler error - class declaration was not resolved before copy.");
-			}
-			newNode->classId = *classDeclaration->classId;
-			if (classDeclaration->isGeneric) {
-				resetClassDeclTree(classDeclaration);
-			}
-		} else {
-			newNode->classId = *classDeclaration->classId;
-		}
-	}
+	CollectionInference::copyCollectionClassId(in_data, classDeclaration,
+	                                           newNode);
 	return newNode;
 }
 

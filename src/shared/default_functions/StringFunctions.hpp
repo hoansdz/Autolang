@@ -10,7 +10,6 @@
 #include <cstring>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 
 namespace Autolang {
 namespace DefaultFunction {
@@ -82,7 +81,7 @@ inline AObject *str_get(NativeFuncInData) {
 		pos += len;
 
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len - 1) + ", length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len - 1) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 
@@ -478,7 +477,7 @@ inline AObject *str_substr(NativeFuncInData) {
 		from += len;
 
 	if (from < 0 || from > len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 
@@ -845,7 +844,8 @@ inline AObject *str_replace_first(NativeFuncInData) {
 	return notifier.createString(res);
 }
 
-inline AObject *str_substring_before(NativeFuncInData) {
+template <bool SearchLast, bool ReturnAfter>
+inline AObject *str_substring_around(NativeFuncInData) {
 	std::string_view full(args[0]->str->data, args[0]->str->size);
 	std::string buf;
 	std::string_view delim = str_arg_view(args[1], buf);
@@ -866,109 +866,36 @@ inline AObject *str_substring_before(NativeFuncInData) {
 				break;
 		}
 	}
-	auto pos = str_find_case(full, delim, 0, ignoreCase);
+	size_t matchLen = 0;
+	auto pos = SearchLast
+	               ? str_rfind_case(full, delim, std::string_view::npos,
+	                                ignoreCase, &matchLen)
+	               : str_find_case(full, delim, 0, ignoreCase, &matchLen);
 	if (pos == std::string_view::npos) {
-		if (missingVal) {
-			return notifier.createString(AString::copy(missingVal->str));
-		}
-		return notifier.createString(AString::copy(args[0]->str));
+		return notifier.createString(
+		    AString::copy(missingVal ? missingVal->str : args[0]->str));
 	}
-	return notifier.createString(std::string(full.substr(0, pos)));
+	if constexpr (ReturnAfter) {
+		return notifier.createString(std::string(full.substr(pos + matchLen)));
+	} else {
+		return notifier.createString(std::string(full.substr(0, pos)));
+	}
+}
+
+inline AObject *str_substring_before(NativeFuncInData) {
+	return str_substring_around<false, false>(notifier, args, argSize);
 }
 
 inline AObject *str_substring_after(NativeFuncInData) {
-	std::string_view full(args[0]->str->data, args[0]->str->size);
-	std::string buf;
-	std::string_view delim = str_arg_view(args[1], buf);
-	bool ignoreCase = false;
-	AObject *missingVal = nullptr;
-	if (argSize >= 3) {
-		switch (args[2]->type) {
-			case DefaultClass::stringClassId:
-				missingVal = args[2];
-				if (argSize >= 4 && args[3]->type == DefaultClass::boolClassId) {
-					ignoreCase = args[3]->b;
-				}
-				break;
-			case DefaultClass::boolClassId:
-				ignoreCase = args[2]->b;
-				break;
-			default:
-				break;
-		}
-	}
-	size_t matchLen = 0;
-	auto pos = str_find_case(full, delim, 0, ignoreCase, &matchLen);
-	if (pos == std::string_view::npos) {
-		if (missingVal) {
-			return notifier.createString(AString::copy(missingVal->str));
-		}
-		return notifier.createString(AString::copy(args[0]->str));
-	}
-	return notifier.createString(std::string(full.substr(pos + matchLen)));
+	return str_substring_around<false, true>(notifier, args, argSize);
 }
 
 inline AObject *str_substring_before_last(NativeFuncInData) {
-	std::string_view full(args[0]->str->data, args[0]->str->size);
-	std::string buf;
-	std::string_view delim = str_arg_view(args[1], buf);
-	bool ignoreCase = false;
-	AObject *missingVal = nullptr;
-	if (argSize >= 3) {
-		switch (args[2]->type) {
-			case DefaultClass::stringClassId:
-				missingVal = args[2];
-				if (argSize >= 4 && args[3]->type == DefaultClass::boolClassId) {
-					ignoreCase = args[3]->b;
-				}
-				break;
-			case DefaultClass::boolClassId:
-				ignoreCase = args[2]->b;
-				break;
-			default:
-				break;
-		}
-	}
-	auto pos = str_rfind_case(full, delim, std::string_view::npos, ignoreCase);
-	if (pos == std::string_view::npos) {
-		if (missingVal) {
-			return notifier.createString(AString::copy(missingVal->str));
-		}
-		return notifier.createString(AString::copy(args[0]->str));
-	}
-	return notifier.createString(std::string(full.substr(0, pos)));
+	return str_substring_around<true, false>(notifier, args, argSize);
 }
 
 inline AObject *str_substring_after_last(NativeFuncInData) {
-	std::string_view full(args[0]->str->data, args[0]->str->size);
-	std::string buf;
-	std::string_view delim = str_arg_view(args[1], buf);
-	bool ignoreCase = false;
-	AObject *missingVal = nullptr;
-	if (argSize >= 3) {
-		switch (args[2]->type) {
-			case DefaultClass::stringClassId:
-				missingVal = args[2];
-				if (argSize >= 4 && args[3]->type == DefaultClass::boolClassId) {
-					ignoreCase = args[3]->b;
-				}
-				break;
-			case DefaultClass::boolClassId:
-				ignoreCase = args[2]->b;
-				break;
-			default:
-				break;
-		}
-	}
-	size_t matchLen = 0;
-	auto pos = str_rfind_case(full, delim, std::string_view::npos, ignoreCase, &matchLen);
-	if (pos == std::string_view::npos) {
-		if (missingVal) {
-			return notifier.createString(AString::copy(missingVal->str));
-		}
-		return notifier.createString(AString::copy(args[0]->str));
-	}
-	return notifier.createString(std::string(full.substr(pos + matchLen)));
+	return str_substring_around<true, true>(notifier, args, argSize);
 }
 
 inline AObject *str_trim_start(NativeFuncInData) {
@@ -2348,7 +2275,7 @@ inline AObject *string_builder_get(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	return notifier.createChar(static_cast<uint8_t>(curContent->str->data[pos]));
@@ -2361,7 +2288,7 @@ inline AObject *string_builder_set(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string s(curContent->str->data, curContent->str->size);
@@ -2397,7 +2324,7 @@ inline AObject *string_builder_insert(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos > len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string valStr;
@@ -2433,7 +2360,7 @@ inline AObject *string_builder_delete_at(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (pos < 0) pos += len;
 	if (pos < 0 || pos >= len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (" + (len > 0 ? "valid range: 0.." + std::to_string(len - 1) + ", " : "") + "length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	std::string s(curContent->str->data, curContent->str->size);
@@ -2495,7 +2422,7 @@ inline AObject *string_builder_substring(NativeFuncInData) {
 	int64_t len = curContent->str->size;
 	if (start < 0) start += len;
 	if (start < 0 || start > len) {
-		notifier.throwException("Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[1]->i) + " (valid range: 0.." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 		return nullptr;
 	}
 	int64_t end = len;
@@ -2503,7 +2430,7 @@ inline AObject *string_builder_substring(NativeFuncInData) {
 		end = args[2]->i;
 		if (end < 0) end += len;
 		if (end < start || end > len) {
-			notifier.throwException("Index out of range: " + std::to_string(args[2]->i) + " (start=" + std::to_string(start) + ", valid range: " + std::to_string(start) + ".." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
+			notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Index out of range: " + std::to_string(args[2]->i) + " (start=" + std::to_string(start) + ", valid range: " + std::to_string(start) + ".." + std::to_string(len) + ", length: " + std::to_string(len) + ")");
 			return nullptr;
 		}
 	}
@@ -2912,7 +2839,7 @@ inline AObject *str_to_binary_string(NativeFuncInData) {
 
 inline AObject *str_distinct(NativeFuncInData) {
 	AString *str = args[0]->str;
-	std::unordered_set<uint32_t> seen;
+	HashSet<uint32_t> seen;
 	std::string res;
 	str->forEachCodePoint([&](uint32_t cp, int64_t) {
 		if (seen.insert(cp).second) {

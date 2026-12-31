@@ -19,6 +19,9 @@ extern "C" {
 #endif
 
 typedef struct AutolangCompiler AutolangCompiler;
+typedef struct AutolangCancelToken AutolangCancelToken;
+typedef struct AutolangProgram AutolangProgram;
+typedef struct AutolangProgramFunction AutolangProgramFunction;
 typedef struct AutolangNotifier AutolangNotifier;
 typedef struct AutolangObject AutolangObject;
 
@@ -380,6 +383,215 @@ char *al_compiler_get_completions_json(AutolangCompiler *compiler,
 char *al_compiler_get_signature_help_json(AutolangCompiler *compiler,
                                           const char *file, uint32_t line,
                                           uint32_t col);
+
+/* ---- Runtime Intelligence: Execution Report, Native Limits, Cancellation, Schema & Structured Diagnostics ---- */
+char *al_compiler_get_execution_report_json(AutolangCompiler *compiler);
+void al_compiler_set_collect_detailed_metrics(AutolangCompiler *compiler,
+                                              int enable);
+int al_compiler_get_collect_detailed_metrics(AutolangCompiler *compiler);
+
+void al_compiler_set_max_native_calls(AutolangCompiler *compiler,
+                                      uint64_t limit);
+void al_compiler_clear_max_native_calls(AutolangCompiler *compiler);
+int al_compiler_has_max_native_calls(AutolangCompiler *compiler,
+                                     uint64_t *out_limit);
+void al_compiler_set_native_function_limit(AutolangCompiler *compiler,
+                                           const char *name, uint64_t limit);
+void al_compiler_clear_native_call_limits(AutolangCompiler *compiler);
+char *al_compiler_set_native_call_limits_json(AutolangCompiler *compiler,
+                                              const char *limits_json);
+
+/* Thread-safe / lock-free cooperative cancellation (safe from any goroutine/thread
+ * while compiler is executing, as long as compiler has not been destroyed). */
+void al_compiler_request_cancel(AutolangCompiler *compiler);
+void al_compiler_reset_cancel(AutolangCompiler *compiler);
+int al_compiler_is_cancelled(AutolangCompiler *compiler);
+
+char *al_compiler_export_api_schema_json(AutolangCompiler *compiler,
+                                         const char *options_json);
+char *al_compiler_export_api_markdown(AutolangCompiler *compiler,
+                                      const char *options_json);
+char *al_compiler_export_compact_schema(AutolangCompiler *compiler,
+                                        const char *options_json);
+char *al_compiler_get_structured_diagnostics_json(AutolangCompiler *compiler);
+
+/* ---- Execution-scoped Cancellation Token (lock-free, safe across goroutines/threads) ---- */
+AutolangCancelToken *al_cancel_token_create(void);
+void al_cancel_token_destroy(AutolangCancelToken *token);
+void al_cancel_token_cancel(AutolangCancelToken *token);
+void al_cancel_token_reset(AutolangCancelToken *token);
+int al_cancel_token_is_cancelled(AutolangCancelToken *token);
+int al_compiler_run_with_token(AutolangCompiler *compiler,
+                               AutolangCancelToken *token);
+int al_compiler_compile_and_run_with_token(AutolangCompiler *compiler,
+                                           const char *path,
+                                           const char *data,
+                                           AutolangCancelToken *token);
+
+/* ---- AI DX: Execution Trace, Metadata, Capabilities, Analysis, Mocks & Dry Run ---- */
+void al_compiler_set_trace_config_json(AutolangCompiler *compiler,
+                                       const char *config_json);
+char *al_compiler_get_execution_trace_json(AutolangCompiler *compiler);
+void al_compiler_clear_execution_trace(AutolangCompiler *compiler);
+
+char *al_compiler_register_native_metadata_json(AutolangCompiler *compiler,
+                                                  const char *metadata_json);
+void al_compiler_clear_native_metadata(AutolangCompiler *compiler);
+char *al_compiler_set_capability_policy_json(AutolangCompiler *compiler,
+                                               const char *policy_json);
+void al_compiler_allow_capability(AutolangCompiler *compiler,
+                                  const char *capability);
+void al_compiler_clear_capability_policy(AutolangCompiler *compiler);
+
+char *al_compiler_get_dependencies_json(AutolangCompiler *compiler,
+                                        uint64_t analysis_id);
+char *al_compiler_analyze_dependencies_json(AutolangCompiler *compiler,
+                                            const char *path,
+                                            const char *code);
+char *al_compiler_get_required_capabilities_json(AutolangCompiler *compiler,
+                                                 uint64_t analysis_id);
+char *al_compiler_get_side_effects_json(AutolangCompiler *compiler,
+                                        uint64_t analysis_id);
+void al_compiler_dispose_analysis_by_id(AutolangCompiler *compiler,
+                                        uint64_t analysis_id);
+
+char *al_compiler_set_native_mock_json(AutolangCompiler *compiler,
+                                       const char *name,
+                                       const char *value_json);
+void al_compiler_clear_native_mocks(AutolangCompiler *compiler);
+char *al_compiler_dry_run_json(AutolangCompiler *compiler,
+                               const char *path,
+                               const char *code,
+                               const char *options_json);
+
+/* ---- Developer Tooling: Formatter, Linter & Code Actions ---- */
+char *al_format_source(const char *source, const char *options_json);
+char *al_format_range(const char *source, uint32_t start_line,
+                      uint32_t end_line, const char *options_json);
+char *al_compiler_lint_json(AutolangCompiler *compiler, const char *path,
+                            const char *source);
+char *al_compiler_get_code_actions_json(AutolangCompiler *compiler,
+                                        const char *path, const char *source,
+                                        uint32_t start_line, uint32_t end_line);
+
+/* ---- Compiled Program Reuse, Typed Input/Output & Function Handles ---- */
+AutolangProgram *al_compiler_compile_program(AutolangCompiler *compiler,
+                                             const char *path,
+                                             const char *source,
+                                             const char *options_json,
+                                             char **error_json);
+void al_program_destroy(AutolangProgram *program);
+int al_program_is_valid(AutolangProgram *program);
+char *al_program_run_json(AutolangProgram *program,
+                          const char *inputs_json,
+                          const char *options_json,
+                          AutolangCancelToken *token);
+char *al_program_call_json(AutolangProgram *program,
+                           const char *func_name,
+                           const char *args_json,
+                           const char *options_json,
+                           AutolangCancelToken *token);
+char *al_program_call_named_json(AutolangProgram *program,
+                                 const char *func_name,
+                                 const char *named_args_json,
+                                 const char *options_json,
+                                 AutolangCancelToken *token);
+char *al_program_dry_run_json(AutolangProgram *program,
+                              const char *inputs_json,
+                              const char *options_json,
+                              AutolangCancelToken *token);
+char *al_program_introspect_json(AutolangProgram *program);
+char *al_program_get_counters_json(AutolangProgram *program);
+
+AutolangProgramFunction *al_program_get_function(AutolangProgram *program,
+                                                 const char *func_name,
+                                                 int32_t arg_count);
+AutolangProgramFunction *al_program_get_function_by_id(AutolangProgram *program,
+                                                       uint32_t function_id);
+void al_program_function_destroy(AutolangProgramFunction *fn);
+int al_program_function_is_valid(AutolangProgramFunction *fn);
+char *al_program_function_info_json(AutolangProgramFunction *fn);
+char *al_program_function_call_json(AutolangProgramFunction *fn,
+                                    const char *args_json,
+                                    const char *options_json,
+                                    AutolangCancelToken *token);
+char *al_program_function_call_named_json(AutolangProgramFunction *fn,
+                                          const char *named_args_json,
+                                          const char *options_json,
+                                          AutolangCancelToken *token);
+
+/* ---- Fast Value-Only & Batch Execution APIs (C ABI v2 additions) ---- */
+char *al_program_run_value_json(AutolangProgram *program,
+                                const char *inputs_json,
+                                const char *options_json,
+                                AutolangCancelToken *token);
+char *al_program_call_value_json(AutolangProgram *program,
+                                 const char *func_name,
+                                 const char *args_json,
+                                 const char *options_json,
+                                 AutolangCancelToken *token);
+char *al_program_function_call_value_json(AutolangProgramFunction *fn,
+                                          const char *args_json,
+                                          const char *options_json,
+                                          AutolangCancelToken *token);
+
+/* Real native batch execution (single activation, cumulative budgets, per-item isolation). */
+char *al_program_run_batch_json(AutolangProgram *program,
+                                const char *inputs_batch_json,
+                                const char *options_json,
+                                AutolangCancelToken *token);
+char *al_program_call_batch_json(AutolangProgram *program,
+                                 const char *func_name,
+                                 const char *args_batch_json,
+                                 const char *options_json,
+                                 AutolangCancelToken *token);
+char *al_program_function_call_batch_json(AutolangProgramFunction *fn,
+                                          const char *args_batch_json,
+                                          const char *options_json,
+                                          AutolangCancelToken *token);
+
+/* Zero-JSON scalar fast paths for C/Go hosts.
+ * Returns 1 on success, 0 on error (*out_error_code / *out_error_msg must be freed with al_string_free). */
+int al_program_function_call_fast_f64_2(AutolangProgramFunction *fn,
+                                        double a,
+                                        double b,
+                                        int second_is_int,
+                                        AlValueKind *out_kind,
+                                        double *out_f64,
+                                        int64_t *out_i64,
+                                        char **out_error_code,
+                                        char **out_error_msg);
+int al_program_function_call_fast_i64_2(AutolangProgramFunction *fn,
+                                        int64_t a,
+                                        int64_t b,
+                                        AlValueKind *out_kind,
+                                        int64_t *out_i64,
+                                        double *out_f64,
+                                        char **out_error_code,
+                                        char **out_error_msg);
+
+/* Zero-JSON numeric batch execution for contiguous Float64/Int32/Int64 columns.
+ * out_statuses: 0=ok, 1=error, 2=skipped, 3=cancelled.
+ * out_kinds: 0=void, 1=null, 2=int64, 3=float64, 4=bool.
+ * Returns 1 if all items succeeded, 0 otherwise. */
+int al_program_function_call_batch_f64_2(AutolangProgramFunction *fn,
+                                         const double *col0,
+                                         const double *col1,
+                                         int second_is_int,
+                                         size_t count,
+                                         int continue_on_error,
+                                         uint64_t total_opcode_budget,
+                                         uint32_t total_timeout_ms,
+                                         AutolangCancelToken *token,
+                                         double *out_f64,
+                                         int64_t *out_i64,
+                                         uint8_t *out_statuses,
+                                         uint8_t *out_kinds,
+                                         size_t *out_completed,
+                                         size_t *out_success,
+                                         size_t *out_failed,
+                                         char **out_error_code,
+                                         char **out_error_msg);
 
 #ifdef __cplusplus
 }

@@ -1413,7 +1413,8 @@ class ReflectionEngine {
 		}
 
 		// 2. Script functions
-		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+		const size_t startNewFuncs = compiler.getBaselineNewFunctionsCount();
+		for (size_t i = startNewFuncs; i < compiler.parserContext.newFunctions.getSize(); ++i) {
 			auto *fNode = compiler.parserContext.newFunctions[i];
 			if (!fNode) continue;
 			if (fNode->mode && compiler.mainSource && fNode->mode != compiler.mainSource) continue;
@@ -1430,7 +1431,8 @@ class ReflectionEngine {
 		}
 
 		// 3. Script classes
-		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+		const size_t startNewClasses = compiler.getBaselineNewClassesCount();
+		for (size_t i = startNewClasses; i < compiler.parserContext.newClasses.getSize(); ++i) {
 			auto *cNode = compiler.parserContext.newClasses[i];
 			if (!cNode) continue;
 			if (cNode->mode && compiler.mainSource && cNode->mode != compiler.mainSource) continue;
@@ -1705,7 +1707,8 @@ class ReflectionEngine {
 
 		// 1. Classes
 		std::unordered_set<ClassId> seenClasses;
-		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+		const size_t startNewClasses = compiler.getBaselineNewClassesCount();
+		for (size_t i = startNewClasses; i < compiler.parserContext.newClasses.getSize(); ++i) {
 			auto *cNode = compiler.parserContext.newClasses[i];
 			if (!cNode) continue;
 			ClassId cid = cNode->classId;
@@ -1725,7 +1728,8 @@ class ReflectionEngine {
 
 		// 2. Functions
 		std::unordered_set<FunctionId> seenFuncs;
-		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+		const size_t startNewFuncs = compiler.getBaselineNewFunctionsCount();
+		for (size_t i = startNewFuncs; i < compiler.parserContext.newFunctions.getSize(); ++i) {
 			auto *fNode = compiler.parserContext.newFunctions[i];
 			if (!fNode) continue;
 			if (fNode->contextCallClassId.has_value()) {
@@ -2338,7 +2342,8 @@ class ReflectionEngine {
 	static void collectAllActiveSmartCasts(ACompiler &compiler, uint32_t line, uint32_t col,
 	                                     std::vector<ActiveSmartCast> &activeCasts) {
 		CreateFuncNode *targetFn = nullptr;
-		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+		const size_t startNewFuncs = compiler.getBaselineNewFunctionsCount();
+		for (size_t i = startNewFuncs; i < compiler.parserContext.newFunctions.getSize(); ++i) {
 			auto *fn = compiler.parserContext.newFunctions[i];
 			if (!fn) continue;
 			if (fn->mode && compiler.mainSource && fn->mode != compiler.mainSource) continue;
@@ -2709,7 +2714,8 @@ class ReflectionEngine {
 
 		// 2. Các tầng scope hàm / block / loop / closure bao bọc (line, col)
 		CreateFuncNode *enclosingFunc = nullptr;
-		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+		const size_t startNewFuncs = compiler.getBaselineNewFunctionsCount();
+		for (size_t i = startNewFuncs; i < compiler.parserContext.newFunctions.getSize(); ++i) {
 			auto *fn = compiler.parserContext.newFunctions[i];
 			if (!fn) continue;
 			if (fn->mode && compiler.mainSource && fn->mode != compiler.mainSource) continue;

@@ -6,6 +6,10 @@
 #include "frontend/ACompiler.hpp"
 #include "shared/DefaultOperator.hpp"
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstring>
+#include <memory>
 #include <regex>
 #include <sstream>
 #include <string>
@@ -26,6 +30,50 @@ class ACompiler;
 namespace Libs {
 namespace http {
 
+constexpr size_t MAX_URL_LENGTH = 512;
+constexpr size_t MAX_RESPONSE_BODY_BYTES = 5 * 1024 * 1024;
+constexpr const char *BLOCKED_DOMAIN_MESSAGE = "SecurityError: Domain not allowed.";
+constexpr const char *BLOCKED_URL_MESSAGE = "SecurityError: Blocked URL";
+
+enum class HttpMethod : uint8_t {
+	Get,
+	Post,
+	Put,
+	Delete,
+};
+
+struct HttpRequestOptions {
+	const char *url = "";
+	HttpMethod method = HttpMethod::Get;
+	const std::string *body = nullptr;
+	long timeoutMs = 10000;
+};
+
+struct HttpResultData {
+	int statusCode = 0;
+	std::string effectiveUrl;
+	std::string headers;
+	std::string body;
+};
+
+inline const char *methodToString(HttpMethod method) {
+	switch (method) {
+		case HttpMethod::Get:
+			return "GET";
+		case HttpMethod::Post:
+			return "POST";
+		case HttpMethod::Put:
+			return "PUT";
+		case HttpMethod::Delete:
+			return "DELETE";
+	}
+	return "GET";
+}
+
+inline long normalizeTimeoutMs(int64_t timeoutMs) {
+	return timeoutMs < 0 ? 0L : static_cast<long>(timeoutMs);
+}
+
 inline std::string extractDomainFast(const std::string &url) {
 	size_t start = url.find("://");
 	start = (start != std::string::npos) ? start + 3 : 0;
@@ -43,8 +91,10 @@ inline std::string extractDomainFast(const std::string &url) {
 }
 
 inline bool checkUrlSecurity(const char *url, ANotifier &notifier) {
+	if (!url)
+		return false;
 	std::string urlStr(url);
-	if (urlStr.length() > 512)
+	if (urlStr.empty() || urlStr.length() > MAX_URL_LENGTH)
 		return false;
 	if (notifier.vm->allowedDomainsRegex == nullptr)
 		return true;
@@ -79,7 +129,10 @@ inline AObject *createHeadersMap(ANotifier &notifier, ClassId mapClassId,
 				valStart++;
 			std::string val = line.substr(valStart);
 
-			std::transform(key.begin(), key.end(), key.begin(), ::tolower);
+			std::transform(key.begin(), key.end(), key.begin(),
+			               [](unsigned char ch) {
+				               return static_cast<char>(std::tolower(ch));
+			               });
 			AObject *keyObj = notifier.createString(key);
 			AObject *valObj = notifier.createString(val);
 
@@ -91,16 +144,120 @@ inline AObject *createHeadersMap(ANotifier &notifier, ClassId mapClassId,
 	return newMap;
 }
 
+inline AObject *createHttpResponse(ANotifier &notifier, ClassId resClassId,
+                                   ClassId mapClassId,
+                                   const HttpResultData &result) {
+	auto clazz = notifier.vm->data.classes[resClassId];
+	AObject *resObj =
+	    notifier.createMemberObject(resClassId, clazz->memberMap.size());
+
+	auto member0 = notifier.createInt(result.statusCode);
+	member0->retain();
+	resObj->member->data[0] = member0;
+
+	auto member1 =
+	    notifier.createBool(result.statusCode >= 200 && result.statusCode < 300);
+	member1->retain();
+	resObj->member->data[1] = member1;
+
+	auto member2 = notifier.createString(result.effectiveUrl);
+	member2->retain();
+	resObj->member->data[2] = member2;
+
+	auto member3 = createHeadersMap(notifier, mapClassId, result.headers);
+	member3->retain();
+	resObj->member->data[3] = member3;
+
+	auto member4 = notifier.createString(result.body);
+	member4->retain();
+	resObj->member->data[4] = member4;
+
+	return resObj;
+}
+
+inline AObject *createHttpErrorResponse(ANotifier &notifier, ClassId resClassId,
+                                        ClassId mapClassId, const char *url,
+                                        int statusCode,
+                                        const std::string &message) {
+	HttpResultData result;
+	result.statusCode = statusCode;
+	result.effectiveUrl = url ? url : "";
+	result.body = message;
+	return createHttpResponse(notifier, resClassId, mapClassId, result);
+}
+
 #ifdef FETCH_IMPLEMENTATION_LIBCURL
+struct CurlEasyDeleter {
+	void operator()(CURL *handle) const {
+		if (handle)
+			curl_easy_cleanup(handle);
+	}
+};
+
+struct CurlMultiDeleter {
+	void operator()(CURLM *handle) const {
+		if (handle)
+			curl_multi_cleanup(handle);
+	}
+};
+
+using CurlEasyHandle = std::unique_ptr<CURL, CurlEasyDeleter>;
+using CurlMultiHandle = std::unique_ptr<CURLM, CurlMultiDeleter>;
+
 static size_t WriteCallback(void *contents, size_t size, size_t nmemb,
                             void *userp) {
 	size_t totalSize = size * nmemb;
 	std::string *str = static_cast<std::string *>(userp);
-	const size_t MAX_SIZE = 5 * 1024 * 1024;
-	if (str->size() + totalSize > MAX_SIZE)
+	if (str->size() + totalSize > MAX_RESPONSE_BODY_BYTES)
 		return 0;
 	str->append(static_cast<char *>(contents), totalSize);
 	return totalSize;
+}
+
+inline void configureCurl(CURL *curl, const HttpRequestOptions &options,
+                          HttpResultData &result) {
+	curl_easy_setopt(curl, CURLOPT_URL, options.url);
+	switch (options.method) {
+		case HttpMethod::Get:
+			break;
+		case HttpMethod::Post:
+			curl_easy_setopt(curl, CURLOPT_POST, 1L);
+			break;
+		case HttpMethod::Put:
+			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
+			break;
+		case HttpMethod::Delete:
+			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
+			break;
+	}
+	if (options.body != nullptr) {
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, options.body->c_str());
+		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,
+		                 static_cast<long>(options.body->size()));
+	}
+	curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+	curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.timeoutMs);
+	curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.timeoutMs);
+	curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
+	curl_easy_setopt(curl, CURLOPT_WRITEDATA, &result.body);
+	curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, WriteCallback);
+	curl_easy_setopt(curl, CURLOPT_HEADERDATA, &result.headers);
+}
+
+inline void finalizeCurlResult(CURL *curl, CURLcode res,
+                               HttpResultData &result) {
+	long httpCode = 0;
+	char *urlPtr = nullptr;
+	curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &urlPtr);
+	if (urlPtr)
+		result.effectiveUrl = urlPtr;
+	curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+	result.statusCode = static_cast<int>(httpCode);
+
+	if (res != CURLE_OK && result.statusCode == 0) {
+		result.statusCode = 500;
+		result.body = curl_easy_strerror(res);
+	}
 }
 #endif
 
@@ -110,7 +267,7 @@ struct FetchContext {
 	emscripten_fetch_t *fetch = nullptr;
 };
 
-static void on_fetch_success(emscripten_fetch_t *fetch) {
+static void on_fetch_complete(emscripten_fetch_t *fetch) {
 	if (fetch->userData) {
 		auto *ctx = static_cast<FetchContext *>(fetch->userData);
 		ctx->fetch = fetch;
@@ -118,664 +275,268 @@ static void on_fetch_success(emscripten_fetch_t *fetch) {
 	}
 }
 
-static void on_fetch_error(emscripten_fetch_t *fetch) {
-	if (fetch->userData) {
-		auto *ctx = static_cast<FetchContext *>(fetch->userData);
-		ctx->fetch = fetch;
-		ctx->done = true;
+inline void initFetchAttr(emscripten_fetch_attr_t &attr,
+                          const HttpRequestOptions &options,
+                          FetchContext &ctx) {
+	emscripten_fetch_attr_init(&attr);
+	std::strcpy(attr.requestMethod, methodToString(options.method));
+	attr.timeoutMSecs = options.timeoutMs;
+	attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
+	if (options.body != nullptr) {
+		attr.requestData = options.body->c_str();
+		attr.requestDataSize = options.body->size();
 	}
+	attr.onsuccess = on_fetch_complete;
+	attr.onerror = on_fetch_complete;
+	attr.userData = &ctx;
+}
+
+inline void finalizeEmscriptenResult(emscripten_fetch_t *fetch,
+                                     const char *fallbackUrl,
+                                     HttpResultData &result) {
+	if (!fetch) {
+		result.statusCode = 500;
+		result.effectiveUrl = fallbackUrl ? fallbackUrl : "";
+		result.body = "Network error: Empty fetch handle";
+		return;
+	}
+
+	result.statusCode = fetch->status == 0 ? 500 : fetch->status;
+	result.effectiveUrl = fetch->url ? fetch->url : (fallbackUrl ? fallbackUrl : "");
+	if (fetch->data && fetch->numBytes > 0) {
+		result.body.assign(fetch->data, static_cast<size_t>(fetch->numBytes));
+	}
+
+	size_t headerLen = emscripten_fetch_get_response_headers_length(fetch);
+	if (headerLen > 0) {
+		std::vector<char> headerBuf(headerLen);
+		emscripten_fetch_get_response_headers(fetch, headerBuf.data(),
+		                                      headerLen);
+		result.headers.assign(headerBuf.data());
+	}
+	emscripten_fetch_close(fetch);
 }
 #endif
+
+inline HttpResultData executeRequest(ANotifier &notifier,
+                                     const HttpRequestOptions &options) {
+	HttpResultData result;
+	result.effectiveUrl = options.url ? options.url : "";
+
+	if (!checkUrlSecurity(options.url, notifier)) {
+		result.statusCode = 403;
+		result.body = BLOCKED_DOMAIN_MESSAGE;
+		return result;
+	}
+
+#ifdef FETCH_IMPLEMENTATION_LIBCURL
+	CurlEasyHandle curl(curl_easy_init());
+	if (!curl) {
+		result.statusCode = 500;
+		result.body = "Failed to initialize HTTP client";
+		return result;
+	}
+	configureCurl(curl.get(), options, result);
+	CURLcode res = curl_easy_perform(curl.get());
+	finalizeCurlResult(curl.get(), res, result);
+#elif defined(FETCH_IMPLEMENTATION_EMSCRIPTEN)
+	FetchContext ctx;
+	emscripten_fetch_attr_t attr;
+	initFetchAttr(attr, options, ctx);
+	emscripten_fetch(&attr, options.url);
+	while (!ctx.done) {
+		emscripten_sleep(10);
+	}
+	finalizeEmscriptenResult(ctx.fetch, options.url, result);
+#endif
+	return result;
+}
+
+inline AObject *executeSingleRequest(ANotifier &notifier,
+                                     const HttpRequestOptions &options,
+                                     ClassId resClassId, ClassId mapClassId) {
+	HttpResultData result = executeRequest(notifier, options);
+	return createHttpResponse(notifier, resClassId, mapClassId, result);
+}
 
 AObject *get(NativeFuncInData) {
-	const char *req_url = args[0]->str->data;
-	long timeout_ms = static_cast<long>(args[1]->i);
-	ClassId resClassId = args[2]->i;
-	ClassId mapClassId = args[3]->i;
-
-	int status_code = 0;
-	std::string response_body = "";
-	std::string response_headers = "";
-	std::string effective_url = req_url;
-
-	if (!checkUrlSecurity(req_url, notifier)) {
-		status_code = 403;
-		response_body = "SecurityError: Domain not allowed.";
-	} else {
-#ifdef FETCH_IMPLEMENTATION_LIBCURL
-		CURL *curl = curl_easy_init();
-		if (curl) {
-			curl_easy_setopt(curl, CURLOPT_URL, req_url);
-			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-			curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
-			curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response_headers);
-
-			CURLcode res = curl_easy_perform(curl);
-			char *url_ptr = nullptr;
-			curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &url_ptr);
-			if (url_ptr)
-				effective_url = url_ptr;
-			curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-
-			if (res != CURLE_OK && status_code == 0) {
-				status_code = 500;
-				response_body = curl_easy_strerror(res);
-			}
-			curl_easy_cleanup(curl);
-		}
-#elif defined(FETCH_IMPLEMENTATION_EMSCRIPTEN)
-		emscripten_fetch_attr_t attr;
-		emscripten_fetch_attr_init(&attr);
-		strcpy(attr.requestMethod, "GET");
-		attr.timeoutMSecs = timeout_ms;
-		attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
-
-		FetchContext ctx;
-		attr.onsuccess = on_fetch_success;
-		attr.onerror = on_fetch_error;
-		attr.userData = &ctx;
-
-		emscripten_fetch(&attr, req_url);
-		while (!ctx.done) {
-			emscripten_sleep(10);
-		}
-		emscripten_fetch_t *fetch = ctx.fetch;
-
-		status_code = fetch->status == 0 ? 500 : fetch->status;
-		effective_url = fetch->url;
-		response_body =
-		    std::string(fetch->data && fetch->numBytes > 0 ? fetch->data : "",
-		                fetch->numBytes);
-
-		size_t header_len = emscripten_fetch_get_response_headers_length(fetch);
-		if (header_len > 0) {
-			std::vector<char> h_buf(header_len);
-			emscripten_fetch_get_response_headers(fetch, h_buf.data(),
-			                                      header_len);
-			response_headers = std::string(h_buf.data());
-		}
-		emscripten_fetch_close(fetch);
-#endif
-	}
-
-	auto clazz = notifier.vm->data.classes[resClassId];
-	AObject *resObj =
-	    notifier.createMemberObject(resClassId, clazz->memberMap.size());
-
-	auto member0 = notifier.createInt(status_code);
-	member0->retain();
-	resObj->member->data[0] = member0;
-
-	auto member1 = notifier.createBool(status_code >= 200 && status_code < 300);
-	member1->retain();
-	resObj->member->data[1] = member1;
-
-	auto member2 = notifier.createString(effective_url);
-	member2->retain();
-	resObj->member->data[2] = member2;
-
-	auto member3 = createHeadersMap(notifier, mapClassId, response_headers);
-	member3->retain();
-	resObj->member->data[3] = member3;
-
-	auto member4 = notifier.createString(response_body);
-	member4->retain();
-	resObj->member->data[4] = member4;
-
-	return resObj;
+	HttpRequestOptions options;
+	options.url = args[0]->str->data;
+	options.method = HttpMethod::Get;
+	options.timeoutMs = normalizeTimeoutMs(args[1]->i);
+	return executeSingleRequest(notifier, options, args[2]->i, args[3]->i);
 }
 
 AObject *post(NativeFuncInData) {
-	const char *req_url = args[0]->str->data;
-	const std::string &body = args[1]->str->data;
-	long timeout_ms = static_cast<long>(args[2]->i);
-	ClassId resClassId = args[3]->i;
-	ClassId mapClassId = args[4]->i;
-
-	int status_code = 0;
-	std::string response_body = "";
-	std::string response_headers = "";
-	std::string effective_url = req_url;
-
-	if (!checkUrlSecurity(req_url, notifier)) {
-		status_code = 403;
-		response_body = "SecurityError: Domain not allowed.";
-	} else {
-#ifdef FETCH_IMPLEMENTATION_LIBCURL
-		CURL *curl = curl_easy_init();
-		if (curl) {
-			curl_easy_setopt(curl, CURLOPT_URL, req_url);
-			curl_easy_setopt(curl, CURLOPT_POST, 1L);
-			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,
-			                 static_cast<long>(body.size()));
-			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-			curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
-			curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response_headers);
-
-			CURLcode res = curl_easy_perform(curl);
-			char *url_ptr = nullptr;
-			curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &url_ptr);
-			if (url_ptr)
-				effective_url = url_ptr;
-			curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-
-			if (res != CURLE_OK && status_code == 0) {
-				status_code = 500;
-				response_body = curl_easy_strerror(res);
-			}
-			curl_easy_cleanup(curl);
-		}
-#elif defined(FETCH_IMPLEMENTATION_EMSCRIPTEN)
-		emscripten_fetch_attr_t attr;
-		emscripten_fetch_attr_init(&attr);
-		strcpy(attr.requestMethod, "POST");
-		attr.timeoutMSecs = timeout_ms;
-		attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
-		attr.requestData = body.c_str();
-		attr.requestDataSize = body.size();
-
-		FetchContext ctx;
-		attr.onsuccess = on_fetch_success;
-		attr.onerror = on_fetch_error;
-		attr.userData = &ctx;
-
-		emscripten_fetch(&attr, req_url);
-		while (!ctx.done) {
-			emscripten_sleep(10);
-		}
-		emscripten_fetch_t *fetch = ctx.fetch;
-
-		status_code = fetch->status == 0 ? 500 : fetch->status;
-		effective_url = fetch->url;
-		response_body =
-		    std::string(fetch->data && fetch->numBytes > 0 ? fetch->data : "",
-		                fetch->numBytes);
-
-		size_t header_len = emscripten_fetch_get_response_headers_length(fetch);
-		if (header_len > 0) {
-			std::vector<char> h_buf(header_len);
-			emscripten_fetch_get_response_headers(fetch, h_buf.data(),
-			                                      header_len);
-			response_headers = std::string(h_buf.data());
-		}
-		emscripten_fetch_close(fetch);
-#endif
-	}
-
-	auto clazz = notifier.vm->data.classes[resClassId];
-	AObject *resObj =
-	    notifier.createMemberObject(resClassId, clazz->memberMap.size());
-
-	auto member0 = notifier.createInt(status_code);
-	member0->retain();
-	resObj->member->data[0] = member0;
-
-	auto member1 = notifier.createBool(status_code >= 200 && status_code < 300);
-	member1->retain();
-	resObj->member->data[1] = member1;
-
-	auto member2 = notifier.createString(effective_url);
-	member2->retain();
-	resObj->member->data[2] = member2;
-
-	auto member3 = createHeadersMap(notifier, mapClassId, response_headers);
-	member3->retain();
-	resObj->member->data[3] = member3;
-
-	auto member4 = notifier.createString(response_body);
-	member4->retain();
-	resObj->member->data[4] = member4;
-
-	return resObj;
+	const std::string body(args[1]->str->data);
+	HttpRequestOptions options;
+	options.url = args[0]->str->data;
+	options.method = HttpMethod::Post;
+	options.body = &body;
+	options.timeoutMs = normalizeTimeoutMs(args[2]->i);
+	return executeSingleRequest(notifier, options, args[3]->i, args[4]->i);
 }
 
 AObject *http_put(NativeFuncInData) {
-	const char *req_url = args[0]->str->data;
-	const std::string &body = args[1]->str->data;
-	long timeout_ms = static_cast<long>(args[2]->i);
-	ClassId resClassId = args[3]->i;
-	ClassId mapClassId = args[4]->i;
-
-	int status_code = 0;
-	std::string response_body = "";
-	std::string response_headers = "";
-	std::string effective_url = req_url;
-
-	if (!checkUrlSecurity(req_url, notifier)) {
-		status_code = 403;
-		response_body = "SecurityError: Domain not allowed.";
-	} else {
-#ifdef FETCH_IMPLEMENTATION_LIBCURL
-		CURL *curl = curl_easy_init();
-		if (curl) {
-			curl_easy_setopt(curl, CURLOPT_URL, req_url);
-			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
-			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE,
-			                 static_cast<long>(body.size()));
-			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-			curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
-			curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response_headers);
-
-			CURLcode res = curl_easy_perform(curl);
-			if (res == CURLE_OK) {
-				long http_code = 0;
-				curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
-				status_code = static_cast<int>(http_code);
-				char *eff_url = nullptr;
-				curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &eff_url);
-				if (eff_url)
-					effective_url = eff_url;
-			} else {
-				status_code = 500;
-				response_body = curl_easy_strerror(res);
-			}
-			curl_easy_cleanup(curl);
-		}
-#elif defined(FETCH_IMPLEMENTATION_EMSCRIPTEN)
-		emscripten_fetch_attr_t attr;
-		emscripten_fetch_attr_init(&attr);
-		strcpy(attr.requestMethod, "PUT");
-		attr.timeoutMSecs = timeout_ms;
-		attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
-		attr.requestData = body.c_str();
-		attr.requestDataSize = body.size();
-
-		FetchContext ctx;
-		attr.onsuccess = on_fetch_success;
-		attr.onerror = on_fetch_error;
-		attr.userData = &ctx;
-
-		emscripten_fetch(&attr, req_url);
-		while (!ctx.done) {
-			emscripten_sleep(10);
-		}
-		emscripten_fetch_t *fetch = ctx.fetch;
-
-		status_code = fetch->status == 0 ? 500 : fetch->status;
-		effective_url = fetch->url;
-		response_body =
-		    std::string(fetch->data && fetch->numBytes > 0 ? fetch->data : "",
-		                fetch->numBytes);
-
-		size_t header_len = emscripten_fetch_get_response_headers_length(fetch);
-		if (header_len > 0) {
-			std::vector<char> h_buf(header_len);
-			emscripten_fetch_get_response_headers(fetch, h_buf.data(),
-			                                      header_len);
-			response_headers = std::string(h_buf.data());
-		}
-		emscripten_fetch_close(fetch);
-#endif
-	}
-
-	auto clazz = notifier.vm->data.classes[resClassId];
-	AObject *resObj =
-	    notifier.createMemberObject(resClassId, clazz->memberMap.size());
-
-	auto member0 = notifier.createInt(status_code);
-	member0->retain();
-	resObj->member->data[0] = member0;
-
-	auto member1 = notifier.createBool(status_code >= 200 && status_code < 300);
-	member1->retain();
-	resObj->member->data[1] = member1;
-
-	auto member2 = notifier.createString(effective_url);
-	member2->retain();
-	resObj->member->data[2] = member2;
-
-	auto member3 = createHeadersMap(notifier, mapClassId, response_headers);
-	member3->retain();
-	resObj->member->data[3] = member3;
-
-	auto member4 = notifier.createString(response_body);
-	member4->retain();
-	resObj->member->data[4] = member4;
-
-	return resObj;
+	const std::string body(args[1]->str->data);
+	HttpRequestOptions options;
+	options.url = args[0]->str->data;
+	options.method = HttpMethod::Put;
+	options.body = &body;
+	options.timeoutMs = normalizeTimeoutMs(args[2]->i);
+	return executeSingleRequest(notifier, options, args[3]->i, args[4]->i);
 }
 
 AObject *http_delete(NativeFuncInData) {
-	const char *req_url = args[0]->str->data;
-	long timeout_ms = static_cast<long>(args[1]->i);
-	ClassId resClassId = args[2]->i;
-	ClassId mapClassId = args[3]->i;
-
-	int status_code = 0;
-	std::string response_body = "";
-	std::string response_headers = "";
-	std::string effective_url = req_url;
-
-	if (!checkUrlSecurity(req_url, notifier)) {
-		status_code = 403;
-		response_body = "SecurityError: Domain not allowed.";
-	} else {
-#ifdef FETCH_IMPLEMENTATION_LIBCURL
-		CURL *curl = curl_easy_init();
-		if (curl) {
-			curl_easy_setopt(curl, CURLOPT_URL, req_url);
-			curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
-			curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
-			curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
-			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_body);
-			curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, WriteCallback);
-			curl_easy_setopt(curl, CURLOPT_HEADERDATA, &response_headers);
-
-			CURLcode res = curl_easy_perform(curl);
-			char *url_ptr = nullptr;
-			curl_easy_getinfo(curl, CURLINFO_EFFECTIVE_URL, &url_ptr);
-			if (url_ptr)
-				effective_url = url_ptr;
-			curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status_code);
-
-			if (res != CURLE_OK && status_code == 0) {
-				status_code = 500;
-				response_body = curl_easy_strerror(res);
-			}
-			curl_easy_cleanup(curl);
-		}
-#elif defined(FETCH_IMPLEMENTATION_EMSCRIPTEN)
-		emscripten_fetch_attr_t attr;
-		emscripten_fetch_attr_init(&attr);
-		strcpy(attr.requestMethod, "DELETE");
-		attr.timeoutMSecs = timeout_ms;
-		attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
-
-		FetchContext ctx;
-		attr.onsuccess = on_fetch_success;
-		attr.onerror = on_fetch_error;
-		attr.userData = &ctx;
-
-		emscripten_fetch(&attr, req_url);
-		while (!ctx.done) {
-			emscripten_sleep(10);
-		}
-		emscripten_fetch_t *fetch = ctx.fetch;
-
-		status_code = fetch->status == 0 ? 500 : fetch->status;
-		effective_url = fetch->url;
-		response_body =
-		    std::string(fetch->data && fetch->numBytes > 0 ? fetch->data : "",
-		                fetch->numBytes);
-
-		size_t header_len = emscripten_fetch_get_response_headers_length(fetch);
-		if (header_len > 0) {
-			std::vector<char> h_buf(header_len);
-			emscripten_fetch_get_response_headers(fetch, h_buf.data(),
-			                                      header_len);
-			response_headers = std::string(h_buf.data());
-		}
-		emscripten_fetch_close(fetch);
-#endif
-	}
-
-	auto clazz = notifier.vm->data.classes[resClassId];
-	AObject *resObj =
-	    notifier.createMemberObject(resClassId, clazz->memberMap.size());
-
-	auto member0 = notifier.createInt(status_code);
-	member0->retain();
-	resObj->member->data[0] = member0;
-
-	auto member1 = notifier.createBool(status_code >= 200 && status_code < 300);
-	member1->retain();
-	resObj->member->data[1] = member1;
-
-	auto member2 = notifier.createString(effective_url);
-	member2->retain();
-	resObj->member->data[2] = member2;
-
-	auto member3 = createHeadersMap(notifier, mapClassId, response_headers);
-	member3->retain();
-	resObj->member->data[3] = member3;
-
-	auto member4 = notifier.createString(response_body);
-	member4->retain();
-	resObj->member->data[4] = member4;
-
-	return resObj;
+	HttpRequestOptions options;
+	options.url = args[0]->str->data;
+	options.method = HttpMethod::Delete;
+	options.timeoutMs = normalizeTimeoutMs(args[1]->i);
+	return executeSingleRequest(notifier, options, args[2]->i, args[3]->i);
 }
 
 AObject *get_all(NativeFuncInData) {
 	AObject *arrayObj = args[0];
 	ClassId arrayClassId = args[1]->i;
-	long timeout_ms = static_cast<long>(args[2]->i);
+	long timeoutMs = normalizeTimeoutMs(args[2]->i);
 	ClassId resClassId = args[3]->i;
 	ClassId mapClassId = args[4]->i;
 
-	size_t url_count = notifier.getArraySize(arrayObj);
-	if (url_count == 0)
-		return notifier.createArray(arrayClassId);
-
+	size_t urlCount = notifier.getArraySize(arrayObj);
 	auto newArr = notifier.createArray(arrayClassId);
-	auto clazz = notifier.vm->data.classes[resClassId];
+	if (urlCount == 0)
+		return newArr;
+
+	std::vector<HttpResultData> results(urlCount);
 
 #ifdef FETCH_IMPLEMENTATION_LIBCURL
-	CURLM *multi_handle = curl_multi_init();
-	std::vector<CURL *> easy_handles(url_count);
-	std::vector<std::string> response_bodies(url_count);
-	std::vector<std::string> response_headers_list(url_count);
+	CurlMultiHandle multiHandle(curl_multi_init());
+	std::vector<CurlEasyHandle> easyHandles(urlCount);
+	std::vector<bool> attached(urlCount, false);
+	std::vector<CURLcode> curlCodes(urlCount, CURLE_OK);
 
-	for (size_t i = 0; i < url_count; ++i) {
+	for (size_t i = 0; i < urlCount; ++i) {
 		const char *url = arrayObj->array->objData[i]->str->data;
+		results[i].effectiveUrl = url ? url : "";
+
 		if (!checkUrlSecurity(url, notifier)) {
-			AObject *errObj = notifier.createMemberObject(
-			    resClassId, clazz->memberMap.size());
-			auto member0 = notifier.createInt(403);
-			member0->retain();
-			errObj->member->data[0] = member0;
-
-			auto member1 = notifier.createBool(false);
-			member1->retain();
-			errObj->member->data[1] = member1;
-
-			auto member2 = notifier.createString(url);
-			member2->retain();
-			errObj->member->data[2] = member2;
-
-			auto member3 = createHeadersMap(notifier, mapClassId, "");
-			member3->retain();
-			errObj->member->data[3] = member3;
-
-			auto member4 = notifier.createString("SecurityError: Blocked URL");
-			member4->retain();
-			errObj->member->data[4] = member4;
-			notifier.arrayAdd(newArr, errObj);
-			easy_handles[i] = nullptr;
+			results[i].statusCode = 403;
+			results[i].body = BLOCKED_URL_MESSAGE;
+			continue;
+		}
+		if (!multiHandle) {
+			results[i].statusCode = 500;
+			results[i].body = "Failed to initialize multi HTTP client";
 			continue;
 		}
 
-		easy_handles[i] = curl_easy_init();
-		curl_easy_setopt(easy_handles[i], CURLOPT_URL, url);
-		curl_easy_setopt(easy_handles[i], CURLOPT_FOLLOWLOCATION, 1L);
-		curl_easy_setopt(easy_handles[i], CURLOPT_TIMEOUT_MS, timeout_ms);
-		curl_easy_setopt(easy_handles[i], CURLOPT_WRITEFUNCTION, WriteCallback);
-		curl_easy_setopt(easy_handles[i], CURLOPT_WRITEDATA,
-		                 &response_bodies[i]);
-		curl_easy_setopt(easy_handles[i], CURLOPT_HEADERFUNCTION,
-		                 WriteCallback);
-		curl_easy_setopt(easy_handles[i], CURLOPT_HEADERDATA,
-		                 &response_headers_list[i]);
-		curl_multi_add_handle(multi_handle, easy_handles[i]);
-	}
-
-	int still_running = 0;
-	do {
-		CURLMcode mc = curl_multi_perform(multi_handle, &still_running);
-		if (mc == CURLM_OK && still_running) {
-			curl_multi_poll(multi_handle, nullptr, 0, 1000, nullptr);
-		}
-	} while (still_running);
-
-	for (size_t i = 0; i < url_count; ++i) {
-		if (!easy_handles[i])
+		CurlEasyHandle easy(curl_easy_init());
+		if (!easy) {
+			results[i].statusCode = 500;
+			results[i].body = "Failed to initialize HTTP client";
 			continue;
+		}
 
-		long status_code = 0;
-		char *url_ptr = nullptr;
-		std::string effective_url = arrayObj->array->objData[i]->str->data;
+		HttpRequestOptions options;
+		options.url = url;
+		options.method = HttpMethod::Get;
+		options.timeoutMs = timeoutMs;
+		configureCurl(easy.get(), options, results[i]);
+		curl_easy_setopt(easy.get(), CURLOPT_PRIVATE,
+		                 reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
 
-		curl_easy_getinfo(easy_handles[i], CURLINFO_RESPONSE_CODE,
-		                  &status_code);
-		curl_easy_getinfo(easy_handles[i], CURLINFO_EFFECTIVE_URL, &url_ptr);
-		if (url_ptr)
-			effective_url = url_ptr;
-
-		if (status_code == 0)
-			status_code = 500;
-
-		AObject *resObj =
-		    notifier.createMemberObject(resClassId, clazz->memberMap.size());
-		auto member0 = notifier.createInt(status_code);
-		member0->retain();
-		resObj->member->data[0] = member0;
-
-		auto member1 =
-		    notifier.createBool(status_code >= 200 && status_code < 300);
-		member1->retain();
-		resObj->member->data[1] = member1;
-
-		auto member2 = notifier.createString(effective_url);
-		member2->retain();
-		resObj->member->data[2] = member2;
-
-		auto member3 =
-		    createHeadersMap(notifier, mapClassId, response_headers_list[i]);
-		member3->retain();
-		resObj->member->data[3] = member3;
-
-		auto member4 = notifier.createString(response_bodies[i]);
-		member4->retain();
-		resObj->member->data[4] = member4;
-
-		notifier.arrayAdd(newArr, resObj);
-		curl_multi_remove_handle(multi_handle, easy_handles[i]);
-		curl_easy_cleanup(easy_handles[i]);
+		if (curl_multi_add_handle(multiHandle.get(), easy.get()) == CURLM_OK) {
+			attached[i] = true;
+			easyHandles[i] = std::move(easy);
+		} else {
+			results[i].statusCode = 500;
+			results[i].body = "Failed to add HTTP request handle";
+		}
 	}
-	curl_multi_cleanup(multi_handle);
+
+	if (multiHandle) {
+		int stillRunning = 0;
+		do {
+			CURLMcode mc = curl_multi_perform(multiHandle.get(), &stillRunning);
+			if (mc == CURLM_OK && stillRunning) {
+				curl_multi_poll(multiHandle.get(), nullptr, 0, 1000, nullptr);
+			}
+		} while (stillRunning);
+
+		int msgsLeft = 0;
+		while (CURLMsg *msg = curl_multi_info_read(multiHandle.get(), &msgsLeft)) {
+			if (msg->msg == CURLMSG_DONE) {
+				uintptr_t index = 0;
+				curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE,
+				                  reinterpret_cast<char **>(&index));
+				if (index < urlCount) {
+					curlCodes[index] = msg->data.result;
+				}
+			}
+		}
+
+		for (size_t i = 0; i < urlCount; ++i) {
+			if (!attached[i] || !easyHandles[i])
+				continue;
+			finalizeCurlResult(easyHandles[i].get(), curlCodes[i], results[i]);
+			if (results[i].statusCode == 0) {
+				results[i].statusCode = 500;
+			}
+			curl_multi_remove_handle(multiHandle.get(), easyHandles[i].get());
+			attached[i] = false;
+		}
+	}
 
 #elif defined(FETCH_IMPLEMENTATION_EMSCRIPTEN)
-	std::vector<FetchContext> contexts(url_count);
-	std::vector<bool> skipped(url_count, false);
+	std::vector<FetchContext> contexts(urlCount);
 
-	for (size_t i = 0; i < url_count; ++i) {
+	for (size_t i = 0; i < urlCount; ++i) {
 		const char *url = arrayObj->array->objData[i]->str->data;
+		results[i].effectiveUrl = url ? url : "";
+
 		if (!checkUrlSecurity(url, notifier)) {
-			AObject *errObj = notifier.createMemberObject(
-			    resClassId, clazz->memberMap.size());
-			auto member0 = notifier.createInt(403);
-			member0->retain();
-			errObj->member->data[0] = member0;
-
-			auto member1 = notifier.createBool(false);
-			member1->retain();
-			errObj->member->data[1] = member1;
-
-			auto member2 = notifier.createString(url);
-			member2->retain();
-			errObj->member->data[2] = member2;
-
-			auto member3 = createHeadersMap(notifier, mapClassId, "");
-			member3->retain();
-			errObj->member->data[3] = member3;
-
-			auto member4 = notifier.createString("SecurityError: Blocked URL");
-			member4->retain();
-			errObj->member->data[4] = member4;
-			notifier.arrayAdd(newArr, errObj);
-			skipped[i] = true;
+			results[i].statusCode = 403;
+			results[i].body = BLOCKED_URL_MESSAGE;
 			contexts[i].done = true;
 			continue;
 		}
 
+		HttpRequestOptions options;
+		options.url = url;
+		options.method = HttpMethod::Get;
+		options.timeoutMs = timeoutMs;
 		emscripten_fetch_attr_t attr;
-		emscripten_fetch_attr_init(&attr);
-		strcpy(attr.requestMethod, "GET");
-		attr.attributes = EMSCRIPTEN_FETCH_LOAD_TO_MEMORY;
-		attr.timeoutMSecs = timeout_ms;
-		attr.onsuccess = on_fetch_success;
-		attr.onerror = on_fetch_error;
-		attr.userData = &contexts[i];
-
+		initFetchAttr(attr, options, contexts[i]);
 		emscripten_fetch(&attr, url);
 	}
 
-	bool all_done = false;
-	while (!all_done) {
-		all_done = true;
-		for (size_t i = 0; i < url_count; ++i) {
+	bool allDone = false;
+	while (!allDone) {
+		allDone = true;
+		for (size_t i = 0; i < urlCount; ++i) {
 			if (!contexts[i].done) {
-				all_done = false;
+				allDone = false;
 				break;
 			}
 		}
-		if (!all_done)
+		if (!allDone)
 			emscripten_sleep(10);
 	}
 
-	for (size_t i = 0; i < url_count; ++i) {
-		if (skipped[i])
+	for (size_t i = 0; i < urlCount; ++i) {
+		if (results[i].statusCode == 403)
 			continue;
-
-		emscripten_fetch_t *fetch = contexts[i].fetch;
-		int status_code = fetch->status == 0 ? 500 : fetch->status;
-		std::string effective_url = fetch->url;
-		std::string response_body(
-		    fetch->data && fetch->numBytes > 0 ? fetch->data : "",
-		    fetch->numBytes);
-		std::string response_headers = "";
-
-		size_t header_len = emscripten_fetch_get_response_headers_length(fetch);
-		if (header_len > 0) {
-			std::vector<char> h_buf(header_len);
-			emscripten_fetch_get_response_headers(fetch, h_buf.data(),
-			                                      header_len);
-			response_headers = std::string(h_buf.data());
-		}
-		emscripten_fetch_close(fetch);
-
-		AObject *resObj =
-		    notifier.createMemberObject(resClassId, clazz->memberMap.size());
-		auto member0 = notifier.createInt(status_code);
-		member0->retain();
-		resObj->member->data[0] = member0;
-
-		auto member1 =
-		    notifier.createBool(status_code >= 200 && status_code < 300);
-		member1->retain();
-		resObj->member->data[1] = member1;
-
-		auto member2 = notifier.createString(effective_url);
-		member2->retain();
-		resObj->member->data[2] = member2;
-
-		auto member3 = createHeadersMap(notifier, mapClassId, response_headers);
-		member3->retain();
-		resObj->member->data[3] = member3;
-
-		auto member4 = notifier.createString(response_body);
-		member4->retain();
-		resObj->member->data[4] = member4;
-
-		notifier.arrayAdd(newArr, resObj);
+		finalizeEmscriptenResult(contexts[i].fetch,
+		                         arrayObj->array->objData[i]->str->data,
+		                         results[i]);
 	}
 #endif
+
+	for (size_t i = 0; i < urlCount; ++i) {
+		AObject *resObj =
+		    createHttpResponse(notifier, resClassId, mapClassId, results[i]);
+		notifier.arrayAdd(newArr, resObj);
+	}
 	return newArr;
 }
 

@@ -94,6 +94,7 @@ enum TypealiasState : uint8_t {
 };
 
 struct GenericData;
+struct BaselineUndoLog;
 
 struct TypealiasData {
 	ClassDeclaration *classDeclaration;
@@ -252,6 +253,7 @@ constexpr LexerStringId lexerIdxor = 51;             // a xor b
 using GenericCaller = ClassDeclaration;
 
 struct ParserContext {
+	BaselineUndoLog *undoLog = nullptr;
 	FunctionEvent *onError = nullptr;
 	FunctionEvent *onWarning = nullptr;
 	std::string lastErrorMessage;

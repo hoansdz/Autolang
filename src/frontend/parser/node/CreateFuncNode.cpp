@@ -4,6 +4,7 @@
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/node/CreateFuncNode.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "shared/ClassFlags.hpp"
 
 namespace Autolang {
@@ -24,10 +25,16 @@ template <bool addToGlobalScope> void CreateFuncNode::pushFunction(in_func) {
 	if (clazz) {
 		if (!(clazz->classFlags & ClassFlags::CLASS_HAS_PARENT)) {
 			auto classInfo = context.classInfo[*contextCallClassId];
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordClassAllFuncTouch(*contextCallClassId, nameId);
+			}
 			classInfo->allFunction[nameId].push_back(id);
 		}
 	} else {
 		if constexpr (addToGlobalScope) {
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordGlobalFuncTouch(nameId);
+			}
 			context.globalFunction[nameId].push_back(id);
 		}
 	}
@@ -58,6 +65,9 @@ void CreateFuncNode::pushNativeFunction(in_func, ANativeFunctionData *native) {
 	    (functionFlags & FunctionFlags::FUNC_IS_BUILTIN)) {
 		functionFlags |= FunctionFlags::FUNC_IS_BUILTIN;
 	}
+	if (!(mode && (mode->flags & LibraryFlags::IS_STANDARD_LIB))) {
+		functionFlags |= FunctionFlags::FUNC_IS_HOST_NATIVE;
+	}
 	id = compile.registerFunction(
 	    mode->path.c_str(), clazz, std::string(context.lexerString[nameId]),
 	    new ClassId[parameter->parameters.size()]{},
@@ -67,10 +77,16 @@ void CreateFuncNode::pushNativeFunction(in_func, ANativeFunctionData *native) {
 	if (clazz) {
 		if (!(clazz->classFlags & ClassFlags::CLASS_HAS_PARENT)) {
 			auto classInfo = context.classInfo[*contextCallClassId];
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordClassAllFuncTouch(*contextCallClassId, nameId);
+			}
 			classInfo->allFunction[nameId].push_back(id);
 		}
 	} else {
 		if constexpr (addToGlobalScope) {
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordGlobalFuncTouch(nameId);
+			}
 			context.globalFunction[nameId].push_back(id);
 		}
 	}
@@ -113,6 +129,8 @@ ExprNode *CreateFuncNode::copy(in_func) {
 	if (functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 		newCreateFuncNode->pushNativeFunction(in_data,
 		                                      compile.functions[id]->native);
+		compile.functions[newCreateFuncNode->id]->nativeNameStringOffset =
+		    compile.functions[id]->nativeNameStringOffset;
 	} else {
 		newCreateFuncNode->pushFunction(in_data);
 	}
@@ -165,6 +183,11 @@ ExprNode *CreateFuncNode::optimize(in_func) {
 				           "", "Previously defined at " + prevPath + ":" + std::to_string(previousFuncInfo->line) + 
 				           ". Ensure the function signature is unique or remove the duplicate definition");
 			}
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordClassFuncHashTouch(
+				    *contextCallClassId, nameId, funcInfo->hash, true,
+				    it != hash.end(), it != hash.end() ? it->second : 0);
+			}
 			hash[funcInfo->hash] = func->id;
 		} else {
 			auto &hash = classInfo->func[nameId];
@@ -180,6 +203,11 @@ ExprNode *CreateFuncNode::optimize(in_func) {
 				           ". Ensure the function signature is unique or remove the duplicate definition");
 			}
 			// std::cerr<<"Created "<<name<<" hash "<<funcInfo->hash<<"\n";
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordClassFuncHashTouch(
+				    *contextCallClassId, nameId, funcInfo->hash, false,
+				    it != hash.end(), it != hash.end() ? it->second : 0);
+			}
 			hash[funcInfo->hash] = func->id;
 		}
 	}

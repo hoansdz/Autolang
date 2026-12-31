@@ -16,8 +16,12 @@ struct Function {
 	const char* path;
 	StringArenaOffset nameStringOffset;
 	StringArenaOffset descriptionStringOffset = 0;
+	StringArenaOffset nativeNameStringOffset = 0;
+	uint32_t nativeLimitId = UINT32_MAX;
+	uint32_t nativeMetaId = UINT32_MAX;
+	uint32_t nativeMockId = UINT32_MAX;
 	uint32_t argSize;
-	uint32_t opcodeIndex;
+	uint32_t opcodeIndex = 0;
 	uint32_t opcodeLineCount = 0;
 	ClassId returnId;
 	uint32_t functionFlags;

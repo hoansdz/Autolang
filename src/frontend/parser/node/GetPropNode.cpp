@@ -71,34 +71,31 @@ static ParserContext::SuperArgumentScope checkThisBeforeSuper(in_func,
 	return {context, std::nullopt};
 }
 
-bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
-	auto superArgument = checkThisBeforeSuper(in_data, *this);
-	if (caller->kind != NodeType::CLASS_ACCESS) {
-		caller->optimize(in_data);
+namespace {
+
+bool resolveMemberAccess(in_func, GetPropNode &node, bool skipIfNotFound,
+                         ExprNode *&outFallbackCall) {
+	outFallbackCall = nullptr;
+	auto superArgument = checkThisBeforeSuper(in_data, node);
+	if (node.caller->kind != NodeType::CLASS_ACCESS) {
+		node.caller = static_cast<HasClassIdNode *>(node.caller->optimize(in_data));
 	}
-	if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
-		if (!accessNullable) {
-			if (caller) {
-				caller->throwError(
-				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
-			} else {
-				throwError(
-				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
-			}
+	if (node.caller->isNullable() && node.caller->kind != NodeType::CLASS_ACCESS) {
+		if (!node.accessNullable) {
+			node.caller->throwError(
+			    "You can't use '.' with nullable value, you must use '?.'", "",
+			    "NULLABLE_NOT_CHECKED");
 		}
-	} else {
-		if (accessNullable) {
-			warning(in_data,
-			        "You should use '.' with non null value instead of '?.'");
-			accessNullable = false;
-			castAccess = isDeclaredNullableVar(caller);
-		}
+	} else if (node.accessNullable) {
+		node.warning(in_data,
+		             "You should use '.' with non null value instead of '?.'");
+		node.accessNullable = false;
+		node.castAccess = isDeclaredNullableVar(node.caller);
 	}
-	switch (caller->kind) {
-		case NodeType::CLASS_ACCESS: {
-			isStatic = true;
+	switch (node.caller->kind) {
+		case NodeType::CLASS_ACCESS:
+			node.isStatic = true;
 			break;
-		}
 		case NodeType::IF:
 		case NodeType::WHEN:
 		case NodeType::CREATE_CLOSURE:
@@ -114,87 +111,146 @@ bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
 		case NodeType::CAST:
 		case NodeType::RUNTIME_CAST:
 		case NodeType::CALL:
-		case NodeType::GET_PROP: {
+		case NodeType::GET_PROP:
 			break;
-		}
-		case NodeType::VAR: {
-			static_cast<VarNode *>(caller)->isStore = false;
+		case NodeType::VAR:
+			static_cast<VarNode *>(node.caller)->isStore = false;
 			break;
-		}
-		default: {
-			throwError("Cannot resolve target expression for member access");
-		}
+		default:
+			node.throwError("Cannot resolve target expression for member access");
 	}
-	auto clazz = compile.classes[caller->classId];
+	auto clazz = compile.classes[node.caller->classId];
 	auto classInfo = context.classInfo[clazz->id];
-	const auto &name = context.lexerString[nameId];
+	const auto &name = context.lexerString[node.nameId];
 	auto it = clazz->memberMap.find(name);
 	if (it == clazz->memberMap.end()) {
 		// Find static member
-		auto it_ = classInfo->staticMember.find(nameId);
+		auto it_ = classInfo->staticMember.find(node.nameId);
 		if (it_ == classInfo->staticMember.end()) {
-			return true;
+			if (skipIfNotFound) {
+				return true;
+			}
+			if (!node.isStore) {
+				auto itFunc = classInfo->allFunction.find(node.nameId);
+				if (itFunc != classInfo->allFunction.end()) {
+					auto callNode = context.callNodePool.push(
+					    node.line, 0, node.contextCallClassId, node.caller,
+					    node.nameId, std::vector<HasClassIdNode *>(),
+					    node.isStatic, node.nullable, node.accessNullable);
+					callNode->copySpanFrom(&node);
+					auto res = callNode->optimize(in_data);
+					if (res)
+						res->copySpanFrom(&node);
+					outFallbackCall = res;
+					return false;
+				}
+			}
+			NameSuggestions suggestions{std::string(name)};
+			for (auto *decl : classInfo->member) {
+				if (decl) {
+					suggestions.add(decl->name);
+				}
+			}
+			for (const auto [memberNameId, declarationNode] :
+			     classInfo->staticMember) {
+				if (declarationNode) {
+					suggestions.add(declarationNode->name);
+				}
+			}
+			for (const auto &[funcNameId, funcVec] : classInfo->allFunction) {
+				std::string desc;
+				if (!funcVec.empty()) {
+					auto funcInfo = context.functionInfo[funcVec[0]];
+					if (funcInfo)
+						desc = funcInfo->description;
+				}
+				suggestions.add(context.lexerString[funcNameId], true, desc);
+			}
+
+			std::string errorMsg = "Cannot find member name '" +
+			                       std::string(name) + "' in class '" +
+			                       clazz->getName(compile) + "'";
+			auto itExactFunc = classInfo->allFunction.find(node.nameId);
+			if (itExactFunc != classInfo->allFunction.end()) {
+				errorMsg +=
+				    "\nDid you mean function: '" + std::string(name) + "()' ?";
+				if (!itExactFunc->second.empty()) {
+					auto fInfo = context.functionInfo[itExactFunc->second[0]];
+					if (fInfo && !fInfo->description.empty()) {
+						errorMsg += " (" + fInfo->description + ")";
+					}
+				}
+			} else if (suggestions.hasBest()) {
+				if (suggestions.isFunction()) {
+					errorMsg += "\nDid you mean function: '" +
+					            suggestions.best() + "()' ?";
+				} else {
+					errorMsg += suggestions.didYouMean();
+				}
+				if (!suggestions.description().empty()) {
+					errorMsg += " (" + suggestions.description() + ")";
+				}
+			}
+			errorMsg += "\nHint: Check member name spelling or verify whether "
+			            "it is declared in class '" +
+			            clazz->getName(compile) + "'.";
+			node.throwMemberError(errorMsg, "", "", suggestions.details());
 		}
-		declaration = it_->second;
-		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
-		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
+		node.declaration = it_->second;
+		if (node.declaration->accessModifier != Lexer::TokenType::PUBLIC &&
+		    (!node.contextCallClassId || *node.contextCallClassId != clazz->id)) {
+			node.throwMemberError("Cannot access private member name '" +
+			                      std::string(name) + "'");
 		}
-		isStatic = true;
-		isVal = declaration->isVal;
-		id = declaration->id;
-		classId = declaration->classId;
-		if (classId == DefaultClass::functionClassId) {
-			classDeclaration = declaration->classDeclaration;
+		node.isStatic = true;
+		node.isVal = node.declaration->isVal;
+		node.id = node.declaration->id;
+		node.classId = node.declaration->classId;
+		if (node.classId == DefaultClass::functionClassId) {
+			node.classDeclaration = node.declaration->classDeclaration;
 		}
-	} else if (isStatic) {
-		throwMemberError("Cannot access non-static member '" + std::string(name) +
-		                 "' from static context");
+	} else if (node.isStatic) {
+		node.throwMemberError("Cannot access non-static member '" +
+		                      std::string(name) + "' from static context");
 	}
-	if (!isStatic) {
+	if (!node.isStatic) {
 		// a.a = ...
-		declaration = classInfo->member[it->second];
-		isVal = !isInitial && declaration->isVal;
-		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
-		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
+		node.declaration = classInfo->member[it->second];
+		node.isVal = !node.isInitial && node.declaration->isVal;
+		if (node.declaration->accessModifier != Lexer::TokenType::PUBLIC &&
+		    (!node.contextCallClassId || *node.contextCallClassId != clazz->id)) {
+			node.throwMemberError("Cannot access private member name '" +
+			                      std::string(name) + "'");
 		}
-		id = it->second;
-		// for (int i = 0; i<clazz->memberId.size(); ++i) {
-		// 	printDebug("MemId: "+std::to_string(clazz->memberId[i]));
-		// }
-		// printDebug("Class " + clazz->getName(compile) + " GetProp: "+name+"
-		// "+" has:
-		// "+std::to_string((uintptr_t)declarationNode));
-		classId = declaration->classId;
-		if (classId == DefaultClass::functionClassId) {
-			classDeclaration = declaration->classDeclaration;
+		node.id = it->second;
+		node.classId = node.declaration->classId;
+		if (node.classId == DefaultClass::functionClassId) {
+			node.classDeclaration = node.declaration->classDeclaration;
 		}
-		// clazz->memberId[id];
-		// printDebug("Class " + clazz->getName(compile) + " GetProp: " + name +
-		// " " +
-		//            " has id: " + std::to_string(id) + " " +
-		//            std::to_string(classId) + " " +
-		//            compile.classes[classId]->getName(compile));
 	}
-	if (nullable) {
-		nullable = declaration->nullable;
+	if (node.nullable) {
+		node.nullable = node.declaration->nullable;
 	}
-	applyMemberCast();
-	if (cloneable) {
-		switch (classId) {
+	node.applyMemberCast();
+	if (node.cloneable) {
+		switch (node.classId) {
 			case DefaultClass::intClassId:
 			case DefaultClass::floatClassId:
-			case DefaultClass::charClassId: {
+			case DefaultClass::charClassId:
 				break;
-			}
-			default: {
-				cloneable = false;
+			default:
+				node.cloneable = false;
 				break;
-			}
 		}
 	}
 	return false;
+}
+
+} // namespace
+
+bool GetPropNode::optimizeSkipIfNotFoundMember(in_func) {
+	ExprNode *fallbackCall = nullptr;
+	return resolveMemberAccess(in_data, *this, true, fallbackCall);
 }
 
 void GetPropNode::applyMemberCast() {
@@ -219,191 +275,9 @@ void GetPropNode::applyMemberCast() {
 }
 
 ExprNode *GetPropNode::optimize(in_func) {
-	auto superArgument = checkThisBeforeSuper(in_data, *this);
-	if (caller->kind != NodeType::CLASS_ACCESS) {
-		caller = static_cast<HasClassIdNode *>(caller->optimize(in_data));
-	}
-	if (caller->isNullable() && caller->kind != NodeType::CLASS_ACCESS) {
-		if (!accessNullable) {
-			if (caller) {
-				caller->throwError(
-				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
-			} else {
-				throwError(
-				    "You can't use '.' with nullable value, you must use '?.'", "", "NULLABLE_NOT_CHECKED");
-			}
-		}
-	} else {
-		if (accessNullable) {
-			warning(in_data,
-			        "You should use '.' with non null value instead of '?.'");
-			accessNullable = false;
-			castAccess = isDeclaredNullableVar(caller);
-		}
-	}
-	switch (caller->kind) {
-		case NodeType::CLASS_ACCESS: {
-			isStatic = true;
-			break;
-		}
-		case NodeType::IF:
-		case NodeType::WHEN:
-		case NodeType::CREATE_CLOSURE:
-		case NodeType::FUNCTION_ACCESS:
-		case NodeType::CONST_VAL:
-		case NodeType::BINARY:
-		case NodeType::CREATE_ARRAY:
-		case NodeType::CREATE_MAP:
-		case NodeType::CREATE_SET:
-		case NodeType::NULL_COALESCING:
-		case NodeType::OPTIONAL_ACCESS:
-		case NodeType::UNARY:
-		case NodeType::CAST:
-		case NodeType::RUNTIME_CAST:
-		case NodeType::CALL:
-		case NodeType::GET_PROP: {
-			break;
-		}
-		case NodeType::VAR: {
-			static_cast<VarNode *>(caller)->isStore = false;
-			break;
-		}
-		default: {
-			throwError("Cannot resolve target expression for member access");
-		}
-	}
-	auto clazz = compile.classes[caller->classId];
-	auto classInfo = context.classInfo[clazz->id];
-	const auto &name = context.lexerString[nameId];
-	auto it = clazz->memberMap.find(name);
-	if (it == clazz->memberMap.end()) {
-		// Find static member
-		auto it_ = classInfo->staticMember.find(nameId);
-		if (it_ == classInfo->staticMember.end()) {
-			if (!isStore) {
-				auto itFunc = classInfo->allFunction.find(nameId);
-				if (itFunc != classInfo->allFunction.end()) {
-					auto callNode = context.callNodePool.push(
-					    line, 0, contextCallClassId, caller, nameId,
-					    std::vector<HasClassIdNode *>(), isStatic, nullable,
-					    accessNullable);
-					callNode->copySpanFrom(this);
-					auto res = callNode->optimize(in_data);
-					if (res) res->copySpanFrom(this);
-					return res;
-				}
-			}
-			NameSuggestions suggestions{std::string(name)};
-			for (auto *decl : classInfo->member) {
-				if (decl) {
-					suggestions.add(decl->name);
-				}
-			}
-			for (const auto [nameId, declarationNode] :
-			     classInfo->staticMember) {
-				if (declarationNode) {
-					suggestions.add(declarationNode->name);
-				}
-			}
-			for (const auto &[funcNameId, funcVec] : classInfo->allFunction) {
-				std::string desc;
-				if (!funcVec.empty()) {
-					auto funcInfo = context.functionInfo[funcVec[0]];
-					if (funcInfo)
-						desc = funcInfo->description;
-				}
-				suggestions.add(context.lexerString[funcNameId], true, desc);
-			}
-
-			std::string errorMsg = "Cannot find member name '" + std::string(name) +
-			                       "' in class '" + clazz->getName(compile) +
-			                       "'";
-			auto itExactFunc = classInfo->allFunction.find(nameId);
-			if (itExactFunc != classInfo->allFunction.end()) {
-				errorMsg += "\nDid you mean function: '" + std::string(name) + "()' ?";
-				if (!itExactFunc->second.empty()) {
-					auto fInfo = context.functionInfo[itExactFunc->second[0]];
-					if (fInfo && !fInfo->description.empty()) {
-						errorMsg += " (" + fInfo->description + ")";
-					}
-				}
-			} else if (suggestions.hasBest()) {
-				if (suggestions.isFunction()) {
-					errorMsg += "\nDid you mean function: '" + suggestions.best() +
-					            "()' ?";
-				} else {
-					errorMsg += suggestions.didYouMean();
-				}
-				if (!suggestions.description().empty()) {
-					errorMsg += " (" + suggestions.description() + ")";
-				}
-			}
-			errorMsg += "\nHint: Check member name spelling or verify whether "
-			            "it is declared in class '" +
-			            clazz->getName(compile) + "'.";
-			throwMemberError(errorMsg, "", "", suggestions.details());
-		}
-		declaration = it_->second;
-		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
-		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
-		}
-		isStatic = true;
-		isVal = declaration->isVal;
-		id = declaration->id;
-		classId = declaration->classId;
-		if (classId == DefaultClass::functionClassId) {
-			classDeclaration = declaration->classDeclaration;
-		}
-	} else if (isStatic) {
-		throwMemberError("Cannot access non-static member '" + std::string(name) +
-		                 "' from static context");
-	}
-	if (!isStatic) {
-		// a.a = ...
-		declaration = classInfo->member[it->second];
-		isVal = !isInitial && declaration->isVal;
-		if (declaration->accessModifier != Lexer::TokenType::PUBLIC &&
-		    (!contextCallClassId || *contextCallClassId != clazz->id)) {
-			throwMemberError("Cannot access private member name '" + std::string(name) + "'");
-		}
-		id = it->second;
-		// for (int i = 0; i<clazz->memberId.size(); ++i) {
-		// 	printDebug("MemId: "+std::to_string(clazz->memberId[i]));
-		// }
-		// printDebug("Class " + clazz->getName(compile) + " GetProp: "+name+"
-		// "+" has:
-		// "+std::to_string((uintptr_t)declarationNode));
-		classId = declaration->classId;
-		if (classId == DefaultClass::functionClassId) {
-			classDeclaration = declaration->classDeclaration;
-		}
-		// std::cerr << ("Class " + clazz->getName(compile) + " GetProp: " +
-		// name + " " +
-		//               " has id: " + std::to_string(id) + " " +
-		//               std::to_string(classId) + " " +
-		//               compile.classes[classId]->getName(compile) +
-		//               (declaration->nullable ? "?" : ""))
-		//           << "\n";
-	}
-	if (nullable) {
-		nullable = declaration->nullable;
-	}
-	applyMemberCast();
-	if (cloneable) {
-		switch (classId) {
-			case DefaultClass::intClassId:
-			case DefaultClass::floatClassId:
-			case DefaultClass::charClassId: {
-				break;
-			}
-			default: {
-				cloneable = false;
-				break;
-			}
-		}
-	}
-	return this;
+	ExprNode *fallbackCall = nullptr;
+	resolveMemberAccess(in_data, *this, false, fallbackCall);
+	return fallbackCall ? fallbackCall : this;
 }
 
 ExprNode *GetPropNode::copy(in_func) {

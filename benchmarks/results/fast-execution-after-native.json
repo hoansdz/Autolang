@@ -1,0 +1,35 @@
+{
+  "timings": {
+    "compileTiny": {"medianMs": 0.007862, "p95Ms": 0.012138, "minMs": 0.007646, "maxMs": 0.022410},
+    "programRunTiny": {"medianMs": 0.004104, "p95Ms": 0.006335, "minMs": 0.002816, "maxMs": 0.006926},
+    "programRunTinyValue": {"medianMs": 0.002084, "p95Ms": 0.002139, "minMs": 0.002058, "maxMs": 0.002228},
+    "programRunInputs": {"medianMs": 0.004172, "p95Ms": 0.004230, "minMs": 0.004138, "maxMs": 0.004296},
+    "programRunInputsValue": {"medianMs": 0.003321, "p95Ms": 0.003410, "minMs": 0.003284, "maxMs": 0.003428},
+    "programCallFormula": {"medianMs": 0.003966, "p95Ms": 0.004108, "minMs": 0.003756, "maxMs": 0.004138},
+    "programCallFormulaValue": {"medianMs": 0.003092, "p95Ms": 0.003165, "minMs": 0.003049, "maxMs": 0.003306},
+    "functionHandleCallFormula": {"medianMs": 0.003759, "p95Ms": 0.003876, "minMs": 0.003723, "maxMs": 0.004056},
+    "functionHandleCallFormulaValue": {"medianMs": 0.002889, "p95Ms": 0.002949, "minMs": 0.002852, "maxMs": 0.003034},
+    "functionHandleFastFloat2": {"medianMs": 0.001484, "p95Ms": 0.001501, "minMs": 0.001470, "maxMs": 0.001520},
+    "functionHandleFastInt2": {"medianMs": 0.001272, "p95Ms": 0.001351, "minMs": 0.001262, "maxMs": 0.001367},
+    "programDryRun": {"medianMs": 0.005207, "p95Ms": 0.005407, "minMs": 0.005134, "maxMs": 0.005533}
+  },
+  "batchMatrixMs": {
+    "1": {"compileAndRun": 0.0744, "runFull": 0.0243, "runValue": 0.0055, "handleFull": 0.0103, "handleValue": 0.0102, "handleFastFloat2": 0.0036, "runBatch": 0.0408, "callBatch": 0.0108, "numericBatch": 0.0155},
+    "10": {"compileAndRun": 0.1693, "runFull": 0.0483, "runValue": 0.0353, "handleFull": 0.0384, "handleValue": 0.0286, "handleFastFloat2": 0.0161, "runBatch": 0.0296, "callBatch": 0.0229, "numericBatch": 0.0119},
+    "100": {"compileAndRun": 1.3192, "runFull": 0.4291, "runValue": 0.3283, "handleFull": 0.4048, "handleValue": 0.2904, "handleFastFloat2": 0.1565, "runBatch": 0.2571, "callBatch": 0.2251, "numericBatch": 0.0970},
+    "1000": {"compileAndRun": 13.3780, "runFull": 4.2771, "runValue": 3.3979, "handleFull": 3.6742, "handleValue": 2.8440, "handleFastFloat2": 1.5190, "runBatch": 2.6775, "callBatch": 2.2292, "numericBatch": 0.9393},
+    "10000": {"compileAndRun": -1.0000, "runFull": 43.4993, "runValue": 36.0314, "handleFull": 36.8747, "handleValue": 28.7681, "handleFastFloat2": 15.2662, "runBatch": 27.7542, "callBatch": 23.0000, "numericBatch": 13.8440}
+  },
+  "memory": {
+    "privateBeforeBatchBytes": 19701760,
+    "privateAfterBatchBytes": 20910080,
+    "checksum": 4762479.00
+  },
+  "reuseCounters": {
+    "lexCount": 1,
+    "parseCount": 1,
+    "codegenCount": 1,
+    "batchExecutionCount": 10,
+    "batchItemCount": 22222
+  }
+}

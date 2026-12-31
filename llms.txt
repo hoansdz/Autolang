@@ -12,6 +12,10 @@ Autolang bridges this gap through two architectural pillars:
 
 - **Surface Match with Kotlin:** Adopts syntax patterns language models are already familiar with (`val`, `var`, `if/else`, `when`, `?.`, `arrayOf()`). LLMs generate valid orchestration code on the first attempt (maximizing Pass@1) without requiring specialized prompting or fine-tuning.
 - **Intentional Scope:** Deliberately omits human-scale architectural constructs (interfaces, runtime reflection inside scripts, deep inheritance, coroutines). Compiler-side static reflection APIs (`getLibraries`, `getClasses`, `getFunctions`, `checkScript`, `typeOf`, `scopeAt`) remain available to the host. Restricting the script grammar strictly to workflow control flow eliminates failure surfaces, prevents over-engineering, and minimizes syntax drift.
+- **Runtime Intelligence & AI Integration:** `ExecutionReport` (`getExecutionReport`), Native Call Limits (`maxNativeCalls`, `nativeFunctionLimits`), `API Schema Export` (JSON, Markdown, Compact Text, cached), `Structured Diagnostics` (`AL_*` error codes, source ranges, suggestions), and thread-safe cooperative `CancellationToken`.
+- **AI Developer Experience:** Bounded `Execution Trace` (`setTraceConfig` / `getExecutionTrace` with redaction), static `Dependency Analysis` (`getDependencies`), `Capability Manifest & Enforcement` (`AL_CAPABILITY_DENIED` / `AL_CAPABILITY_UNKNOWN`), `Side Effect Analysis` (`getSideEffects`), execution-scoped `Native Mocks` (including Enum members), and strict `Dry Run` (`dryRun`).
+- **Compiled Program Reuse & Typed Host I/O:** `compileProgram` (`ProgramHandle` with delta snapshot reuse, `lexCount = parseCount = codegenCount = 1`), compile-time typed `inputs` with strict validation (`AL_INPUT_MISSING`, `AL_INPUT_TYPE_MISMATCH`, `AL_INPUT_VALIDATION_ERROR`), host-owned typed outputs (`RuntimeValue` with `Void` vs `Null`, `Int64`/`BigInt`, collections), direct `call` / `callNamed` / pre-resolved `getFunction` handles (`ProgramFunctionHandle`), scoped `dryRun`, and `NativeBindingIndex` optimization.
+- **Developer Tooling:** Idempotent token-aware `Formatter` (`format` / `formatRange`), static `Linter` (`AL_LINT_*`), structured `Code Actions` / quick fixes, standalone stdio `LSP Server` (`autolang_lsp`), and CLI commands (`format`, `lint`, `repl`).
 
 ---
 
@@ -153,3 +157,8 @@ Repository AI coding references:
 - `docs/ai/FEATURE_MATRIX.md` - Feature support matrix
 - `docs/ai/KNOWN_LIMITATIONS.md` - Verified limitations and workarounds
 - `docs/ai/AUTOLANG_AUDIT_REPORT.md` - Compiler, runtime, and stdlib audit report
+- `docs/runtime/fast-execution.md` - Fast value-only execution API and WASM binary protocol v1
+- `docs/runtime/batch-execution.md` - Real native batch execution, isolation, error policies, and numeric columns
+- `FAST_EXECUTION_REPORT.md` - Benchmark and architecture report for fast execution API
+- `BATCH_EXECUTION_REPORT.md` - Benchmark and architecture report for native/WASM batch processing
+- `WASM_BOUNDARY_OPTIMIZATION_REPORT.md` - WASM boundary profiling and binary transport report

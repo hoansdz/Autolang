@@ -7,9 +7,12 @@
 #include "backend/vm/ANotifier.hpp"
 #include "shared/AObject.hpp"
 #include "shared/ClassFlags.hpp"
+#include "shared/NativeBindingCommon.hpp"
 #include "shared/Type.hpp"
+#include <cmath>
 #include <emscripten.h>
 #include <emscripten/bind.h>
+#include <stdexcept>
 
 using namespace emscripten;
 using namespace Autolang::Libs::set;
@@ -141,6 +144,12 @@ inline val aobjectToJs(ANotifier &notifier, AObject *obj) {
 
 	switch (obj->type) {
 		case DefaultClass::intClassId: {
+			// Preserve full 64-bit integer precision outside JS Number safe range.
+			static constexpr int64_t kMaxSafeInt = 9007199254740991LL;
+			static constexpr int64_t kMinSafeInt = -9007199254740991LL;
+			if (obj->i > kMaxSafeInt || obj->i < kMinSafeInt) {
+				return val::global("BigInt")(std::to_string(obj->i));
+			}
 			return val(static_cast<double>(obj->i));
 		}
 		case DefaultClass::floatClassId: {
@@ -227,8 +236,14 @@ inline val aobjectToJs(ANotifier &notifier, AObject *obj) {
 			auto clazz = notifier.vm->data.classes[obj->type];
 
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
+				for (const auto &[entryName, constId] : clazz->enumEntries) {
+					if (constId < notifier.vm->data.constPool.size() &&
+					    notifier.vm->data.constPool[constId] == obj) {
+						return val(std::string(entryName));
+					}
+				}
 				notifier.throwException(
-				    "Unsupported JS conversion: Cannot cast Enum to JS Object "
+				    "Unsupported JS conversion: Cannot resolve Enum member name "
 				    "(type: '" +
 				    notifier.getClassName(obj->type) + "')");
 				return val::undefined();
@@ -570,25 +585,47 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 
 	switch (elemClassId) {
 		case DefaultClass::intClassId: {
+			if (value.typeOf().as<std::string>() == "bigint") {
+				std::string raw = value.call<std::string>("toString");
+				try {
+					size_t idx = 0;
+					long long parsed = std::stoll(raw, &idx, 10);
+					if (idx != raw.size()) {
+						throw std::invalid_argument("trailing characters");
+					}
+					return notifier.createInt(static_cast<int64_t>(parsed));
+				} catch (...) {
+					notifier.throwException(
+					    "Expected Int64 in range but BigInt overflows (value: " +
+					    raw + ")");
+					return nullptr;
+				}
+			}
 			if (!value.isNumber()) {
 				notifier.throwException(
-				    "Expected Int (number) in array element (got JS type '" +
+				    "Expected Int (number or bigint) (got JS type '" +
 				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
 			double v = value.as<double>();
-			if (floor(v) != v) {
+			if (!std::isfinite(v) || std::floor(v) != v) {
 				notifier.throwException(
-				    "Expected Int but got Float in array element (value: " +
+				    "Expected Int but got non-integer Float (value: " +
 				    std::to_string(v) + ")");
 				return nullptr;
 			}
-			return notifier.createInt((int64_t)v);
+			static constexpr double kMaxSafeDouble = 9007199254740991.0;
+			if (v > kMaxSafeDouble || v < -kMaxSafeDouble) {
+				notifier.throwException(
+				    "JS number exceeds safe integer precision for Int64; pass a BigInt instead");
+				return nullptr;
+			}
+			return notifier.createInt(static_cast<int64_t>(v));
 		}
 		case DefaultClass::floatClassId: {
 			if (!value.isNumber()) {
 				notifier.throwException(
-				    "Expected Float (number) in array element (got JS type '" +
+				    "Expected Float (number) (got JS type '" +
 				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
@@ -597,7 +634,7 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		case DefaultClass::stringClassId: {
 			if (!value.isString()) {
 				notifier.throwException(
-				    "Expected String in array element (got JS type '" +
+				    "Expected String (got JS type '" +
 				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
@@ -606,7 +643,7 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		case DefaultClass::boolClassId: {
 			if (!(value.isTrue() || value.isFalse())) {
 				notifier.throwException(
-				    "Expected Bool in array element (got JS type '" +
+				    "Expected Bool (got JS type '" +
 				    value.typeOf().as<std::string>() + "')");
 				return nullptr;
 			}
@@ -617,7 +654,7 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		}
 		case DefaultClass::nullClassId: {
 			notifier.throwException(
-			    "Expected null in array element (got JS type '" +
+			    "Expected null (got JS type '" +
 			    value.typeOf().as<std::string>() + "')");
 			return nullptr;
 		}
@@ -653,10 +690,27 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 		default: {
 			auto clazz = notifier.vm->data.classes[elemClassId];
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
-				notifier.throwException("Unsupported JS return type (Enum: '" +
-				                        notifier.getClassName(elemClassId) +
-				                        "')");
-				return nullptr;
+				if (!value.isString()) {
+					notifier.throwException(
+					    "Expected Enum member name string for '" +
+					    notifier.getClassName(elemClassId) + "' (got JS type '" +
+					    value.typeOf().as<std::string>() + "')");
+					return nullptr;
+				}
+				std::string memberName = value.as<std::string>();
+				std::string className = notifier.getClassName(elemClassId);
+				const std::string prefix = className + ".";
+				if (memberName.rfind(prefix, 0) == 0) {
+					memberName = memberName.substr(prefix.size());
+				}
+				Offset constId = clazz->findEnumEntry(memberName);
+				if (constId == UINT32_MAX || constId >= notifier.vm->data.constPool.size()) {
+					notifier.throwException(
+					    "Unknown Enum member '" + memberName + "' for '" +
+					    className + "'");
+					return nullptr;
+				}
+				return notifier.vm->data.constPool[constId];
 			}
 
 #ifdef __EMSCRIPTEN__
@@ -667,47 +721,24 @@ inline AObject *jsValueToAObject(ANotifier &notifier, const val &value,
 #endif
 			switch (clazz->genericBaseClassId) {
 				case DefaultClass::arrayClassId: {
-					ClassId genericElemClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset];
-					bool genericElemNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset];
-
+					auto arg = NativeBinding::getSingleGenericArg(notifier,
+					                                              elemClassId);
 					return jsArrayToAObject(notifier, value, elemClassId,
-					                        genericElemClassId,
-					                        genericElemNullable);
+					                        arg.classId, arg.nullable);
 				}
 				case DefaultClass::setClassId: {
-					ClassId genericElemClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset];
-					bool genericElemNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset];
-
+					auto arg = NativeBinding::getSingleGenericArg(notifier,
+					                                              elemClassId);
 					return jsSetToAObject(notifier, value, elemClassId,
-					                      genericElemClassId,
-					                      genericElemNullable);
+					                      arg.classId, arg.nullable);
 				}
 				case DefaultClass::mapClassId: {
-					ClassId genericKeyClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset];
-					bool genericKeyNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset];
-					ClassId genericValueClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset + 1];
-					bool genericValueNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset +
-					                                1];
-					return jsMapToAObject(notifier, value, elemClassId,
-					                      genericKeyClassId, genericKeyNullable,
-					                      genericValueClassId,
-					                      genericValueNullable);
+					auto mapArgs = NativeBinding::getMapGenericArgs(notifier,
+					                                                elemClassId);
+					return jsMapToAObject(
+					    notifier, value, elemClassId, mapArgs.key.classId,
+					    mapArgs.key.nullable, mapArgs.value.classId,
+					    mapArgs.value.nullable);
 				}
 				default: {
 					return jsObjectToAObject(notifier, value, elemClassId);
@@ -733,11 +764,9 @@ inline AObject *returnJsObjectToAObject(ANotifier &notifier, val value) {
 		if (classId == DefaultClass::voidClassId) {
 			return nullptr;
 		}
-
 		if (flags & FunctionFlags::FUNC_RETURN_NULLABLE) {
 			return DefaultClass::nullObject;
 		}
-
 		notifier.throwException(
 		    "JS function returned undefined (missing return?, expected '" +
 		    notifier.getClassName(classId) + "')");
@@ -750,15 +779,7 @@ inline AObject *returnJsObjectToAObject(ANotifier &notifier, val value) {
 			    "Void function should not return a value (got null)");
 			return nullptr;
 		}
-
-		if (flags & FunctionFlags::FUNC_RETURN_NULLABLE) {
-			return DefaultClass::nullObject;
-		}
-
-		notifier.throwException("Expected non-null value (expected '" +
-		                        notifier.getClassName(classId) +
-		                        "', got null)");
-		return nullptr;
+		return NativeBinding::handleNullNativeReturn(notifier, "null");
 	}
 
 	switch (classId) {
@@ -783,8 +804,7 @@ emscripten::val callAndAwaitJs(const val &func, const val &self, const val &args
 inline AObject *callJSFunction(val *jsFunction, NativeFuncInData) {
 	val jsArgsArray = val::array();
 
-	if (notifier.callFrame->func->functionFlags &
-	    FunctionFlags::FUNC_IS_STATIC) {
+	if (NativeBinding::isStaticNativeCall(notifier)) {
 		for (size_t i = 0; i < argSize; ++i) {
 			jsArgsArray.set(i, aobjectToJs(notifier, args[i]));
 			if (notifier.hasException())

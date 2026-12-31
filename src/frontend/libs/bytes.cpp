@@ -65,7 +65,8 @@ AObject *get(NativeFuncInData) {
 	int64_t index = args[1]->i;
 
 	if (index < 0 || index >= b->size) {
-		notifier.throwException("Bytes Index out of bounds: index=" +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds,
+		                        "Bytes Index out of bounds: index=" +
 		                        std::to_string(index) + ", size=" +
 		                        std::to_string(b->size) +
 		                        (b->size > 0
@@ -84,7 +85,8 @@ AObject *set(NativeFuncInData) {
 	uint8_t value = static_cast<uint8_t>(args[2]->i);
 
 	if (index < 0 || index >= b->size) {
-		notifier.throwException("Bytes Index out of bounds: index=" +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds,
+		                        "Bytes Index out of bounds: index=" +
 		                        std::to_string(index) + ", size=" +
 		                        std::to_string(b->size) +
 		                        (b->size > 0
@@ -554,7 +556,8 @@ AObject *copy_of_range(NativeFuncInData) {
 	int64_t from = args[1]->i;
 	int64_t to = args[2]->i;
 	if (from < 0 || from > to || to > b->size) {
-		notifier.throwException("Index out of bounds in copyOfRange: from=" +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds,
+		                        "Index out of bounds in copyOfRange: from=" +
 		                        std::to_string(from) + ", to=" +
 		                        std::to_string(to) + ", size=" +
 		                        std::to_string(b->size) +

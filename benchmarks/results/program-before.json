@@ -1,0 +1,42 @@
+{
+  "source": "benchmarks/results/stdlib-after.json",
+  "note": "Baseline recorded before Compiled Program Reuse & Native Binding Index changes. Fields not available before this milestone are null.",
+  "memory": {
+    "perCompilerAvgKB": 7309.6,
+    "avgSnapshotEstimatedBytes": null,
+    "avgPrivateDeltaBytes": null
+  },
+  "stdlib": {
+    "classesAfterTiny": 67,
+    "funcsAfterTiny": 3020,
+    "nativeFuncs": 2971,
+    "nonNativeFuncs": 49,
+    "typealiasAfterTiny": 73,
+    "classAliasAfterTiny": 35
+  },
+  "timings": {
+    "compileTiny": { "medianMs": 0.0089, "p95Ms": 0.0090, "minMs": 0.0087, "maxMs": 0.0091 },
+    "compileSmall": { "medianMs": 0.0167, "p95Ms": 0.0177, "minMs": 0.0163, "maxMs": 0.0180 },
+    "compileMedium": { "medianMs": 0.5202, "p95Ms": 0.5989, "minMs": 0.4925, "maxMs": 0.6138 },
+    "analyze": { "medianMs": 1.4531, "p95Ms": 1.6248, "minMs": 1.1304, "maxMs": 1.6568 },
+    "lintSource": { "medianMs": 0.0693, "p95Ms": 0.0820, "minMs": 0.0664, "maxMs": 0.0899 },
+    "dryRun": { "medianMs": 0.5075, "p95Ms": 0.5225, "minMs": 0.4983, "maxMs": 0.5231 },
+    "bindNativeMetadata": { "medianMs": 0.4546, "p95Ms": 0.4838, "minMs": 0.4507, "maxMs": 0.5189 },
+    "schemaExportWarm": { "medianMs": 0.0699, "p95Ms": 0.0710, "minMs": 0.0698, "maxMs": 0.0760 },
+    "programRunTiny": null,
+    "programRunPrimInputs": null,
+    "programCallFormula": null,
+    "functionHandleCallFormula": null
+  },
+  "wasm": {
+    "wasmBinaryBytes": 7176845,
+    "coldInitMs": 93.838,
+    "firstCompileAndRunMs": 358.554,
+    "subsequentCreateMs": 8.007,
+    "analyzeAndInspectMs": 4.852,
+    "strictDryRunMs": 3.559,
+    "lintMs": 0.400,
+    "formatMs": 0.044,
+    "schemaExportJsonMs": 0.050
+  }
+}

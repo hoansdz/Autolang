@@ -1,0 +1,72 @@
+{
+  "generatedAt": "2026-12-31",
+  "native": {
+    "batch1000Ms": {
+      "runFull": 4.2771,
+      "runValue": 3.3979,
+      "handleFull": 3.6742,
+      "handleValue": 2.844,
+      "handleFastFloat2": 1.519,
+      "runBatch": 2.6775,
+      "callBatch": 2.2292,
+      "numericBatch": 0.9393
+    },
+    "batch10000Ms": {
+      "runFull": 43.4993,
+      "runValue": 36.0314,
+      "handleFull": 36.8747,
+      "handleValue": 28.7681,
+      "handleFastFloat2": 15.2662,
+      "runBatch": 27.7542,
+      "callBatch": 23.0,
+      "numericBatch": 13.844
+    },
+    "reuseCounters": {
+      "lexCount": 1,
+      "parseCount": 1,
+      "codegenCount": 1,
+      "batchExecutionCount": 10,
+      "batchItemCount": 22222
+    }
+  },
+  "wasm": {
+    "batch1000Ms": {
+      "runFull": 106.188,
+      "callFull": 90.205,
+      "handleFull": 69.788,
+      "runValue": 36.115,
+      "handleValue": 14.62,
+      "runBatch": 18.28,
+      "callBatch": 10.507,
+      "numericBatch": 6.843
+    },
+    "batch10000Ms": {
+      "runValue": 215.99,
+      "handleValue": 100.942,
+      "runBatch": 109.03,
+      "callBatch": 82.682,
+      "numericBatch": 37.498
+    },
+    "reuseCounters": {
+      "lexCount": 1,
+      "parseCount": 1,
+      "codegenCount": 1,
+      "batchExecutionCount": 10,
+      "batchItemCount": 22222,
+      "snapshotSkipCount": 38752
+    }
+  },
+  "go": {
+    "callFloat64NsPerOp": 3048,
+    "callBatchFloat64_1000NsPerOp": 1275884,
+    "callBatchFloat64_1000BytesPerOp": 18472,
+    "callBatchFloat64_1000AllocsPerOp": 8
+  },
+  "wasmStress300400Ops": {
+    "elapsedMs": 3180.06,
+    "heapBeforeMB": 6.84,
+    "heapAfterMB": 5.98,
+    "rssBeforeMB": 158.77,
+    "rssAfterMB": 89.16
+  }
+}

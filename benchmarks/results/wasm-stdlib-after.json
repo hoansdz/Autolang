@@ -1,0 +1,50 @@
+﻿{
+  "coldInitAndFirstCreateMs": 93.838,
+  "subsequentCreate": {
+    "medianMs": 8.007,
+    "minMs": 4.882,
+    "maxMs": 8.538
+  },
+  "firstCompileAndRunMs": 358.554,
+  "repeatedCompileAndRun200Calls": {
+    "medianMs": 7.082,
+    "minMs": 5.351,
+    "maxMs": 13.971
+  },
+  "apiSchemaExportJson": {
+    "medianMs": 0.05,
+    "minMs": 0.041,
+    "maxMs": 0.075
+  },
+  "apiSchemaExportMarkdown": {
+    "medianMs": 0.045,
+    "minMs": 0.036,
+    "maxMs": 0.068
+  },
+  "apiSchemaExportCompact": {
+    "medianMs": 0.037,
+    "minMs": 0.031,
+    "maxMs": 0.063
+  },
+  "analyzeAndInspect": {
+    "medianMs": 4.852,
+    "minMs": 4.241,
+    "maxMs": 5.007
+  },
+  "dryRunStrict": {
+    "medianMs": 3.559,
+    "minMs": 3.444,
+    "maxMs": 4.268
+  },
+  "format": {
+    "medianMs": 0.044,
+    "minMs": 0.043,
+    "maxMs": 0.071
+  },
+  "lint": {
+    "medianMs": 0.4,
+    "minMs": 0.379,
+    "maxMs": 0.512
+  },
+  "tenCycleHeapDeltaKB": 9564.5
+}

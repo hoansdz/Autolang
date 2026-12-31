@@ -4,6 +4,7 @@
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "frontend/parser/GenericData.hpp"
 #include "shared/DefaultClass.hpp"
 #include "shared/DefaultFunction.hpp"
@@ -1380,6 +1381,9 @@ HasClassIdNode *findIdentifierNode(in_func, size_t &i, LexerStringId nameId,
 			classDeclaration->line = context.tokens[i].line;
 			classDeclaration->baseClassLexerStringId = nameId;
 			classDeclaration->isGeneric = true;
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordGenericDeclAllDeclsTouch(declaration, declaration->allClassDeclarations.size());
+			}
 			declaration->allClassDeclarations.push_back(classDeclaration);
 			context.preloadGenericData->mustRenameNodes[classDeclaration] =
 			    unknowNode;
@@ -1394,6 +1398,9 @@ HasClassIdNode *findIdentifierNode(in_func, size_t &i, LexerStringId nameId,
 				classDeclaration->line = context.tokens[i].line;
 				classDeclaration->baseClassLexerStringId = nameId;
 				classDeclaration->isGeneric = true;
+				if (context.undoLog && context.undoLog->active) {
+					context.undoLog->recordGenericDeclAllDeclsTouch(declaration, declaration->allClassDeclarations.size());
+				}
 				declaration->allClassDeclarations.push_back(classDeclaration);
 				classInfo->genericData->mustRenameNodes[classDeclaration] =
 				    unknowNode;

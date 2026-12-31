@@ -4,6 +4,7 @@
 #include "shared/CompiledProgram.hpp"
 #include "backend/vm/AVM.hpp"
 #include "frontend/lexer/Lexer.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -34,7 +35,7 @@ void CompiledProgram::destroy() {
 	allMainFunctionOpcodeLines.clear();
 	allHandlers.clear();
 	allFinallyStates.clear();
-	stringArena.reset();
+	stringArena.softReset();
 }
 
 template <bool isConstructor>
@@ -44,7 +45,12 @@ FunctionId CompiledProgram::registerFunction(const char *path, AClass *clazz,
                                              uint32_t functionFlags) {
 	uint32_t id = functions.size();
 	if (clazz != nullptr) {
-		clazz->funcMap[stringArena.allocateView(name)].push_back(id);
+		std::string_view memView = stringArena.allocateView(name);
+		auto &clsFuncs = clazz->funcMap[memView];
+		if (undoLog && undoLog->active) {
+			undoLog->recordClassFuncMapTouch(clazz->id, memView);
+		}
+		clsFuncs.push_back(id);
 		name = clazz->getName(*this) + '.' + name;
 		// if constexpr (!isConstructor) {
 		// 	if (native && !isStatic) //Auto insert "this" if native function in
@@ -62,6 +68,9 @@ FunctionId CompiledProgram::registerFunction(const char *path, AClass *clazz,
 	// printDebug("BEGIN SIZE FUNC: "+std::to_string(functions.size()) + " " +
 	// std::to_string(funcMap.size()));
 	auto &funcs = funcMap[name];
+	if (undoLog && undoLog->active) {
+		undoLog->recordFuncMapTouch(name);
+	}
 	funcs.push_back(id);
 	auto *func = functionAllocator.push();
 	func->id = id;
@@ -93,6 +102,9 @@ ClassId CompiledProgram::registerClass(std::string name, uint32_t classFlags) {
 	clazz->genericBaseClassId = 0;
 	clazz->parentId = 0;
 	classes.push_back(clazz);
+	if (undoLog && undoLog->active && classMap.find(name) == classMap.end()) {
+		undoLog->recordClassMapAdd(name);
+	}
 	classMap[name] = id;
 	return id;
 }
@@ -120,6 +132,9 @@ Offset CompiledProgram::registerConstPool(
 	value->setRef(true);
 	uint32_t id = constPool.size();
 	map[value] = id;
+	if (undoLog && undoLog->active) {
+		undoLog->addedConstStringKeys.push_back(value);
+	}
 	// printDebug("Value : "+toStr(value)+" at
 	// "+std::to_string(constPool.size()));
 	constPool.push_back(constObjectAllocator.push(value));
@@ -134,7 +149,7 @@ Offset CompiledProgram::registerEnumConstPool(ClassId classId) {
 	constPool.push_back(constObjectAllocator.push(classId));
 	AObject *obj = constPool.back();
 	obj->refCount = Autolang::DefaultClass::refCountForGlobal;
-	obj->flags = AObject::Flags::OBJ_IS_CONST & AObject::Flags::OBJ_IS_NO_DATA;
+	obj->flags = AObject::Flags::OBJ_IS_CONST | AObject::Flags::OBJ_IS_NO_DATA;
 	return id;
 }
 
@@ -145,6 +160,9 @@ Offset CompiledProgram::registerCharConstPool(HashMap<uint32_t, uint32_t> &map, 
 	}
 	uint32_t id = constPool.size();
 	map[value] = id;
+	if (undoLog && undoLog->active) {
+		undoLog->addedConstCharKeys.push_back(value);
+	}
 	auto *obj = constObjectAllocator.push(DefaultClass::charClassId);
 	obj->refCount = Autolang::DefaultClass::refCountForGlobal;
 	obj->flags = AObject::Flags::OBJ_IS_CONST;
@@ -161,6 +179,13 @@ Offset CompiledProgram::registerConstPool(HashMap<T, uint32_t> &map, T value) {
 	}
 	uint32_t id = constPool.size();
 	map[value] = id;
+	if (undoLog && undoLog->active) {
+		if constexpr (std::is_same_v<T, int64_t>) {
+			undoLog->addedConstIntKeys.push_back(value);
+		} else if constexpr (std::is_same_v<T, double>) {
+			undoLog->addedConstFloatKeys.push_back(value);
+		}
+	}
 	// printDebug("Value : "+toStr(value)+" at
 	// "+std::to_string(constPool.size()));
 	constPool.push_back(constObjectAllocator.push(value));

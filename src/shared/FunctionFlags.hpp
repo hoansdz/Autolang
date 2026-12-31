@@ -24,7 +24,8 @@ enum FunctionFlags : uint32_t {
 	FUNC_IS_OPERATOR = 1u << 15,
 	FUNC_IS_IMPLICIT = 1u << 16,
 	FUNC_NULLABLE_RECEIVER = 1u << 17,
-	FUNC_IS_BUILTIN = 1u << 18
+	FUNC_IS_BUILTIN = 1u << 18,
+	FUNC_IS_HOST_NATIVE = 1u << 19
 };
 
 }

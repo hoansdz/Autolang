@@ -1,6 +1,7 @@
 #ifndef LIBS_SET_HPP
 #define LIBS_SET_HPP
 
+#include "backend/libs/collection_common.hpp"
 #include "shared/AObject.hpp"
 #include "shared/Type.hpp"
 
@@ -13,23 +14,8 @@ struct AUnorderedSet {
 	void *data;
 };
 
-struct ObjStringHashable {
-	inline size_t operator()(const AObject *s) const {
-		uint64_t h = 14695981039346656037ULL;
-		for (size_t i = 0; i < s->str->size; ++i) {
-			h ^= (unsigned char)s->str->data[i];
-			h *= 1099511628211ULL;
-		}
-		return static_cast<size_t>(h);
-	}
-};
-
-struct ObjStringEqualable {
-	inline bool operator()(const AObject *a, const AObject *b) const {
-		return a->str->size == b->str->size &&
-		       memcmp(a->str->data, b->str->data, a->str->size) == 0;
-	}
-};
+using ObjStringHashable = collection::ObjStringHashable;
+using ObjStringEqualable = collection::ObjStringEqualable;
 
 using IntHashSet = HashSet<int64_t>;
 using FloatHashSet = HashSet<double>;

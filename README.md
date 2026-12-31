@@ -272,6 +272,10 @@ Run local benchmarks:
   - [AI Agent Guide](docs/ai/AUTOLANG_AGENT_GUIDE.md) · [Quick Reference](docs/ai/AUTOLANG_QUICK_REFERENCE.md) · [Feature Matrix](docs/ai/FEATURE_MATRIX.md) · [Known Limitations](docs/ai/KNOWN_LIMITATIONS.md)
   - [Audit Report](docs/ai/AUTOLANG_AUDIT_REPORT.md) · [WebOS Migration Notes](docs/ai/WEBOS_MIGRATION_NOTES.md)
   - [Language Reference](docs/language/syntax.md) · [Standard Library](docs/stdlib/index.md) · [Runtime & Native Bindings](docs/runtime/native-bindings.md)
+  - [Execution Report](docs/runtime/execution-report.md) · [Native Call Limits](docs/runtime/native-call-limits.md) · [Cancellation](docs/runtime/cancellation.md) · [Execution Trace](docs/runtime/execution-trace.md)
+  - [Compiled Program](docs/runtime/compiled-program.md) · [Typed Input](docs/runtime/typed-input.md) · [Typed Output](docs/runtime/typed-output.md) · [Host Call](docs/runtime/host-call.md) · [Program Lifecycle](docs/runtime/program-lifecycle.md) · [Native Binding Index](docs/runtime/native-binding-index.md)
+  - [API Schema Export](docs/ai/api-schema-export.md) · [Structured Diagnostics](docs/compiler/structured-diagnostics.md)
+  - [Dependency Analysis](docs/ai/dependency-analysis.md) · [Capability Manifest](docs/ai/capability-manifest.md) · [Side Effect Analysis](docs/ai/side-effect-analysis.md) · [Native Mocks](docs/ai/native-mocks.md) · [Dry Run](docs/ai/dry-run.md) · [AI Agent Workflow](docs/ai/agent-workflow.md)
 
 ---
 

@@ -6,6 +6,9 @@
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 
 class InheritanceBitset {
@@ -83,7 +86,13 @@ class InheritanceBitset {
 		for (uint32_t block = size; block-- > 0;) {
 			uint64_t v = bits[block];
 			while (v) {
+#ifdef _MSC_VER
+				unsigned long idx = 0;
+				_BitScanReverse64(&idx, v);
+				uint32_t lsb = static_cast<uint32_t>(idx); // highest bit
+#else
 				uint32_t lsb = 63 - __builtin_clzll(v); // highest bit
+#endif
 				uint32_t index = (block << 6) + lsb;
 				fn(index);
 				v ^= (static_cast<uint64_t>(1) << lsb); // clear highest set bit

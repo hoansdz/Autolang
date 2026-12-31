@@ -58,9 +58,13 @@ struct FinallyState {
 	uint32_t resumePos = 0;
 };
 
+struct AObject;
+struct BaselineUndoLog;
+
 struct CompiledProgram {
 	// Use when finished resize vector
 	Function *main;
+	BaselineUndoLog *undoLog = nullptr;
 	CompiledProgram();
 	ObjectManager manager;
 	FunctionId mainFunctionId;

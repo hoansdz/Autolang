@@ -584,6 +584,7 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 	}
 
 	std::string errCode = code.empty() ? classifyErrorCode(msg) : code;
+	ErrorCode stdCode = mapLegacyCodeToErrorCode(errCode, msg);
 	uint32_t eLine = (endLine == 0) ? line : endLine;
 	uint32_t sCol = col ? col : 1;
 	uint32_t eCol = (endCol == 0) ? (sCol + 1) : endCol;
@@ -599,6 +600,9 @@ void ParserContext::logError(uint32_t line, const std::string &message, const st
 	d.endLine = eLine;
 	d.endCol = eCol;
 	d.code = errCode;
+	d.errorCode = errorCodeToString(stdCode);
+	d.category = diagnosticCategoryToString(errorCodeCategory(stdCode));
+	d.phase = diagnosticPhaseToString(inferDiagnosticPhase(stdCode));
 	d.message = msg;
 	d.severity = "error";
 	static_cast<DiagnosticDetails &>(d) = details;
@@ -648,6 +652,9 @@ void ParserContext::warning(uint32_t line, const std::string &message) {
 	d.endLine = line;
 	d.endCol = 2;
 	d.code = "WARNING";
+	d.errorCode = errorCodeToString(ErrorCode::Warning);
+	d.category = diagnosticCategoryToString(DiagnosticCategory::None);
+	d.phase = diagnosticPhaseToString(DiagnosticPhase::Compile);
 	d.message = message;
 	d.severity = "warning";
 	diagnostics.push_back(std::move(d));

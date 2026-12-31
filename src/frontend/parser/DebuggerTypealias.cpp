@@ -5,6 +5,7 @@
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 
 namespace Autolang {
 
@@ -141,8 +142,16 @@ void loadTypealias(in_func, size_t &i) {
 					    context.createLexerStringIfNotExists(leftName));
 					if (leftDefIt != context.defaultClassMap.end()) {
 						resolvedClassId = leftDefIt->second;
-						context.classAliasMap[context.stringArena.allocateView(rightName)] = *resolvedClassId;
-						context.classAliasMap[context.stringArena.allocateView(leftName)] = *resolvedClassId;
+						auto rv = context.stringArena.allocateView(rightName);
+						if (context.undoLog && context.undoLog->active && context.classAliasMap.find(rv) == context.classAliasMap.end()) {
+							context.undoLog->recordClassAliasAdd(rv);
+						}
+						context.classAliasMap[rv] = *resolvedClassId;
+						auto lv = context.stringArena.allocateView(leftName);
+						if (context.undoLog && context.undoLog->active && context.classAliasMap.find(lv) == context.classAliasMap.end()) {
+							context.undoLog->recordClassAliasAdd(lv);
+						}
+						context.classAliasMap[lv] = *resolvedClassId;
 						return;
 					}
 				}
@@ -152,8 +161,15 @@ void loadTypealias(in_func, size_t &i) {
 					                  "Cannot resolve '" + rightName + "' as a built-in class");
 				}
 
-				context.classAliasMap[context.stringArena.allocateView(leftName)] = *resolvedClassId;
+				auto lv = context.stringArena.allocateView(leftName);
+				if (context.undoLog && context.undoLog->active && context.classAliasMap.find(lv) == context.classAliasMap.end()) {
+					context.undoLog->recordClassAliasAdd(lv);
+				}
+				context.classAliasMap[lv] = *resolvedClassId;
 				if (!hasDotLeft) {
+					if (context.undoLog && context.undoLog->active && context.defaultClassMap.find(className) == context.defaultClassMap.end()) {
+						context.undoLog->recordDefaultClassAdd(className);
+					}
 					context.defaultClassMap[className] = *resolvedClassId;
 				}
 				return;
@@ -203,13 +219,20 @@ void loadTypealias(in_func, size_t &i) {
 				        "' already exists", hint);
 			}
 		}
+		if (context.undoLog && context.undoLog->active && context.typealiasMap.find(className) == context.typealiasMap.end()) {
+			context.undoLog->recordTypealiasAdd(className);
+		}
 		context.typealiasMap[className] = context.typealiasPool.push(
 		    classDeclaration, TypealiasState::TAS_UNVISITED, genericData);
 
 		if (!classDeclaration->isGeneric && !classDeclaration->nullable) {
 			auto it = context.defaultClassMap.find(classDeclaration->baseClassLexerStringId);
 			if (it != context.defaultClassMap.end()) {
-				context.classAliasMap[context.stringArena.allocateView(leftName)] = it->second;
+				auto lv = context.stringArena.allocateView(leftName);
+				if (context.undoLog && context.undoLog->active && context.classAliasMap.find(lv) == context.classAliasMap.end()) {
+					context.undoLog->recordClassAliasAdd(lv);
+				}
+				context.classAliasMap[lv] = it->second;
 			}
 		}
 	} catch (ParserError &error) {

@@ -4,6 +4,7 @@
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "shared/ClassFlags.hpp"
 #include "shared/FunctionFlags.hpp"
 
@@ -108,6 +109,9 @@ static void registerExtensionToGenericClass(in_func, ClassId targetClassId,
 	auto extClassInfo = context.classInfo[targetClassId];
 	if (!extClassInfo || !extClassInfo->genericData)
 		return;
+	if (context.undoLog && context.undoLog->active) {
+		context.undoLog->recordClassCreateFuncNodesTouch(targetClassId, extClassInfo->createFunctionNodes.size());
+	}
 	extClassInfo->createFunctionNodes.push_back(node);
 
 	for (size_t cid = 0; cid < compile.classes.size(); ++cid) {
@@ -125,9 +129,12 @@ static void registerExtensionToGenericClass(in_func, ClassId targetClassId,
 		auto newCreateFuncNode = context.newFunctions.push(
 		    node->line, node->tokenIndex, cid, node->nameId,
 		    nullptr, paramCopy, node->functionFlags & ~FunctionFlags::FUNC_SKIP_LOAD);
+		newCreateFuncNode->mode = node->mode;
 		if (node->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 			newCreateFuncNode->pushNativeFunction(
 			    in_data, compile.functions[node->id]->native);
+			compile.functions[newCreateFuncNode->id]->nativeNameStringOffset =
+			    compile.functions[node->id]->nativeNameStringOffset;
 		} else {
 			newCreateFuncNode->pushFunction(in_data);
 		}
@@ -486,9 +493,15 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 								}
 								if (targetDecl) {
 									for (auto *cd : srcDecl->allClassDeclarations) {
+										if (context.undoLog && context.undoLog->active) {
+											context.undoLog->recordGenericDeclAllDeclsTouch(targetDecl, targetDecl->allClassDeclarations.size());
+										}
 										targetDecl->allClassDeclarations.push_back(cd);
 									}
 									for (auto *cn : srcDecl->allCallNodes) {
+										if (context.undoLog && context.undoLog->active) {
+											context.undoLog->recordGenericDeclAllCallsTouch(targetDecl, targetDecl->allCallNodes.size());
+										}
 										targetDecl->allCallNodes.push_back(cn);
 									}
 								}
@@ -741,10 +754,16 @@ CreateFuncNode *loadFunc(in_func, size_t &i) {
 			if (context.preloadGenericData) {
 				if (context.currentClassId) {
 					auto currentClassInfo = context.getCurrentClassInfo(in_data);
+					if (context.undoLog && context.undoLog->active) {
+						context.undoLog->recordClassGenericFuncTouch(*context.currentClassId, nameId);
+					}
 					currentClassInfo->genericFunctionMap[nameId].push_back(node);
 					funcInfo->genericData = context.preloadGenericData;
 				} else {
 					checkGenericFunctionDuplicate(in_data, node, nameId, firstLine);
+					if (context.undoLog && context.undoLog->active) {
+						context.undoLog->recordGenericFuncTouch(nameId);
+					}
 					context.genericFunctionMap[nameId].push_back(node);
 					funcInfo->genericData = context.preloadGenericData;
 				}
@@ -835,15 +854,25 @@ createFunc:;
 		}
 		node->pushNativeFunction(in_data, native);
 		auto func = compile.functions[node->id];
+		if (!name.empty()) {
+			func->nativeNameStringOffset =
+			    compile.stringArena.push_back(std::string(name));
+		}
 		auto funcInfo = context.functionInfo[node->id];
 		if (context.preloadGenericData) {
 			if (context.currentClassId) {
 				auto currentClassInfo = context.getCurrentClassInfo(in_data);
+				if (context.undoLog && context.undoLog->active) {
+					context.undoLog->recordClassGenericFuncTouch(*context.currentClassId, nameId);
+				}
 				currentClassInfo->genericFunctionMap[nameId].push_back(node);
 				funcInfo->genericData = context.preloadGenericData;
 				context.preloadGenericData = nullptr;
 			} else {
 				checkGenericFunctionDuplicate(in_data, node, nameId, firstLine);
+				if (context.undoLog && context.undoLog->active) {
+					context.undoLog->recordGenericFuncTouch(nameId);
+				}
 				context.genericFunctionMap[nameId].push_back(node);
 				funcInfo->genericData = context.preloadGenericData;
 				context.preloadGenericData = nullptr;
@@ -881,10 +910,16 @@ createFunc:;
 	if (context.preloadGenericData) {
 		if (context.currentClassId) {
 			auto currentClassInfo = context.getCurrentClassInfo(in_data);
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordClassGenericFuncTouch(*context.currentClassId, nameId);
+			}
 			currentClassInfo->genericFunctionMap[nameId].push_back(node);
 			funcInfo->genericData = context.preloadGenericData;
 		} else {
 			checkGenericFunctionDuplicate(in_data, node, nameId, firstLine);
+			if (context.undoLog && context.undoLog->active) {
+				context.undoLog->recordGenericFuncTouch(nameId);
+			}
 			context.genericFunctionMap[nameId].push_back(node);
 			funcInfo->genericData = context.preloadGenericData;
 		}

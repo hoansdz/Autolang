@@ -42,7 +42,12 @@ class build_ext_fix(build_ext):
                     arg for arg in ext.extra_compile_args
                     if not arg.startswith("/") and not arg.startswith("-std=")
                 ]
-                ext.extra_compile_args = ["-std=c++17", "-g"] + new_args
+                ext.extra_compile_args = ["-std=c++17"] + new_args
+                ext.extra_link_args = list(ext.extra_link_args) + [
+                    "-static",
+                    "-static-libgcc",
+                    "-static-libstdc++",
+                ]
             else:
                 # GCC / Clang on Linux and macOS: remove Windows-only flags
                 new_args = [
@@ -77,7 +82,7 @@ source_files = [main_cpp]
 header_files = []
 for root, _, files in os.walk(src_dir):
     for f in files:
-        if f.endswith(".cpp") and not f.startswith("AVM_run_"):
+        if f.endswith(".cpp") and f != "AVM_run.cpp":
             source_files.append(os.path.join(root, f).replace("\\", "/"))
         elif f.endswith((".hpp", ".h", ".cpp")):
             header_files.append(os.path.join(root, f).replace("\\", "/"))

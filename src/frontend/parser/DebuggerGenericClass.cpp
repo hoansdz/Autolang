@@ -3,6 +3,7 @@
 
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "frontend/parser/IntrinsicFunctions.hpp"
 #include "shared/ClassFlags.hpp"
 #include <algorithm>
@@ -653,6 +654,9 @@ ClassId loadClassGenerics(in_func, std::string &name,
 			if (funcGenData) {
 				for (auto &genDecl : funcGenData->genericDeclarations) {
 					if (cd->baseClassLexerStringId == genDecl->nameId) {
+						if (context.undoLog && context.undoLog->active) {
+							context.undoLog->recordGenericDeclAllDeclsTouch(genDecl, genDecl->allClassDeclarations.size());
+						}
 						genDecl->allClassDeclarations.push_back(cd);
 						isFuncGen = true;
 						break;
@@ -710,6 +714,8 @@ ClassId loadClassGenerics(in_func, std::string &name,
 			if (createFuncNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 				newCreateFuncNode->pushNativeFunction(
 				    in_data, compile.functions[createFuncNode->id]->native);
+				compile.functions[newCreateFuncNode->id]->nativeNameStringOffset =
+				    compile.functions[createFuncNode->id]->nativeNameStringOffset;
 			} else {
 				newCreateFuncNode->pushFunction(in_data);
 			}
@@ -768,6 +774,8 @@ ClassId loadClassGenerics(in_func, std::string &name,
 		if (createFuncNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE) {
 			newCreateFuncNode->pushNativeFunction(
 			    in_data, compile.functions[createFuncNode->id]->native);
+			compile.functions[newCreateFuncNode->id]->nativeNameStringOffset =
+			    compile.functions[createFuncNode->id]->nativeNameStringOffset;
 		} else {
 			newCreateFuncNode->pushFunction(in_data);
 		}

@@ -3,8 +3,10 @@
 
 #include "ReflectionEngine.hpp"
 #include "ReflectionMeta.hpp"
+#include "ScriptAnalysis.hpp"
 #include "frontend/ACompiler.hpp"
 #include "frontend/lexer/Lexer.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "frontend/parser/ClassInfo.hpp"
 #include "frontend/parser/FunctionInfo.hpp"
 #include "frontend/parser/IntrinsicFunctions.hpp"
@@ -122,6 +124,7 @@ struct OccurrenceKeyHash {
 class LanguageIntelligenceEngine;
 
 struct AnalysisSnapshot {
+	uint64_t id = 0;
 	std::string filePath;
 	std::string source;
 	bool ok = true;
@@ -132,6 +135,11 @@ struct AnalysisSnapshot {
 	std::vector<AnalysisTokenEntry> occurrences;
 	std::vector<ScopeVarEntry> scopeVars;
 	HashSet<uint32_t> constructorFuncIds;
+	// Call graph & dependency analysis (Phase B2/B3/B4)
+	std::vector<std::string> importedLibraries;
+	std::vector<std::string> usedClasses;
+	std::vector<CallGraphNode> callGraphNodes;
+	std::vector<CallGraphEdge> callGraphEdges;
 	// Line and symbol indexes for fast IDE queries
 	HashMap<uint32_t, std::vector<size_t>> typeByLine;
 	HashMap<uint32_t, std::vector<size_t>> occByLine;
@@ -140,6 +148,15 @@ struct AnalysisSnapshot {
 	std::vector<FunctionMeta> builtinFunctions;
 	std::vector<std::string> typealiasNames;
 	// Snapshot of compiler config & registered libraries for isolated completion/signature recovery
+	struct BuiltinCache {
+		std::vector<ClassMeta> builtinClasses;
+		std::vector<FunctionMeta> builtinFunctions;
+		std::vector<std::string> typealiasNames;
+		HashMap<std::string, SymbolLocation> symbolTable;
+		HashMap<uint32_t, std::string> classIdMap;
+		HashMap<uint32_t, std::string> funcIdMap;
+	};
+	std::shared_ptr<const BuiltinCache> builtinCache;
 	ACompilerConfig recoveryConfig;
 	std::vector<RecoveredLibInfo> recoveredLibs;
 	std::vector<std::string> standardAutoImports;
@@ -180,6 +197,10 @@ struct AnalysisSnapshot {
 		occurrences.clear();
 		scopeVars.clear();
 		constructorFuncIds.clear();
+		importedLibraries.clear();
+		usedClasses.clear();
+		callGraphNodes.clear();
+		callGraphEdges.clear();
 		typeByLine.clear();
 		occByLine.clear();
 		refsBySymbolId.clear();
@@ -1500,7 +1521,13 @@ class LanguageIntelligenceEngine {
 	static std::shared_ptr<AnalysisSnapshot> analyze(ACompiler &compiler,
 	                                                 const std::string &filePath,
 	                                                 const std::string &code) {
-		return analyzeInternal(compiler, filePath, code, nullptr);
+		return analyzeInternal(compiler, filePath, code, nullptr, false);
+	}
+
+	static std::shared_ptr<AnalysisSnapshot> analyzeForLint(ACompiler &compiler,
+	                                                        const std::string &filePath,
+	                                                        const std::string &code) {
+		return analyzeInternal(compiler, filePath, code, nullptr, true);
 	}
 
 	// Code still being typed has open brackets, which stops parsing before any symbol is known.
@@ -1509,12 +1536,13 @@ class LanguageIntelligenceEngine {
 	static std::shared_ptr<AnalysisSnapshot> analyzeInternal(ACompiler &compiler,
 	                                                         const std::string &filePath,
 	                                                         const std::string &code,
-	                                                         const HashSet<std::string> *userProjectFiles) {
-		auto snap = analyzeSource(compiler, filePath, code, userProjectFiles);
+	                                                         const HashSet<std::string> *userProjectFiles,
+	                                                         bool lightweightForLint = false) {
+		auto snap = analyzeSource(compiler, filePath, code, userProjectFiles, lightweightForLint);
 		if (snap->ok) return snap;
 		std::string closed = ReflectionEngine::autoCloseUnclosedBrackets(code);
 		if (closed == code) return snap;
-		auto symbolsSnap = analyzeSource(compiler, filePath, closed, userProjectFiles);
+		auto symbolsSnap = analyzeSource(compiler, filePath, closed, userProjectFiles, lightweightForLint);
 		symbolsSnap->source = code;
 		symbolsSnap->ok = false;
 		symbolsSnap->diagnostics = std::move(snap->diagnostics);
@@ -1524,29 +1552,32 @@ class LanguageIntelligenceEngine {
 	static std::shared_ptr<AnalysisSnapshot> analyzeSource(ACompiler &compiler,
 	                                                       const std::string &filePath,
 	                                                       const std::string &code,
-	                                                       const HashSet<std::string> *userProjectFiles) {
+	                                                       const HashSet<std::string> *userProjectFiles,
+	                                                       bool lightweightForLint = false) {
 		auto snap = std::make_shared<AnalysisSnapshot>();
 		std::string virtualPath = filePath.empty() ? "input.al" : filePath;
 		snap->filePath = virtualPath;
 		snap->source = code;
 
 		// Save compiler config and registered library headers for isolated recovery
-		snap->recoveryConfig.strictMode = compiler.getStrictMode();
-		snap->recoveryConfig.showWarnings = compiler.getShowWarnings();
-		snap->recoveryConfig.allowImplicitVarDeclaration = compiler.getAllowImplicitVarDeclaration();
-		for (size_t i = compiler.standardLibraryCount; i < compiler.builtInLibraries.size(); ++i) {
-			const auto &lib = compiler.builtInLibraries[i];
-			if (!lib || lib->rawData.empty()) continue;
-			RecoveredLibInfo info;
-			info.path = lib->path;
-			info.rawData = lib->rawData;
-			info.flags = lib->flags;
-			snap->recoveredLibs.push_back(std::move(info));
-		}
-		for (const auto &[path, lib] : compiler.autoImportMap) {
-			auto it = compiler.builtInLibrariesMap.find(path);
-			if (it != compiler.builtInLibrariesMap.end() && it->second < compiler.standardLibraryCount) {
-				snap->standardAutoImports.push_back(path);
+		if (!lightweightForLint) {
+			snap->recoveryConfig.strictMode = compiler.getStrictMode();
+			snap->recoveryConfig.showWarnings = compiler.getShowWarnings();
+			snap->recoveryConfig.allowImplicitVarDeclaration = compiler.getAllowImplicitVarDeclaration();
+			for (size_t i = compiler.standardLibraryCount; i < compiler.builtInLibraries.size(); ++i) {
+				const auto &lib = compiler.builtInLibraries[i];
+				if (!lib || lib->rawData.empty()) continue;
+				RecoveredLibInfo info;
+				info.path = lib->path;
+				info.rawData = lib->rawData;
+				info.flags = lib->flags;
+				snap->recoveredLibs.push_back(std::move(info));
+			}
+			for (const auto &[path, lib] : compiler.autoImportMap) {
+				auto it = compiler.builtInLibrariesMap.find(path);
+				if (it != compiler.builtInLibrariesMap.end() && it->second < compiler.standardLibraryCount) {
+					snap->standardAutoImports.push_back(path);
+				}
 			}
 		}
 
@@ -1559,18 +1590,42 @@ class LanguageIntelligenceEngine {
 		// 1. Diagnostics
 		snap->diagnostics = ReflectionEngine::sortedDiagnostics(compiler);
 
-		snap->builtinClasses = ReflectionEngine::getClasses<NativeReflectionAdapter>(compiler);
-		snap->builtinFunctions = ReflectionEngine::getFunctions<NativeReflectionAdapter>(compiler);
-		for (const auto &[aliasId, alias] : compiler.parserContext.typealiasMap) {
-			if (alias && aliasId < compiler.parserContext.lexerString.size()) {
-				snap->typealiasNames.emplace_back(compiler.parserContext.lexerString[aliasId]);
+		// Cache immutable built-in reflection metadata on the compiler baseline so
+		// repeated analyze() calls do not rebuild 67 ClassMeta + 3,020 FunctionMeta.
+		bool canUseBaselineBuiltinCache = (!lightweightForLint && compiler.isBaselineValid() &&
+		                                   compiler.baseline != nullptr);
+		if (canUseBaselineBuiltinCache) {
+			if (compiler.parserContext.importMap.size() > compiler.baseline->includedAutoImports.size() + 1) {
+				canUseBaselineBuiltinCache = false;
 			}
 		}
-		std::sort(snap->typealiasNames.begin(), snap->typealiasNames.end());
 
 		HashMap<const void *, std::string> declIdMap;
 		HashMap<uint32_t, std::string> funcIdMap;
 		HashMap<uint32_t, std::string> classIdMap;
+
+		if (!lightweightForLint) {
+			if (canUseBaselineBuiltinCache && compiler.baseline->analysisBuiltinCache) {
+				auto cached = std::static_pointer_cast<const AnalysisSnapshot::BuiltinCache>(
+				    compiler.baseline->analysisBuiltinCache);
+				snap->builtinCache = cached;
+				snap->builtinClasses = cached->builtinClasses;
+				snap->builtinFunctions = cached->builtinFunctions;
+				snap->symbolTable = cached->symbolTable;
+				classIdMap = cached->classIdMap;
+				funcIdMap = cached->funcIdMap;
+			} else {
+				snap->builtinClasses = ReflectionEngine::getClasses<NativeReflectionAdapter>(compiler);
+				snap->builtinFunctions = ReflectionEngine::getFunctions<NativeReflectionAdapter>(compiler);
+			}
+			// Always collect typealiasNames (small map ~73 items) so user-defined typealiases are never missed.
+			for (const auto &[aliasId, alias] : compiler.parserContext.typealiasMap) {
+				if (alias && aliasId < compiler.parserContext.lexerString.size()) {
+					snap->typealiasNames.emplace_back(compiler.parserContext.lexerString[aliasId]);
+				}
+			}
+			std::sort(snap->typealiasNames.begin(), snap->typealiasNames.end());
+		}
 
 		auto fileOfMode = [&](const LibraryData *mode) -> std::string {
 			return (mode && !mode->path.empty()) ? mode->path : virtualPath;
@@ -1583,40 +1638,53 @@ class LanguageIntelligenceEngine {
 		};
 
 		// 2. Register built-in symbols (classes, their methods/static methods, and top-level functions) for Go to Definition (F)
-		for (const auto &cls : snap->builtinClasses) {
-			std::string clsMod = cls.library.empty() ? "stdlib" : cls.library;
-			std::string symId = "class:builtin:" + cls.name;
-			classIdMap[cls.classId] = symId;
-			snap->symbolTable[symId] = SymbolLocation{
-				symId, cls.name, cls.enumEntries.empty() ? "class" : "enum",
-				clsMod, "", "", cls.description, true,
-				std::nullopt, std::nullopt
-			};
-			for (const auto &[mName, overloads] : cls.functions) {
-				for (const auto &fn : overloads) {
-					if (funcIdMap.find(fn.id) != funcIdMap.end()) continue;
-					std::string mSymId = "method:builtin:" + cls.name + ":" + fn.name + ":" + std::to_string(fn.id);
-					funcIdMap[fn.id] = mSymId;
-					snap->symbolTable[mSymId] = SymbolLocation{
-						mSymId, fn.name, "method",
-						clsMod, formatTypeMeta(fn.returnType),
-						buildFunctionSignature(fn), fn.description, true,
-						std::nullopt, std::nullopt
-					};
+		if (!lightweightForLint && !snap->builtinCache) {
+			for (const auto &cls : snap->builtinClasses) {
+				std::string clsMod = cls.library.empty() ? "stdlib" : cls.library;
+				std::string symId = "class:builtin:" + cls.name;
+				classIdMap[cls.classId] = symId;
+				snap->symbolTable[symId] = SymbolLocation{
+					symId, cls.name, cls.enumEntries.empty() ? "class" : "enum",
+					clsMod, "", "", cls.description, true,
+					std::nullopt, std::nullopt
+				};
+				for (const auto &[mName, overloads] : cls.functions) {
+					for (const auto &fn : overloads) {
+						if (funcIdMap.find(fn.id) != funcIdMap.end()) continue;
+						std::string mSymId = "method:builtin:" + cls.name + ":" + fn.name + ":" + std::to_string(fn.id);
+						funcIdMap[fn.id] = mSymId;
+						snap->symbolTable[mSymId] = SymbolLocation{
+							mSymId, fn.name, "method",
+							clsMod, formatTypeMeta(fn.returnType),
+							buildFunctionSignature(fn), fn.description, true,
+							std::nullopt, std::nullopt
+						};
+					}
 				}
 			}
-		}
-		for (const auto &fn : snap->builtinFunctions) {
-			std::string symId = "func:builtin:" + fn.name + ":" + std::to_string(fn.id);
-			if (funcIdMap.find(fn.id) == funcIdMap.end()) {
-				funcIdMap[fn.id] = symId;
+			for (const auto &fn : snap->builtinFunctions) {
+				std::string symId = "func:builtin:" + fn.name + ":" + std::to_string(fn.id);
+				if (funcIdMap.find(fn.id) == funcIdMap.end()) {
+					funcIdMap[fn.id] = symId;
+				}
+				snap->symbolTable[symId] = SymbolLocation{
+					symId, fn.name, "function",
+					fn.library.empty() ? "stdlib" : fn.library, formatTypeMeta(fn.returnType),
+					buildFunctionSignature(fn), fn.description, true,
+					std::nullopt, std::nullopt
+				};
 			}
-			snap->symbolTable[symId] = SymbolLocation{
-				symId, fn.name, "function",
-				fn.library.empty() ? "stdlib" : fn.library, formatTypeMeta(fn.returnType),
-				buildFunctionSignature(fn), fn.description, true,
-				std::nullopt, std::nullopt
-			};
+			if (canUseBaselineBuiltinCache && compiler.baseline) {
+				auto toCache = std::make_shared<AnalysisSnapshot::BuiltinCache>();
+				toCache->builtinClasses = snap->builtinClasses;
+				toCache->builtinFunctions = snap->builtinFunctions;
+				toCache->typealiasNames = snap->typealiasNames;
+				toCache->symbolTable = snap->symbolTable;
+				toCache->classIdMap = classIdMap;
+				toCache->funcIdMap = funcIdMap;
+				compiler.baseline->analysisBuiltinCache = toCache;
+				snap->builtinCache = toCache;
+			}
 		}
 
 		// File range for globals
@@ -1627,8 +1695,11 @@ class LanguageIntelligenceEngine {
 		SourceRange fileRange{virtualPath, 1, 1, maxLine + 1, 100000};
 
 		// 3. Collect user/imported Classes, properties, and methods
+		const size_t startNewClasses = compiler.getBaselineNewClassesCount();
+		const size_t startNewFunctions = compiler.getBaselineNewFunctionsCount();
+		const size_t startAllClassDecls = compiler.getBaselineAllClassDeclsCount();
 		HashSet<ClassId> seenClasses;
-		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+		for (size_t i = startNewClasses; i < compiler.parserContext.newClasses.getSize(); ++i) {
 			auto *cNode = compiler.parserContext.newClasses[i];
 			if (!cNode) continue;
 			ClassId cid = cNode->classId;
@@ -1815,7 +1886,7 @@ class LanguageIntelligenceEngine {
 
 		// 4. Collect user/imported Functions
 		HashSet<FunctionId> seenFuncs;
-		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+		for (size_t i = startNewFunctions; i < compiler.parserContext.newFunctions.getSize(); ++i) {
 			auto *fNode = compiler.parserContext.newFunctions[i];
 			if (!fNode || fNode->contextCallClassId.has_value()) continue;
 			std::string fFile = fileOfMode(fNode->mode);
@@ -2023,7 +2094,7 @@ class LanguageIntelligenceEngine {
 			std::string nFile = fileOfMode(node->mode);
 			SourceRange nRange = makeRange(nFile, node->line, node->col, node->endLine, node->endCol);
 
-			if (ReflectionEngine::hasResolvedType(compiler, node)) {
+			if (!lightweightForLint && ReflectionEngine::hasResolvedType(compiler, node)) {
 				TypeMeta tm;
 				if (ReflectionEngine::hasResolvedConcreteClassId(compiler, node)) {
 					if (node->classId == DefaultClass::functionClassId && node->classDeclaration) {
@@ -2069,7 +2140,7 @@ class LanguageIntelligenceEngine {
 		}
 
 		// Collect TypeReferences from class headers, members, function/method signatures, closures, and allClassDeclarations
-		for (size_t i = 0; i < compiler.parserContext.newClasses.getSize(); ++i) {
+		for (size_t i = startNewClasses; i < compiler.parserContext.newClasses.getSize(); ++i) {
 			auto *cNode = compiler.parserContext.newClasses[i];
 			if (!cNode) continue;
 			if (cNode->superDeclaration) collectTypeRefsFromDecl(collectTypeRefsFromDecl, cNode->superDeclaration);
@@ -2081,7 +2152,7 @@ class LanguageIntelligenceEngine {
 				}
 			}
 		}
-		for (size_t i = 0; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+		for (size_t i = startNewFunctions; i < compiler.parserContext.newFunctions.getSize(); ++i) {
 			auto *fNode = compiler.parserContext.newFunctions[i];
 			if (!fNode) continue;
 			if (isBuiltinLibrary(fileOfMode(fNode->mode))) continue;
@@ -2095,8 +2166,8 @@ class LanguageIntelligenceEngine {
 				}
 			}
 		}
-		for (auto *cd : compiler.parserContext.allClassDeclarations) {
-			collectTypeRefsFromDecl(collectTypeRefsFromDecl, cd);
+		for (size_t dIdx = startAllClassDecls; dIdx < compiler.parserContext.allClassDeclarations.size(); ++dIdx) {
+			collectTypeRefsFromDecl(collectTypeRefsFromDecl, compiler.parserContext.allClassDeclarations[dIdx]);
 		}
 
 		// Pass 6b: references (read / write / call / type_reference)
@@ -2242,6 +2313,318 @@ class LanguageIntelligenceEngine {
 				deduped.push_back(std::move(snap->occurrences[idx]));
 			}
 			snap->occurrences = std::move(deduped);
+		}
+
+		// Collect call graph, imported libraries, and used classes for Dependency / Capability / Side Effect analysis
+		{
+			auto resolveFuncDisplay = [&](uint32_t fid, std::string &outLib,
+			                              std::string &outRawNative,
+			                              bool &outIsNative, bool &outIsHostNative,
+			                              bool &outIsCtor, bool &outIsStatic,
+			                              bool &outIsBuiltin) -> std::string {
+				outLib.clear();
+				outRawNative.clear();
+				outIsNative = outIsHostNative = outIsCtor = outIsStatic = outIsBuiltin = false;
+				if (fid >= compiler.vm.data.functions.size() || !compiler.vm.data.functions[fid]) {
+					return "";
+				}
+				Function *fn = compiler.vm.data.functions[fid];
+				outIsNative = (fn->functionFlags & FunctionFlags::FUNC_IS_NATIVE) != 0;
+				outIsHostNative = (fn->functionFlags & FunctionFlags::FUNC_IS_HOST_NATIVE) != 0;
+				outIsCtor = ((fn->functionFlags & FunctionFlags::FUNC_IS_CONSTRUCTOR) != 0) ||
+				            ((fn->functionFlags & FunctionFlags::FUNC_IS_DATA_CONSTRUCTOR) != 0);
+				outIsStatic = (fn->functionFlags & FunctionFlags::FUNC_IS_STATIC) != 0;
+				if (fn->path && fn->path[0] != '\0') {
+					outLib = fn->path;
+				}
+				if (fn->nativeNameStringOffset != 0) {
+					const char *rn = compiler.vm.data.stringArena.get(fn->nativeNameStringOffset);
+					if (rn) outRawNative = rn;
+				}
+				std::string fName = fn->getName(compiler.vm.data);
+				std::string cName;
+				if (fid < compiler.parserContext.functionInfo.size() &&
+				    compiler.parserContext.functionInfo[fid] &&
+				    compiler.parserContext.functionInfo[fid]->clazz) {
+					cName = compiler.parserContext.functionInfo[fid]->clazz->getName(compiler.vm.data);
+				}
+				outIsBuiltin = outLib.empty() || isBuiltinLibrary(outLib);
+				if (outLib.empty() && outIsNative) {
+					outLib = "stdlib";
+				}
+				if (!cName.empty() && !fName.empty()) {
+					if (outIsCtor && fName == cName) return cName;
+					if (fName.rfind(cName + ".", 0) == 0) return fName;
+					return cName + "." + fName;
+				}
+				return fName;
+			};
+
+			// Imported libraries (explicit + user libs)
+			if (compiler.mainSource) {
+				std::set<std::string> impSet;
+				for (const auto &[depPath, depLib] : compiler.mainSource->dependencies) {
+					if (!depLib || depPath.empty() || depPath == "stdlib") continue;
+					impSet.insert(depPath);
+				}
+				snap->importedLibraries.assign(impSet.begin(), impSet.end());
+			}
+
+			// Register entry point node
+			CallGraphNode entryNode;
+			entryNode.id = ".main";
+			entryNode.name = ".main";
+			entryNode.qualifiedName = ".main";
+			entryNode.isEntryPoint = true;
+			snap->callGraphNodes.push_back(std::move(entryNode));
+
+			std::set<std::string> seenNodeIds;
+			seenNodeIds.insert(".main");
+			std::set<std::string> usedClassSet;
+
+			auto ensureNode = [&](const std::string &nodeId, const std::string &qName,
+			                      const std::string &lib, bool isNat, bool isHostNat,
+			                      bool isCtor, bool isStat, bool isBuiltin) {
+				if (seenNodeIds.insert(nodeId).second) {
+					CallGraphNode n;
+					n.id = nodeId;
+					n.name = qName;
+					n.qualifiedName = qName;
+					n.library = lib;
+					n.isNative = isNat;
+					n.isHostNative = isHostNat;
+					n.isConstructor = isCtor;
+					n.isStatic = isStat;
+					n.isBuiltin = isBuiltin;
+					snap->callGraphNodes.push_back(std::move(n));
+				}
+			};
+
+			HashSet<const void *> visitedGraphNodes;
+			std::function<void(const std::string &, ExprNode *)> walkExpr;
+			std::function<void(const std::string &, const BlockNode &)> walkBlock;
+
+			walkBlock = [&](const std::string &callerId, const BlockNode &blk) {
+				for (auto *stmt : blk.nodes) {
+					walkExpr(callerId, stmt);
+				}
+			};
+
+			walkExpr = [&](const std::string &callerId, ExprNode *expr) {
+				if (!expr) return;
+				if (!visitedGraphNodes.insert(expr).second) return;
+
+				switch (expr->kind) {
+					case NodeType::CALL: {
+						auto *cn = static_cast<CallNode *>(expr);
+						std::string cFile = fileOfMode(cn->mode);
+						SourceRange loc = makeRange(cFile, cn->line, cn->col, cn->endLine, cn->endCol);
+						if (cn->caller) walkExpr(callerId, cn->caller);
+						for (auto *arg : cn->arguments) walkExpr(callerId, arg);
+
+						if (cn->optimized && cn->funcId < compiler.vm.data.functions.size() &&
+						    compiler.vm.data.functions[cn->funcId]) {
+							std::string lib, rawNat;
+							bool isNat, isHostNat, isCtor, isStat, isBuiltin;
+							std::string qName = resolveFuncDisplay(
+							    cn->funcId, lib, rawNat, isNat, isHostNat, isCtor, isStat, isBuiltin);
+							// Skip synthetic call to user main added at bottom if empty/hidden
+							if (qName.empty() || qName[0] == '.') break;
+							std::string calleeId = "func:" + std::to_string(cn->funcId);
+							ensureNode(calleeId, qName, lib, isNat, isHostNat, isCtor, isStat, isBuiltin);
+							CallGraphEdge edge;
+							edge.callerId = callerId;
+							edge.calleeId = calleeId;
+							edge.calleeName = qName;
+							edge.rawNativeName = std::move(rawNat);
+							edge.library = lib;
+							edge.isNative = isNat;
+							edge.isHostNative = isHostNat;
+							edge.isConstructor = isCtor;
+							edge.isStatic = isStat;
+							edge.isBuiltin = isBuiltin;
+							edge.location = loc;
+							snap->callGraphEdges.push_back(std::move(edge));
+							// Track owner class
+							auto dotPos = qName.find('.');
+							if (dotPos != std::string::npos) {
+								usedClassSet.insert(qName.substr(0, dotPos));
+							} else if (isCtor) {
+								usedClassSet.insert(qName);
+							}
+						} else if (cn->nameId < compiler.parserContext.lexerString.size()) {
+							std::string name(compiler.parserContext.lexerString[cn->nameId]);
+							CallGraphEdge edge;
+							edge.callerId = callerId;
+							edge.calleeName = name;
+							if (cn->caller && cn->caller->classId == DefaultClass::functionClassId) {
+								edge.isDynamic = true;
+							} else {
+								edge.isUnresolved = true;
+							}
+							edge.location = loc;
+							snap->callGraphEdges.push_back(std::move(edge));
+						}
+						break;
+					}
+					case NodeType::CLASS_ACCESS: {
+						auto *can = static_cast<ClassAccessNode *>(expr);
+						if (can->classId < compiler.vm.data.classes.size() &&
+						    compiler.vm.data.classes[can->classId]) {
+							std::string clsName = compiler.vm.data.classes[can->classId]->getName(compiler.vm.data);
+							if (!clsName.empty() && clsName[0] != '.') {
+								usedClassSet.insert(clsName);
+							}
+						}
+						break;
+					}
+					case NodeType::BLOCK:
+						walkBlock(callerId, *static_cast<BlockNode *>(expr));
+						break;
+					case NodeType::IF: {
+						auto *ifn = static_cast<IfNode *>(expr);
+						walkExpr(callerId, ifn->condition);
+						walkBlock(callerId, ifn->ifTrue);
+						if (ifn->ifFalse) walkBlock(callerId, *ifn->ifFalse);
+						break;
+					}
+					case NodeType::WHEN: {
+						auto *wn = static_cast<WhenNode *>(expr);
+						if (wn->ifNode) walkExpr(callerId, wn->ifNode);
+						break;
+					}
+					case NodeType::WHILE: {
+						auto *wh = static_cast<WhileNode *>(expr);
+						walkExpr(callerId, wh->condition);
+						walkBlock(callerId, wh->body);
+						break;
+					}
+					case NodeType::FOR: {
+						auto *fn = static_cast<ForNode *>(expr);
+						walkExpr(callerId, fn->data);
+						walkBlock(callerId, fn->body);
+						break;
+					}
+					case NodeType::TRY_CATCH: {
+						auto *tcn = static_cast<TryCatchNode *>(expr);
+						walkBlock(callerId, tcn->body);
+						for (const auto &cl : tcn->catchClauses) walkBlock(callerId, cl.body);
+						walkBlock(callerId, tcn->catchBody);
+						walkBlock(callerId, tcn->finallyBody);
+						break;
+					}
+					case NodeType::SET: {
+						auto *sn = static_cast<SetNode *>(expr);
+						walkExpr(callerId, sn->detach);
+						walkExpr(callerId, sn->value);
+						break;
+					}
+					case NodeType::RET: {
+						auto *rn = static_cast<ReturnNode *>(expr);
+						walkExpr(callerId, rn->value);
+						break;
+					}
+					case NodeType::THROW: {
+						auto *tn = static_cast<ThrowNode *>(expr);
+						walkExpr(callerId, tn->value);
+						break;
+					}
+					case NodeType::BINARY: {
+						auto *bn = static_cast<BinaryNode *>(expr);
+						walkExpr(callerId, bn->left);
+						walkExpr(callerId, bn->right);
+						break;
+					}
+					case NodeType::UNARY: {
+						auto *un = static_cast<UnaryNode *>(expr);
+						walkExpr(callerId, un->value);
+						break;
+					}
+					case NodeType::GET_PROP: {
+						auto *gp = static_cast<GetPropNode *>(expr);
+						walkExpr(callerId, gp->caller);
+						break;
+					}
+					case NodeType::OPTIONAL_ACCESS: {
+						auto *oa = static_cast<OptionalAccessNode *>(expr);
+						walkExpr(callerId, oa->value);
+						break;
+					}
+					case NodeType::NULL_COALESCING: {
+						auto *nc = static_cast<NullCoalescingNode *>(expr);
+						walkExpr(callerId, nc->left);
+						walkExpr(callerId, nc->right);
+						break;
+					}
+					case NodeType::CAST: {
+						auto *cn = static_cast<CastNode *>(expr);
+						walkExpr(callerId, cn->value);
+						break;
+					}
+					case NodeType::RUNTIME_CAST: {
+						auto *rcn = static_cast<RuntimeCastNode *>(expr);
+						walkExpr(callerId, rcn->value);
+						break;
+					}
+					case NodeType::CREATE_ARRAY: {
+						auto *an = static_cast<CreateArrayNode *>(expr);
+						for (auto *el : an->values) walkExpr(callerId, el);
+						break;
+					}
+					case NodeType::CREATE_SET: {
+						auto *sn = static_cast<CreateSetNode *>(expr);
+						for (auto *el : sn->values) walkExpr(callerId, el);
+						break;
+					}
+					case NodeType::CREATE_MAP: {
+						auto *mn = static_cast<CreateMapNode *>(expr);
+						for (auto &pair : mn->values) {
+							walkExpr(callerId, pair.first);
+							walkExpr(callerId, pair.second);
+						}
+						break;
+					}
+					case NodeType::PAIR: {
+						auto *pn = static_cast<PairNode *>(expr);
+						walkExpr(callerId, pn->first);
+						walkExpr(callerId, pn->second);
+						break;
+					}
+					case NodeType::CREATE_CLOSURE: {
+						auto *cl = static_cast<CreateClosureNode *>(expr);
+						// Closures run inside their enclosing function (conservative call graph).
+						walkBlock(callerId, cl->body);
+						break;
+					}
+					default:
+						break;
+				}
+			};
+
+			// Walk .main body (top-level statements)
+			if (compiler.parserContext.mainFunctionId < compiler.parserContext.functionInfo.size() &&
+			    compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId]) {
+				walkBlock(".main", compiler.parserContext.functionInfo[compiler.parserContext.mainFunctionId]->body);
+			}
+
+			// Walk all user-defined functions
+			for (size_t i = startNewFunctions; i < compiler.parserContext.newFunctions.getSize(); ++i) {
+				auto *fNode = compiler.parserContext.newFunctions[i];
+				if (!fNode || (fNode->functionFlags & FunctionFlags::FUNC_IS_NATIVE)) continue;
+				if (isBuiltinLibrary(fileOfMode(fNode->mode))) continue;
+				std::string lib, rawNat;
+				bool isNat, isHostNat, isCtor, isStat, isBuiltin;
+				std::string qName = resolveFuncDisplay(
+				    fNode->id, lib, rawNat, isNat, isHostNat, isCtor, isStat, isBuiltin);
+				std::string nodeId = "func:" + std::to_string(fNode->id);
+				ensureNode(nodeId, qName, lib, isNat, isHostNat, isCtor, isStat, isBuiltin);
+				if (fNode->id < compiler.parserContext.functionInfo.size() &&
+				    compiler.parserContext.functionInfo[fNode->id]) {
+					walkBlock(nodeId, compiler.parserContext.functionInfo[fNode->id]->body);
+				}
+			}
+
+			snap->usedClasses.assign(usedClassSet.begin(), usedClassSet.end());
 		}
 
 		snap->rebuildIndexes();

@@ -19,10 +19,8 @@ public:
 	NonReallocatePool(const NonReallocatePool&) = delete;
 	NonReallocatePool& operator=(const NonReallocatePool&) = delete;
 	inline void allocate(size_t size) {
-		// assert(objects);
 		if (objects) {
-			int *a = nullptr;
-			*a = 5;
+			return;
 		}
 		this->size = size;
 		objects = static_cast<T*>(::operator new(sizeof(T) * size));
@@ -46,6 +44,23 @@ public:
 	}
 	inline T* operator[](size_t idx) {
 		return idx < size ? &objects[idx] : vecs[idx - size];
+	}
+	struct Mark {
+		size_t index = 0;
+		size_t vecsSize = 0;
+	};
+	inline Mark mark() const noexcept { return {index, vecs.size()}; }
+	inline void rewind(const Mark &m) {
+		while (vecs.size() > m.vecsSize) {
+			delete vecs.back();
+			vecs.pop_back();
+		}
+		if (objects && index > m.index) {
+			for (size_t i = m.index; i < index; ++i) {
+				objects[i].~T();
+			}
+			index = m.index;
+		}
 	}
 	inline void refresh() {
 		if (objects) {

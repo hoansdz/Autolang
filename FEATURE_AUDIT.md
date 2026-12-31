@@ -1,0 +1,44 @@
+# Feature Audit — Runtime Intelligence & AI Integration
+
+Ngày kiểm kê: 2026-12-30  
+Môi trường xác minh baseline: Windows, CMake 4.3.1, Ninja, MinGW GCC (`D:/mingw64/bin/g++.exe`), `CMAKE_BUILD_TYPE=Release`.  
+Toolchain hiện có: `cmake`, `ninja`, `g++`, `python` (3.13), `go`. Chưa có: `emcc`, `tsc`.
+
+## 1. Kết quả baseline
+
+- `git status`: có thay đổi chưa commit của đợt refactor Phase 0-8 (được giữ nguyên, không ghi đè).
+- `.\build\autolang.exe`: **214/214 passed** (29.526 ms).
+- `ctest --test-dir build -C Release --output-on-failure`: **8/8 suites passed** (16,91 s).
+  - `autolang_correctness`: 0,23 s
+  - `autolang_compiler`: 3,34 s
+  - `autolang_vm`: 0,40 s
+  - `autolang_libraries`: 0,29 s
+  - `autolang_bindings`: 0,82 s
+  - `autolang_intelligence`: 8,20 s
+  - `autolang_regression`: 1,98 s
+  - `autolang_rules`: 1,63 s
+
+## 2. Bảng kiểm kê tính năng
+
+| Feature | Existing Implementation | Missing | Proposed Changes |
+| --- | --- | --- | --- |
+| **Execution Report** | **Missing (có raw counters rải rác)**: `AVM::currentLimitOpcodeCount` / `limitOpcodeCount` (dưới `AUTOLANG_LIMIT_OPCODE`), `AVM::executionTimeoutMs` / `executionDeadline` (`std::chrono::steady_clock`), `ObjectManager::areaAllocator.currentManagedMemory` / `maxManagedMemory`, `ObjectManager::collectGarbage()`, `ACompiler::exceptionMessage` / `lastExceptionInfo` (`ExceptionInfo`, `StackFrameInfo`), `shared/Profiler.hpp` (macro stdout). | `TerminationReason` enum; struct `ExecutionReport` có cấu trúc; đo `compilationTimeMs`, `executionTimeMs`, `totalTimeMs`, `executedOpcodes`, `peakMemoryBytes`, `allocatedBytes`, `freedBytes`, `gcCount`, `gcTimeMs`, `nativeCallCount`, `rejectedNativeCallCount`, `nativeExecutionTimeMs`, `nativeCallsByFunction`, `maxCallDepth`, `remainingOpcodeBudget`, `limit`, `function`, `errorCode`, `errorMessage`; cờ bật/tắt metric chi phí cao; JSON export; đồng bộ C ABI/Python/WASM/TS/Go. | Thêm `src/shared/RuntimeIntelligence.hpp` định nghĩa `TerminationReason`, `ExecutionReport`, `NativeCallLimitConfig`, `CancellationToken`; tái sử dụng bộ đếm opcode, deadline timeout, `ObjectManager` memory/GC và `ExceptionInfo` trong `AVM` và `ACompiler`; thêm `getExecutionReport()` / `getExecutionReportJson()` và cờ `collectDetailedMetrics`. |
+| **Native Call Limits** | **Missing (mới có limit opcode/memory/timeout)**: `AVM::limitOpcodeCount`, `ObjectManager::maxManagedMemory`, `AVM::executionTimeoutMs`. Dispatch native tập trung duy nhất tại 2 overload `AVM::callFunction` (`src/backend/vm/AVM.cpp`). `LibraryData::findNativeFunction(name)` resolve `ANativeFunctionData*` lúc compile. | Giới hạn tổng số native call (`maxNativeCalls`, phân biệt unlimited vs `0`); giới hạn theo từng hàm (`nativeFunctionLimits`); phân biệt hàm nội bộ chuẩn (stdlib) và host native callback; định danh ổn định cho overload và alias; kiểm tra trước khi gọi callback; báo lỗi không âm thầm bỏ qua tên cấu hình sai; exception không thể bị `try/catch` nuốt; thống kê số call đã chạy và bị từ chối trong Execution Report. | Bổ sung cờ `LibraryFlags::IS_STANDARD_LIB` (không đổi bytecode) và `FunctionFlags::FUNC_IS_HOST_NATIVE`, field `nativeLimitId` và `nativeCanonicalName` trên `Function`; tái sử dụng `AVM::callFunction` làm choke point duy nhất; xác thực tên hàm cấu hình khi compile/run; dùng fatal exception với mã `AL_LIMIT_NATIVE_CALL` và `TerminationReason::NativeCallLimitExceeded`. |
+| **API Schema Export** | **Missing (metadata nền đã sẵn có)**: `ReflectionEngine` (`getLibraries`, `getClasses`, `getClass`, `getFunctions`, `getAliases`, `getIntrinsicFunctions`, `getScopeFunctions`), `LIJson::*ToJson`, `ACompiler::builtInLibraries`, `standardLibraryCount`, `autoImportMap`, `LibraryFlags::CHECK_ONLY`, `@description(...)` trên `ClassMeta`/`FunctionMeta`. | Exporter tạo schema có cấu trúc cho LLM và công cụ phát triển ở 3 định dạng (`json`, `markdown`, `compact`); tùy chọn lọc (`includeBuiltins`, `includeStandardLibrary`, `includeNativeLibraries`, `includeDocumentation`, `includePrivate`, `libraries`, `classes`); bảo đảm ẩn thành viên private, internal helper, library bị vô hiệu hóa; output deterministic (không phụ thuộc thứ tự hash map); binding parity. | Thêm `src/frontend/reflection/ApiSchemaExporter.hpp` tái sử dụng trực tiếp `ReflectionEngine` (không tạo reflection thứ hai, không parse regex source header); xuất JSON (`schemaVersion: 1`), Markdown, Compact Text; sort tất cả collection theo tên/signature để deterministic; phơi bày `exportApiSchema`, `exportApiMarkdown`, `exportCompactSchema` trên C++ và toàn bộ binding. |
+| **Structured Diagnostics** | **Partially Implemented**: `Diagnostic` và `DiagnosticDetails` (`suggestions`, `expectedType`, `actualType`), `classifyErrorCode(message)` (9 mã cũ), `NameSuggestions.hpp` (rapidfuzz), `Lexer::byteOffsetToCol` (1-based line, 1-based Unicode code point col, exclusive `endCol`), `ExceptionInfo`, `LIJson::diagnosticToJson`. | Danh mục mã lỗi chuẩn hóa tập trung `AL_*` (`AL_LEX_*`, `AL_PARSE_*`, `AL_TYPE_*`, `AL_GENERIC_*`, `AL_NULLABLE_*`, `AL_SYMBOL_*`, `AL_IMPORT_*`, `AL_RUNTIME_*`, `AL_MEMORY_*`, `AL_LIMIT_*`, `AL_NATIVE_*`, `AL_CANCELLED`, `AL_INTERNAL_*`); phân loại trực tiếp không parse chuỗi message cho lỗi mới/runtime; tích hợp runtime error, limit error và cancellation vào diagnostic; bổ sung `category`, `phase`, `range` (`start`/`end`), `structuredSuggestions` (có optional `edit`), `relatedInformation`; giữ nguyên `Diagnostic::code` cũ để backward compatible. | Thêm `src/shared/ErrorCodes.hpp` làm single source of truth cho `ErrorCode` enum, string `AL_*`, mapping từ mã legacy và category/phase; mở rộng `Diagnostic` (additive, backward compatible); thêm `getStructuredDiagnostics()` / `getStructuredDiagnosticsJson()` trên `ACompiler` và các binding; cập nhật `LIJson::diagnosticToJson` theo hướng additive. |
+| **Cancellation Token** | **Missing**: Đã có cơ chế kiểm tra định kỳ `TIMEOUT_CHECK_INTERVAL = 1024` trong `AVM_run.cpp`, cờ `AVM::isFatalException` ngăn `try/catch` nuốt tín hiệu dừng, và `HostCallState::owner` atomic thread ID. | `CancellationToken` thread-safe (`std::shared_ptr<std::atomic<bool>>`); `createCancellationToken()`, `requestCancel()`, `resetCancel()`, overload `compileAndRun(..., token)` / `run(token)`; kiểm tra hợp tác tại chu kỳ `timeoutCheckCounter` và tại ranh giới trước/sau native callback; thứ tự ưu tiên rõ ràng giữa các termination reason; reset sạch cho lần chạy tiếp theo; an toàn lifetime qua nhiều thread; hỗ trợ Python (GIL), Go (`context.Context`), ghi rõ giới hạn single-thread WASM/JS. | Tích hợp `CancellationToken` trong `src/shared/RuntimeIntelligence.hpp`, `AVM` và `ACompiler`; kiểm tra chung trong block `limitCheckCounter` (tránh thêm atomic load ở mọi opcode khi không bật timeout/cancel, hoặc chỉ kiểm tra tại chu kỳ 1024 opcode); ném fatal exception với `AL_CANCELLED` và `TerminationReason::Cancelled`; cập nhật C ABI, Python, WASM/TS, Go. |
+
+## 3. Phân loại tổng hợp
+
+- **Execution Report**: Missing (tái sử dụng raw counters hiện có).
+- **Native Call Limits**: Missing (mở rộng hệ thống execution limits hiện có).
+- **API Schema Export**: Missing (tái sử dụng `ReflectionEngine`).
+- **Structured Diagnostics**: Partially Implemented & Inconsistent Across Bindings (mở rộng `Diagnostic` hiện có, giữ backward compatibility cho `Diagnostic::code`).
+- **Cancellation Token**: Missing (tích hợp với periodic execution guard và `isFatalException` hiện có).
+
+## 4. Lưu ý tương thích ngược phát hiện qua kiểm kê
+
+1. Các test hiện có (`compiler_tests.cpp`, `intelligence_tests.cpp`, `regression_tests.cpp`) kiểm tra trực tiếp `Diagnostic::code` theo mã cũ (`SYNTAX`, `TYPE_MISMATCH`, `UNRESOLVED_NAME`, `NULLABLE_NOT_CHECKED`, `CANNOT_INFER_TYPE_PARAM`, `OVERLOAD_NOT_FOUND`). Do đó giữ nguyên `Diagnostic::code` cho tương thích ngược, đồng thời bổ sung `Diagnostic::errorCode` mang mã chuẩn `AL_*` và API `getStructuredDiagnostics()` / `getStructuredDiagnosticsJson()` xuất đầy đủ schema mới (`code: "AL_..."`, `legacyCode`, `range.start/end`, `category`, `phase`, `expected`, `actual`, `suggestions`, `relatedInformation`).
+2. `LibraryFlags::IS_BUILT_IN` hiện đang được gắn cho **cả** thư viện chuẩn (`stdlib`, `math`, `json`, ...) lẫn thư viện host đăng ký qua `registerBuiltInLibrary(...)`. Để Native Call Limits phân biệt chính xác hàm nội bộ runtime/stdlib với host native callback, bổ sung cờ `LibraryFlags::IS_STANDARD_LIB` (chỉ gắn trong `ACompiler::ACompiler()` cho các thư viện chuẩn với `index < standardLibraryCount`) và `FunctionFlags::FUNC_IS_HOST_NATIVE` (gắn cho native callback đăng ký bởi host).
+3. Trong `AVM`, mọi `AObject` đều tiếp tục được quản lý qua `ANotifier` và `ObjectManager`; không thay đổi định dạng bytecode, không thêm dependency ngoài.
+4. Với môi trường hiện tại, `emcc` và `tsc` chưa cài đặt nên phần WASM/TS sẽ được cập nhật đầy đủ mã nguồn và ghi rõ trạng thái `Build Verified` / `Blocked by Environment` trong báo cáo parity.

@@ -2,6 +2,7 @@
 #define REFLECTION_META_HPP
 
 #include "frontend/reflection/DiagnosticDetails.hpp"
+#include "shared/ErrorCodes.hpp"
 #include "shared/Type.hpp"
 #include <cstdint>
 #include <optional>
@@ -24,15 +25,48 @@ struct SourceRange {
 	uint32_t endCol = 0;  // 1-based, exclusive
 };
 
+struct DiagnosticSuggestion {
+	std::string message;
+	std::optional<std::string> replacement;
+	std::optional<SourceRange> range;
+};
+
+struct RelatedInformation {
+	SourceRange range;
+	std::string message;
+};
+
 struct Diagnostic : DiagnosticDetails {
 	std::string file;
 	uint32_t line = 0;
 	uint32_t col = 0;
 	uint32_t endLine = 0;
 	uint32_t endCol = 0;
-	std::string code;
+	std::string code;      // Legacy code kept for backward compatibility
+	std::string errorCode; // Standardized AL_* error code
+	std::string category;  // e.g. "type", "symbol", "limit", "runtime"
+	std::string phase;     // "lex" | "parse" | "compile" | "runtime"
 	std::string message;
 	std::string severity = "error";
+	std::vector<DiagnosticSuggestion> structuredSuggestions;
+	std::vector<RelatedInformation> relatedInformation;
+};
+
+enum class ApiSchemaFormat : uint8_t {
+	Json = 0,
+	Markdown = 1,
+	Compact = 2
+};
+
+struct ApiSchemaOptions {
+	ApiSchemaFormat format = ApiSchemaFormat::Json;
+	bool includeBuiltins = true;
+	bool includeStandardLibrary = true;
+	bool includeNativeLibraries = true;
+	bool includeDocumentation = true;
+	bool includePrivate = false;
+	std::vector<std::string> libraries;
+	std::vector<std::string> classes;
 };
 
 struct TypeMeta {

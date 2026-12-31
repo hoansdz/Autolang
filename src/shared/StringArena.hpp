@@ -67,6 +67,16 @@ public:
 		clear();
 	}
 
+	// Reuse already allocated 8 KB pages after all references are cleared.
+	void softReset() {
+		for (char *lp : large_pages) {
+			delete[] lp;
+		}
+		large_pages.clear();
+		used_pages = 0;
+		current_page_offset = ARENA_PAGE_SIZE;
+	}
+
 	Mark mark() const {
 		return {used_pages, current_page_offset, large_pages.size()};
 	}

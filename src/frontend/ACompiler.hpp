@@ -2,12 +2,18 @@
 #define ACOMPILER_HPP
 
 #include "frontend/HostCall.hpp"
+#include "frontend/ProgramHandle.hpp"
 #include "frontend/lexer/Lexer.hpp"
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/FunctionEvent.hpp"
 #include "frontend/parser/ParserContext.hpp"
 #include "frontend/reflection/ReflectionMeta.hpp"
+#include "frontend/reflection/ScriptAnalysis.hpp"
 #include "shared/ANativeFunctionData.hpp"
+#include "shared/ExecutionTrace.hpp"
+#include "shared/NativeMetadata.hpp"
+#include "shared/NativeMock.hpp"
+#include "shared/RuntimeIntelligence.hpp"
 #include <iostream>
 #include <map>
 #include <memory>
@@ -42,7 +48,9 @@ enum LibraryFlags : uint32_t {
 	ALLOW_LATEINIT_KEYWORD = 1u << 5,
 	ALLOW_NON_NULL_ASSERTION = 1u << 6,
 	// Chỉ đăng ký để kiểm tra: hàm @native không cần hàm chủ, gọi thật thì ném ngoại lệ
-	CHECK_ONLY = 1u << 7
+	CHECK_ONLY = 1u << 7,
+	// Đánh dấu thư viện chuẩn nội bộ do compiler tự nạp
+	IS_STANDARD_LIB = 1u << 8
 };
 
 static const ANativeMap EMPTY_NATIVE_MAP;
@@ -183,17 +191,90 @@ class ACompiler {
 		if (it != builtInLibrariesMap.end()) {
 			builtInLibraries[it->second]->nativeFuncMap[functionName] =
 			    ANativeFunctionData(std::move(func));
+			bumpLibraryGeneration();
+			invalidateBaseline();
 			return true;
 		}
 		return false;
 	}
 
+	// ---- Compiled Program Reuse, Typed Input/Output & Host Integration ----
+	std::shared_ptr<ProgramHandle> compileProgram(
+	    const std::string &source,
+	    const ProgramCompileOptions &options = {},
+	    const std::string &path = "main.atl",
+	    const ANativeMap &nativeFuncMap = EMPTY_NATIVE_MAP);
+	std::shared_ptr<ProgramHandle> compileProgramFile(
+	    const std::string &path,
+	    const ProgramCompileOptions &options = {},
+	    const ANativeMap &nativeFuncMap = EMPTY_NATIVE_MAP);
+
+	uint64_t getCompilerGeneration() const noexcept;
+	uint64_t getLibraryGeneration() const noexcept;
+	uint64_t getNativeBindingIndexRebuildCount() const noexcept {
+		return nativeBindingIndex.rebuildCount;
+	}
+	uint64_t getNativeBindingFastHitCount() const noexcept {
+		return nativeBindingIndex.fastHitCount;
+	}
+	size_t getNativeBindingIndexedNameCount() const noexcept {
+		return nativeBindingIndex.nameToFunctionIds.size();
+	}
+	void bumpCompilerGeneration() noexcept;
+	void bumpLibraryGeneration() noexcept;
+	void invalidateNativeBindingIndex() noexcept;
+	void rebuildNativeBindingIndex();
+
+	struct NativeBindingIndex {
+		bool valid = false;
+		uint64_t programKey = 0;
+		size_t functionsSize = 0;
+		uint64_t metadataVersion = 0;
+		uint64_t libraryGeneration = 0;
+		uint64_t rebuildCount = 0;
+		uint64_t fastHitCount = 0;
+
+		bool metaBound = false;
+		bool hasAnyMetaEntries = false;
+		std::vector<FunctionId> hostNativeIds;
+		std::vector<FunctionId> boundMetaIds;
+		std::vector<FunctionId> boundMockIds;
+		std::vector<FunctionId> boundLimitIds;
+		// Maps qualifiedName, lib.qualified, @native name, bare name -> FunctionIds
+		HashMap<std::string, std::vector<FunctionId>> nameToFunctionIds;
+		// Only pointers shared by 2+ functions (aliases / wrappers)
+		HashMap<ANativeFunctionData *, std::vector<FunctionId>> aliasGroups;
+		// Pre-cached resolved metadata for functions with overrides + library defaults
+		HashMap<std::string, uint32_t> libMetaIdByPath;
+		std::vector<NativeFunctionMetadata> cachedMetaEntries;
+		// Pairs (FunctionId, metaEntryIndex) for fast re-apply
+		std::vector<std::pair<FunctionId, uint32_t>> cachedMetaBindings;
+	};
+	mutable NativeBindingIndex nativeBindingIndex;
+
+	// ---- Precompiled / Reusable Standard Library Baseline ----
+	std::unique_ptr<struct CompilerBaseline> baseline;
+	bool isBaselineValid() const noexcept;
+	uint64_t getStdlibBuildCount() const noexcept;
+	uint64_t getBaselineReuseCount() const noexcept;
+	size_t getBaselineNewClassesCount() const noexcept;
+	size_t getBaselineNewFunctionsCount() const noexcept;
+	size_t getBaselineAllClassDeclsCount() const noexcept;
+	void invalidateBaseline();
+	void buildBaseline();
+	void rollbackToBaseline();
+
 	void loadBuiltInFunctions();
 	void generateBytecodes();
 	void run();
+	bool run(const CancellationToken &token);
 	bool compileAndRun(const char *path, LibraryConfig config = LibraryConfig(),
 	             const ANativeMap &nativeFuncMap = EMPTY_NATIVE_MAP);
 	bool compileAndRun(const char *path, const char *data,
+	             LibraryConfig config = LibraryConfig(),
+	             const ANativeMap &nativeFuncMap = EMPTY_NATIVE_MAP);
+	bool compileAndRun(const char *path, const char *data,
+	             const CancellationToken &token,
 	             LibraryConfig config = LibraryConfig(),
 	             const ANativeMap &nativeFuncMap = EMPTY_NATIVE_MAP);
 	bool compile(const char *path, LibraryConfig config = LibraryConfig(),
@@ -265,6 +346,91 @@ class ACompiler {
 	void setExecutionTimeoutMs(uint32_t executionTimeoutMs);
 	uint32_t getExecutionTimeoutMs() const;
 
+	// ---- Runtime Intelligence: Execution Report ----
+	const ExecutionReport &getExecutionReport() const noexcept {
+		return lastExecutionReport;
+	}
+	std::string getExecutionReportJson() const;
+	void setCollectDetailedMetrics(bool enable);
+	bool getCollectDetailedMetrics() const;
+
+	// ---- Runtime Intelligence: Native Call Limits ----
+	void setNativeCallLimits(const NativeCallLimitConfig &config);
+	const NativeCallLimitConfig &getNativeCallLimits() const noexcept {
+		return vm.nativeCallLimitConfig;
+	}
+	void setMaxNativeCalls(std::optional<uint64_t> limit);
+	std::optional<uint64_t> getMaxNativeCalls() const noexcept {
+		return vm.nativeCallLimitConfig.maxNativeCalls;
+	}
+	void setNativeFunctionLimit(const std::string &name, uint64_t limit);
+	void clearNativeCallLimits();
+	std::string bindAndValidateNativeLimits();
+
+	// ---- Runtime Intelligence: Cancellation Token ----
+	// Thread-safe: requestCancel() / resetCancel() / token.cancel() may be
+	// invoked from another thread while run()/compileAndRun() is executing.
+	CancellationToken createCancellationToken() const;
+	void requestCancel();
+	void resetCancel();
+	bool isCancelled() const noexcept;
+
+	// ---- Runtime Intelligence: API Schema Export ----
+	std::string exportApiSchema(const ApiSchemaOptions &options = ApiSchemaOptions()) const;
+	std::string exportApiMarkdown(const ApiSchemaOptions &options = ApiSchemaOptions()) const;
+	std::string exportCompactSchema(const ApiSchemaOptions &options = ApiSchemaOptions()) const;
+
+	// ---- Runtime Intelligence: Structured Diagnostics ----
+	std::vector<Diagnostic> getStructuredDiagnostics() const;
+	std::string getStructuredDiagnosticsJson() const;
+
+	// ---- AI DX: Execution Trace (Phase B1) ----
+	void setTraceConfig(const TraceConfig &config);
+	void setTraceConfigJson(const std::string &configJson);
+	const TraceConfig &getTraceConfig() const noexcept { return vm.traceConfig; }
+	const ExecutionTrace &getExecutionTrace() const noexcept { return vm.executionTrace; }
+	std::string getExecutionTraceJson() const;
+	void clearExecutionTrace();
+
+	// ---- AI DX: Unified Native Metadata & Capabilities (Phase B3 & C1) ----
+	NativeMetadataRegistry nativeMetadataRegistry;
+	void registerNativeMetadata(const std::string &name, const NativeFunctionMetadata &meta);
+	void registerNativeMetadataJson(const std::string &jsonStr);
+	void registerLibraryMetadata(const std::string &libraryPath, const NativeFunctionMetadata &meta);
+	void clearNativeMetadata();
+	void setCapabilityPolicy(const CapabilityPolicy &policy);
+	void setCapabilityPolicyJson(const std::string &jsonStr);
+	const CapabilityPolicy &getCapabilityPolicy() const noexcept { return vm.capabilityPolicy; }
+	void allowCapability(const std::string &capability);
+	void clearCapabilityPolicy();
+	void bindNativeMetadataAndMocks(const std::map<std::string, NativeMockEntry> *extraMocks = nullptr);
+
+	// ---- AI DX: Script Dependency / Capability / Side Effect Analysis (Phase B2/B3/B4) ----
+	DependencyReport getDependencies(uint64_t analysisId = 0) const;
+	std::string getDependenciesJson(uint64_t analysisId = 0) const;
+	std::string analyzeDependenciesJson(const std::string &filePath, const std::string &code);
+	CapabilityManifest getRequiredCapabilities(uint64_t analysisId = 0) const;
+	std::string getRequiredCapabilitiesJson(uint64_t analysisId = 0) const;
+	SideEffectReport getSideEffects(uint64_t analysisId = 0) const;
+	std::string getSideEffectsJson(uint64_t analysisId = 0) const;
+	void disposeAnalysis(uint64_t analysisId = 0);
+	std::shared_ptr<struct AnalysisSnapshot> resolveAnalysis(uint64_t analysisId) const;
+
+	// ---- AI DX: Native Mocks & Dry Run (Phase B5 & B6) ----
+	std::map<std::string, NativeMockEntry> configuredMocks;
+	void setNativeMockJson(const std::string &name, const std::string &valueJson);
+	void setNativeMockSequenceJson(const std::string &name, const std::vector<std::string> &valuesJson);
+	void setNativeMockNull(const std::string &name);
+	void setNativeMockVoid(const std::string &name);
+	void setNativeMockError(const std::string &name, const std::string &message);
+	void setNativeMockCallback(const std::string &name, ANativeLambdaFunction cb);
+	void clearNativeMocks();
+	DryRunReport dryRun(const std::string &filePath, const std::string &code,
+	                    const DryRunOptions &options = DryRunOptions());
+	std::string dryRunJson(const std::string &filePath, const std::string &code,
+	                       const std::string &optionsJson = "{}");
+	void invalidateSchemaCache() noexcept { ++schemaCacheVersion; }
+
 #ifndef NO_INCLUDE_LIBS_HTTP
 	void setAllowedDomainsRules(const std::vector<AllowRule> &rules);
 #endif
@@ -320,6 +486,10 @@ class ACompiler {
 		parserContext.ignoreForeignImports = ignore;
 	}
 	inline void setKotlinCompat(bool enable) {
+		if (parserContext.kotlinCompatEnabled != enable) {
+			bumpCompilerGeneration();
+			invalidateBaseline();
+		}
 		parserContext.kotlinCompatEnabled = enable;
 		if (!enable) {
 			parserContext.classAliasMap.erase("kotlin.math");
@@ -417,6 +587,9 @@ class ACompiler {
 
 	// Phase 3-8: Language Intelligence & Analysis Session
 	std::shared_ptr<struct AnalysisSnapshot> lastAnalysis;
+	std::map<uint64_t, std::shared_ptr<AnalysisSnapshot>> analyses;
+	uint64_t nextAnalysisId = 1;
+	static constexpr size_t kMaxRetainedAnalyses = 16;
 	std::shared_ptr<AnalysisSnapshot> analyze(const std::string &filePath, const std::string &code);
 	std::shared_ptr<AnalysisSnapshot> analyzeProject(const std::string &entryPath,
 	                                                 const std::map<std::string, std::string> &files);
@@ -459,6 +632,83 @@ class ACompiler {
 		ExecutionScope &operator=(const ExecutionScope &) = delete;
 	};
 	HostCallState host;
+	CancellationToken defaultCancelToken = CancellationToken::create();
+	ExecutionReport lastExecutionReport;
+	std::optional<double> lastCompileTimeMs;
+	bool lastCompileSucceeded = false;
+
+	// Lightweight per-instance API schema cache keyed by options + version
+	struct SchemaCacheEntry {
+		uint64_t version = 0;
+		std::string key;
+		std::string value;
+	};
+	uint64_t schemaCacheVersion = 1;
+	mutable std::map<std::string, SchemaCacheEntry> schemaCache;
+
+	std::shared_ptr<CompilerAliveState> aliveState =
+	    std::make_shared<CompilerAliveState>(this);
+	uint64_t nextProgramId = 1;
+	uint64_t activeProgramId = 0;
+	uint64_t baselineId = 0;
+	std::vector<ProgramInputDecl> pendingInputs;
+	std::vector<ProgramInputDescriptor> lastCompiledInputs;
+	std::string lastInputError;
+	bool strictPendingInputs = true;
+	bool buildingBaseline = false;
+
+	bool injectPendingInputs();
+	void captureProgramSnapshot(ProgramHandle &program);
+	bool activateProgram(ProgramHandle &program, std::string &outError);
+	void resetExecutionStateForProgram();
+	ProgramExecutionResult executeActiveProgram(
+	    ProgramHandle &program,
+	    const std::map<std::string, RuntimeValue> *inputValues,
+	    const ProgramExecutionOptions &options,
+	    Function *directEntryFunc,
+	    const std::vector<RuntimeValue> *directArgs,
+	    const std::map<std::string, RuntimeValue> *directNamedArgs,
+	    bool skipUserTopLevel);
+	ProgramValueResult executeActiveProgramValue(
+	    ProgramHandle &program,
+	    const std::map<std::string, RuntimeValue> *inputValues,
+	    const ProgramExecutionOptions &options,
+	    Function *directEntryFunc,
+	    const std::vector<RuntimeValue> *directArgs,
+	    const std::map<std::string, RuntimeValue> *directNamedArgs,
+	    bool skipUserTopLevel);
+	ProgramValueResult executeActiveProgramFastScalar(
+	    ProgramHandle &program,
+	    Function *directEntryFunc,
+	    uint32_t argCount,
+	    const int64_t *intArgs,
+	    const double *floatArgs,
+	    const uint8_t *argIsFloat);
+	BatchExecutionResult executeBatchCore(
+	    ProgramHandle &program,
+	    const std::vector<std::map<std::string, RuntimeValue>> *inputsBatch,
+	    Function *directEntryFunc,
+	    const std::vector<std::vector<RuntimeValue>> *argsBatch,
+	    const std::vector<std::map<std::string, RuntimeValue>> *namedArgsBatch,
+	    const BatchExecutionOptions &options,
+	    bool skipUserTopLevel);
+	NumericBatchResult executeNumericBatchCore(
+	    ProgramHandle &program,
+	    const std::vector<NumericColumnInput> &columns,
+	    Function *directEntryFunc,
+	    const BatchExecutionOptions &options,
+	    bool skipUserTopLevel);
+	bool lastReportStale = false;
+	bool isFunctionInBaselineOrProgram(FunctionId fid, const ProgramHandle &program) const;
+	void clearBoundMockIds();
+	void clearBoundLimitIds();
+	friend class ProgramHandle;
+	friend class ProgramFunctionHandle;
+
+	void storeAnalysisSnapshot(const std::shared_ptr<AnalysisSnapshot> &snap);
+
+	void captureExecutionReport(double executionTimeMs, bool hasCompilationTime);
+	void captureCompileFailureReport();
 
 	uint32_t getMemberIdByTypeId(uint32_t type_id, LexerStringId name_id) const;
 	void requireIdle(const char *action) const;

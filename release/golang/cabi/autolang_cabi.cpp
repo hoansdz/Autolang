@@ -13,7 +13,14 @@
 #include "shared/DefaultClass.hpp"
 #include "shared/FunctionFlags.hpp"
 #include <Autolang.hpp>
+#include "frontend/reflection/ApiSchemaExporter.hpp"
+#include "tooling/CodeActions.hpp"
+#include "tooling/Formatter.hpp"
+#include "tooling/Linter.hpp"
 #include "frontend/reflection/LanguageIntelligenceJson.hpp"
+#include "frontend/reflection/StructuredDiagnostics.hpp"
+#include "shared/ProgramJson.hpp"
+#include "shared/RuntimeIntelligenceJson.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -441,6 +448,17 @@ struct AutolangCompiler {
 			}
 			if (limits.contains("enableGC") && limits["enableGC"].is_boolean()) {
 				compiler.setEnableGC(limits["enableGC"].get<bool>());
+			}
+			if (limits.contains("collectDetailedMetrics") &&
+			    limits["collectDetailedMetrics"].is_boolean()) {
+				compiler.setCollectDetailedMetrics(
+				    limits["collectDetailedMetrics"].get<bool>());
+			}
+			if (limits.contains("maxNativeCalls") ||
+			    limits.contains("nativeFunctionLimits") ||
+			    limits.contains("countStandardLibraryNativeCalls")) {
+				compiler.setNativeCallLimits(
+				    Autolang::RIJson::parseNativeCallLimitConfig(limits));
 			}
 		}
 		if (j.contains("enableGC") && j["enableGC"].is_boolean()) {
@@ -2105,6 +2123,1040 @@ char *al_compiler_get_signature_help_json(AutolangCompiler *compiler,
 	if (!compiler) return dupString("{\"signatures\":[],\"activeSignature\":0,\"activeParameter\":0}");
 	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
 	return dupString(Autolang::LIJson::signatureHelpToJson(compiler->compiler.getSignatureHelp(file ? file : "", line, col)).dump());
+}
+
+char *al_compiler_get_execution_report_json(AutolangCompiler *compiler) try {
+	if (!compiler) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(compiler->compiler.getExecutionReportJson());
+} catch (...) {
+	return dupString("null");
+}
+
+void al_compiler_set_collect_detailed_metrics(AutolangCompiler *compiler,
+                                              int enable) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.setCollectDetailedMetrics(enable != 0);
+}
+
+int al_compiler_get_collect_detailed_metrics(AutolangCompiler *compiler) {
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return compiler->compiler.getCollectDetailedMetrics() ? 1 : 0;
+}
+
+void al_compiler_set_max_native_calls(AutolangCompiler *compiler,
+                                      uint64_t limit) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.setMaxNativeCalls(limit);
+}
+
+void al_compiler_clear_max_native_calls(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.setMaxNativeCalls(std::nullopt);
+}
+
+int al_compiler_has_max_native_calls(AutolangCompiler *compiler,
+                                     uint64_t *out_limit) {
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto lim = compiler->compiler.getMaxNativeCalls();
+	if (!lim.has_value()) return 0;
+	if (out_limit) *out_limit = *lim;
+	return 1;
+}
+
+void al_compiler_set_native_function_limit(AutolangCompiler *compiler,
+                                           const char *name, uint64_t limit) {
+	if (!compiler || !name) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.setNativeFunctionLimit(name, limit);
+}
+
+void al_compiler_clear_native_call_limits(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.clearNativeCallLimits();
+}
+
+char *al_compiler_set_native_call_limits_json(AutolangCompiler *compiler,
+                                              const char *limits_json) try {
+	if (!compiler) return dupString("null compiler");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto j = (limits_json && limits_json[0] != '\0')
+	             ? nlohmann::json::parse(limits_json)
+	             : nlohmann::json::object();
+	compiler->compiler.setNativeCallLimits(
+	    Autolang::RIJson::parseNativeCallLimitConfig(j));
+	return nullptr;
+} catch (const std::exception &e) {
+	return dupString(e.what());
+}
+
+// Lock-free: must NEVER acquire g_autolangMutex so another thread/goroutine
+// can cancel a running VM execution immediately.
+void al_compiler_request_cancel(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	compiler->compiler.requestCancel();
+}
+
+void al_compiler_reset_cancel(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	compiler->compiler.resetCancel();
+}
+
+int al_compiler_is_cancelled(AutolangCompiler *compiler) {
+	if (!compiler) return 0;
+	return compiler->compiler.isCancelled() ? 1 : 0;
+}
+
+char *al_compiler_export_api_schema_json(AutolangCompiler *compiler,
+                                         const char *options_json) try {
+	if (!compiler) return dupString("{}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto j = (options_json && options_json[0] != '\0')
+	             ? nlohmann::json::parse(options_json)
+	             : nlohmann::json::object();
+	auto opts = Autolang::ApiSchemaExporter::parseOptionsJson(j);
+	return dupString(compiler->compiler.exportApiSchema(opts));
+} catch (const std::exception &e) {
+	return dupString(nlohmann::json{{"error", e.what()}}.dump());
+}
+
+char *al_compiler_export_api_markdown(AutolangCompiler *compiler,
+                                      const char *options_json) try {
+	if (!compiler) return dupString("");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto j = (options_json && options_json[0] != '\0')
+	             ? nlohmann::json::parse(options_json)
+	             : nlohmann::json::object();
+	auto opts = Autolang::ApiSchemaExporter::parseOptionsJson(j);
+	return dupString(compiler->compiler.exportApiMarkdown(opts));
+} catch (...) {
+	return dupString("");
+}
+
+char *al_compiler_export_compact_schema(AutolangCompiler *compiler,
+                                        const char *options_json) try {
+	if (!compiler) return dupString("");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto j = (options_json && options_json[0] != '\0')
+	             ? nlohmann::json::parse(options_json)
+	             : nlohmann::json::object();
+	auto opts = Autolang::ApiSchemaExporter::parseOptionsJson(j);
+	return dupString(compiler->compiler.exportCompactSchema(opts));
+} catch (...) {
+	return dupString("");
+}
+
+char *al_compiler_get_structured_diagnostics_json(AutolangCompiler *compiler) try {
+	if (!compiler) return dupString("[]");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(compiler->compiler.getStructuredDiagnosticsJson());
+} catch (...) {
+	return dupString("[]");
+}
+
+struct AutolangCancelToken {
+	Autolang::CancellationToken token = Autolang::CancellationToken::create();
+};
+
+AutolangCancelToken *al_cancel_token_create(void) try {
+	return new AutolangCancelToken();
+} catch (...) {
+	return nullptr;
+}
+
+void al_cancel_token_destroy(AutolangCancelToken *token) {
+	delete token;
+}
+
+void al_cancel_token_cancel(AutolangCancelToken *token) {
+	if (token) token->token.cancel();
+}
+
+void al_cancel_token_reset(AutolangCancelToken *token) {
+	if (token) token->token.reset();
+}
+
+int al_cancel_token_is_cancelled(AutolangCancelToken *token) {
+	return (token && token->token.isCancelled()) ? 1 : 0;
+}
+
+int al_compiler_run_with_token(AutolangCompiler *compiler,
+                               AutolangCancelToken *token) try {
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	return compiler->compiler.run(token ? token->token : Autolang::CancellationToken{}) ? 1 : 0;
+} catch (...) {
+	return 0;
+}
+
+int al_compiler_compile_and_run_with_token(AutolangCompiler *compiler,
+                                           const char *path,
+                                           const char *data,
+                                           AutolangCancelToken *token) try {
+	if (!compiler) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	return compiler->compiler.compileAndRun(
+	           path ? path : "main.atl",
+	           data ? data : "",
+	           token ? token->token : Autolang::CancellationToken{},
+	           compiler->mainSourceConfig)
+	           ? 1
+	           : 0;
+} catch (...) {
+	return 0;
+}
+
+void al_compiler_set_trace_config_json(AutolangCompiler *compiler,
+                                       const char *config_json) {
+	if (!compiler || !config_json) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	try {
+		compiler->compiler.setTraceConfigJson(config_json);
+	} catch (...) {}
+}
+
+char *al_compiler_get_execution_trace_json(AutolangCompiler *compiler) try {
+	if (!compiler) return dupString("{\"events\":[],\"truncated\":false,\"droppedEventCount\":0}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(compiler->compiler.getExecutionTraceJson());
+} catch (...) {
+	return dupString("{\"events\":[],\"truncated\":false,\"droppedEventCount\":0}");
+}
+
+void al_compiler_clear_execution_trace(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.clearExecutionTrace();
+}
+
+char *al_compiler_register_native_metadata_json(AutolangCompiler *compiler,
+                                                  const char *metadata_json) try {
+	if (!compiler) return dupString("null compiler");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.registerNativeMetadataJson(metadata_json ? metadata_json : "{}");
+	return nullptr;
+} catch (const std::exception &e) {
+	return dupString(e.what());
+}
+
+void al_compiler_clear_native_metadata(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.clearNativeMetadata();
+}
+
+char *al_compiler_set_capability_policy_json(AutolangCompiler *compiler,
+                                               const char *policy_json) try {
+	if (!compiler) return dupString("null compiler");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.setCapabilityPolicyJson(policy_json ? policy_json : "{}");
+	return nullptr;
+} catch (const std::exception &e) {
+	return dupString(e.what());
+}
+
+void al_compiler_allow_capability(AutolangCompiler *compiler,
+                                  const char *capability) {
+	if (!compiler || !capability) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.allowCapability(capability);
+}
+
+void al_compiler_clear_capability_policy(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.clearCapabilityPolicy();
+}
+
+char *al_compiler_get_dependencies_json(AutolangCompiler *compiler,
+                                        uint64_t analysis_id) try {
+	if (!compiler) return dupString("{\"complete\":false}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(compiler->compiler.getDependenciesJson(analysis_id));
+} catch (...) {
+	return dupString("{\"complete\":false}");
+}
+
+char *al_compiler_analyze_dependencies_json(AutolangCompiler *compiler,
+                                            const char *path,
+                                            const char *code) try {
+	if (!compiler) return dupString("{\"complete\":false}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	return dupString(compiler->compiler.analyzeDependenciesJson(path ? path : "main.atl", code ? code : ""));
+} catch (...) {
+	return dupString("{\"complete\":false}");
+}
+
+char *al_compiler_get_required_capabilities_json(AutolangCompiler *compiler,
+                                                 uint64_t analysis_id) try {
+	if (!compiler) return dupString("{\"complete\":false}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(compiler->compiler.getRequiredCapabilitiesJson(analysis_id));
+} catch (...) {
+	return dupString("{\"complete\":false}");
+}
+
+char *al_compiler_get_side_effects_json(AutolangCompiler *compiler,
+                                        uint64_t analysis_id) try {
+	if (!compiler) return dupString("{\"complete\":false,\"hasUnknownEffects\":true}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(compiler->compiler.getSideEffectsJson(analysis_id));
+} catch (...) {
+	return dupString("{\"complete\":false,\"hasUnknownEffects\":true}");
+}
+
+void al_compiler_dispose_analysis_by_id(AutolangCompiler *compiler,
+                                        uint64_t analysis_id) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.disposeAnalysis(analysis_id);
+}
+
+char *al_compiler_set_native_mock_json(AutolangCompiler *compiler,
+                                       const char *name,
+                                       const char *value_json) try {
+	if (!compiler || !name) return dupString("invalid arguments");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.setNativeMockJson(name, value_json ? value_json : "null");
+	return nullptr;
+} catch (const std::exception &e) {
+	return dupString(e.what());
+}
+
+void al_compiler_clear_native_mocks(AutolangCompiler *compiler) {
+	if (!compiler) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	compiler->compiler.clearNativeMocks();
+}
+
+char *al_compiler_dry_run_json(AutolangCompiler *compiler,
+                               const char *path,
+                               const char *code,
+                               const char *options_json) try {
+	if (!compiler) return dupString("{\"success\":false,\"mode\":\"dry_run\",\"simulated\":true}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	return dupString(compiler->compiler.dryRunJson(
+	    path ? path : "main.atl",
+	    code ? code : "",
+	    options_json ? options_json : "{}"));
+} catch (const std::exception &e) {
+	return dupString(nlohmann::json{{"success", false}, {"mode", "dry_run"}, {"simulated", true}, {"error", e.what()}}.dump());
+}
+
+static Autolang::Tooling::FormatOptions parseToolingFormatOptions(const char *options_json) {
+	Autolang::Tooling::FormatOptions opts;
+	if (!options_json || options_json[0] == '\0') return opts;
+	try {
+		auto j = nlohmann::json::parse(options_json);
+		if (j.is_object()) {
+			if (j.contains("indentSize") && j["indentSize"].is_number_unsigned()) {
+				opts.indentSize = j["indentSize"].get<uint32_t>();
+			}
+			if (j.contains("useTabs") && j["useTabs"].is_boolean()) {
+				opts.useTabs = j["useTabs"].get<bool>();
+			}
+			if (j.contains("lineWidth") && j["lineWidth"].is_number_unsigned()) {
+				opts.lineWidth = j["lineWidth"].get<uint32_t>();
+			}
+			if (j.contains("newline") && j["newline"].is_string()) {
+				opts.newline = j["newline"].get<std::string>();
+			}
+			if (j.contains("finalNewline") && j["finalNewline"].is_boolean()) {
+				opts.finalNewline = j["finalNewline"].get<bool>();
+			}
+		}
+	} catch (...) {}
+	return opts;
+}
+
+char *al_format_source(const char *source, const char *options_json) try {
+	auto res = Autolang::Tooling::formatSource(
+	    source ? source : "", parseToolingFormatOptions(options_json));
+	return dupString(res.formatted);
+} catch (...) {
+	return dupString(source ? source : "");
+}
+
+char *al_format_range(const char *source, uint32_t start_line,
+                      uint32_t end_line, const char *options_json) try {
+	auto res = Autolang::Tooling::formatRange(
+	    source ? source : "", start_line, end_line,
+	    parseToolingFormatOptions(options_json));
+	return dupString(res.formatted);
+} catch (...) {
+	return dupString(source ? source : "");
+}
+
+char *al_compiler_lint_json(AutolangCompiler *compiler, const char *path,
+                            const char *source) try {
+	if (!compiler) return dupString("[]");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	return dupString(Autolang::Tooling::lintSourceJson(
+	    compiler->compiler, path ? path : "input.atl", source ? source : ""));
+} catch (...) {
+	return dupString("[]");
+}
+
+char *al_compiler_get_code_actions_json(AutolangCompiler *compiler,
+                                        const char *path, const char *source,
+                                        uint32_t start_line,
+                                        uint32_t end_line) try {
+	if (!compiler) return dupString("[]");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	return dupString(Autolang::Tooling::getCodeActionsJson(
+	    compiler->compiler, path ? path : "input.atl", source ? source : "",
+	    start_line, end_line));
+} catch (...) {
+	return dupString("[]");
+}
+
+/* ---- Compiled Program Reuse, Typed Input/Output & Function Handles ---- */
+
+struct AutolangProgram {
+	std::shared_ptr<Autolang::ProgramHandle> handle;
+};
+
+struct AutolangProgramFunction {
+	std::shared_ptr<Autolang::ProgramFunctionHandle> handle;
+};
+
+static Autolang::ProgramExecutionOptions parseExecOptsCabi(
+    const char *options_json, AutolangCancelToken *token) {
+	Autolang::ProgramExecutionOptions opts;
+	if (options_json && options_json[0] != '\0') {
+		opts = Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(options_json));
+	}
+	if (token) {
+		opts.cancelToken = token->token;
+	}
+	return opts;
+}
+
+static char *execErrorJson(const char *code, const std::string &msg) {
+	nlohmann::json j = {
+	    {"success", false},
+	    {"valueKind", "void"},
+	    {"value", nullptr},
+	    {"output", ""},
+	    {"diagnostics", nlohmann::json::array()},
+	    {"executionTrace", nlohmann::json::object()},
+	    {"errorCode", code},
+	    {"errorMessage", msg},
+	    {"report", {{"success", false}, {"terminationReason", "internal_error"}, {"errorCode", code}, {"errorMessage", msg}}},
+	};
+	return dupString(j.dump());
+}
+
+AutolangProgram *al_compiler_compile_program(AutolangCompiler *compiler,
+                                             const char *path,
+                                             const char *source,
+                                             const char *options_json,
+                                             char **error_json) try {
+	if (error_json) *error_json = nullptr;
+	if (!compiler || !source) {
+		if (error_json) *error_json = dupString("{\"error\":\"Invalid arguments\"}");
+		return nullptr;
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	ScopedCerrCapture cap(&compiler->buffer);
+	Autolang::ProgramCompileOptions opts;
+	if (options_json && options_json[0] != '\0') {
+		opts = Autolang::ProgramJson::parseCompileOptions(nlohmann::json::parse(options_json));
+	}
+	auto handle = compiler->compiler.compileProgram(
+	    source, opts, path && path[0] ? path : "main.atl");
+	if (!handle) {
+		if (error_json) {
+			*error_json = dupString(compiler->compiler.getStructuredDiagnosticsJson());
+		}
+		return nullptr;
+	}
+	return new AutolangProgram{std::move(handle)};
+} catch (const std::exception &e) {
+	if (error_json) {
+		*error_json = dupString(nlohmann::json{{"error", e.what()}}.dump());
+	}
+	return nullptr;
+}
+
+void al_program_destroy(AutolangProgram *program) {
+	if (!program) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	if (program->handle) {
+		program->handle->dispose();
+	}
+	delete program;
+}
+
+int al_program_is_valid(AutolangProgram *program) {
+	if (!program || !program->handle) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return program->handle->isValid() ? 1 : 0;
+}
+
+char *al_program_run_json(AutolangProgram *program,
+                          const char *inputs_json,
+                          const char *options_json,
+                          AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return execErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::map<std::string, Autolang::RuntimeValue> inputs;
+	if (inputs_json && inputs_json[0] != '\0') {
+		inputs = Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(inputs_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = program->handle->run(inputs, opts);
+	return dupString(Autolang::ProgramJson::executionResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return execErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_call_json(AutolangProgram *program,
+                           const char *func_name,
+                           const char *args_json,
+                           const char *options_json,
+                           AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return execErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	if (!func_name) {
+		return execErrorJson("AL_FUNCTION_NOT_FOUND", "Function name is null");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<Autolang::RuntimeValue> args;
+	if (args_json && args_json[0] != '\0') {
+		args = Autolang::ProgramJson::parseArgsArray(nlohmann::json::parse(args_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = program->handle->call(func_name, args, opts);
+	return dupString(Autolang::ProgramJson::executionResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return execErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_call_named_json(AutolangProgram *program,
+                                 const char *func_name,
+                                 const char *named_args_json,
+                                 const char *options_json,
+                                 AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return execErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	if (!func_name) {
+		return execErrorJson("AL_FUNCTION_NOT_FOUND", "Function name is null");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::map<std::string, Autolang::RuntimeValue> named;
+	if (named_args_json && named_args_json[0] != '\0') {
+		named = Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(named_args_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = program->handle->callNamed(func_name, named, opts);
+	return dupString(Autolang::ProgramJson::executionResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return execErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_dry_run_json(AutolangProgram *program,
+                              const char *inputs_json,
+                              const char *options_json,
+                              AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return dupString(nlohmann::json{{"success", false}, {"mode", "dry_run"}, {"simulated", true}, {"errorCode", "AL_PROGRAM_DISPOSED"}, {"errorMessage", "Compiled program has been disposed"}}.dump());
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::map<std::string, Autolang::RuntimeValue> inputs;
+	if (inputs_json && inputs_json[0] != '\0') {
+		inputs = Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(inputs_json));
+	}
+	Autolang::ProgramDryRunOptions opts;
+	if (options_json && options_json[0] != '\0') {
+		opts = Autolang::ProgramJson::parseDryRunOptions(nlohmann::json::parse(options_json));
+	}
+	if (token) opts.cancelToken = token->token;
+	auto dr = program->handle->dryRun(inputs, opts);
+	return dupString(Autolang::ProgramJson::dryRunResultToJson(dr).dump());
+} catch (const std::exception &e) {
+	return dupString(nlohmann::json{{"success", false}, {"mode", "dry_run"}, {"simulated", true}, {"errorCode", "AL_INTERNAL_ERROR"}, {"errorMessage", e.what()}}.dump());
+}
+
+char *al_program_introspect_json(AutolangProgram *program) try {
+	if (!program || !program->handle) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(Autolang::ProgramJson::introspectionToJson(program->handle->introspect()).dump());
+} catch (...) {
+	return dupString("null");
+}
+
+char *al_program_get_counters_json(AutolangProgram *program) try {
+	if (!program || !program->handle) return dupString("{}");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(Autolang::ProgramJson::countersToJson(program->handle->getCounters()).dump());
+} catch (...) {
+	return dupString("{}");
+}
+
+AutolangProgramFunction *al_program_get_function(AutolangProgram *program,
+                                                 const char *func_name,
+                                                 int32_t arg_count) try {
+	if (!program || !program->handle || !func_name) return nullptr;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::optional<uint32_t> ac = (arg_count >= 0) ? std::optional<uint32_t>(static_cast<uint32_t>(arg_count)) : std::nullopt;
+	auto fn = program->handle->getFunction(func_name, ac);
+	if (!fn) return nullptr;
+	return new AutolangProgramFunction{std::move(fn)};
+} catch (...) {
+	return nullptr;
+}
+
+AutolangProgramFunction *al_program_get_function_by_id(AutolangProgram *program,
+                                                       uint32_t function_id) try {
+	if (!program || !program->handle) return nullptr;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto fn = program->handle->getFunctionById(function_id);
+	if (!fn) return nullptr;
+	return new AutolangProgramFunction{std::move(fn)};
+} catch (...) {
+	return nullptr;
+}
+
+void al_program_function_destroy(AutolangProgramFunction *fn) {
+	if (!fn) return;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	if (fn->handle) fn->handle->dispose();
+	delete fn;
+}
+
+int al_program_function_is_valid(AutolangProgramFunction *fn) {
+	if (!fn || !fn->handle) return 0;
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return fn->handle->isValid() ? 1 : 0;
+}
+
+char *al_program_function_info_json(AutolangProgramFunction *fn) try {
+	if (!fn || !fn->handle) return dupString("null");
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	return dupString(Autolang::ProgramJson::functionInfoToJson(fn->handle->getInfo()).dump());
+} catch (...) {
+	return dupString("null");
+}
+
+char *al_program_function_call_json(AutolangProgramFunction *fn,
+                                    const char *args_json,
+                                    const char *options_json,
+                                    AutolangCancelToken *token) try {
+	if (!fn || !fn->handle) {
+		return execErrorJson("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<Autolang::RuntimeValue> args;
+	if (args_json && args_json[0] != '\0') {
+		args = Autolang::ProgramJson::parseArgsArray(nlohmann::json::parse(args_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = fn->handle->call(args, opts);
+	return dupString(Autolang::ProgramJson::executionResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return execErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_function_call_named_json(AutolangProgramFunction *fn,
+                                          const char *named_args_json,
+                                          const char *options_json,
+                                          AutolangCancelToken *token) try {
+	if (!fn || !fn->handle) {
+		return execErrorJson("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::map<std::string, Autolang::RuntimeValue> named;
+	if (named_args_json && named_args_json[0] != '\0') {
+		named = Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(named_args_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = fn->handle->callNamed(named, opts);
+	return dupString(Autolang::ProgramJson::executionResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return execErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+/* ---- Fast Value-Only & Batch Execution APIs ---- */
+
+static char *valueErrorJson(const char *code, const std::string &msg) {
+	return dupString(nlohmann::json{{"ok", false}, {"code", code}, {"msg", msg}}.dump());
+}
+
+static char *batchErrorJson(const char *code, const std::string &msg, size_t total = 0) {
+	nlohmann::json j = {
+	    {"summary", {
+	        {"success", false},
+	        {"totalCount", total},
+	        {"completedCount", 0},
+	        {"successCount", 0},
+	        {"failedCount", 0},
+	        {"skippedCount", total},
+	        {"cancelledCount", 0},
+	        {"totalExecutionTimeMs", 0.0},
+	        {"totalExecutedOpcodes", 0},
+	        {"totalNativeCalls", 0},
+	        {"rejectedNativeCalls", 0},
+	        {"peakManagedMemoryBytes", 0},
+	        {"terminationReason", "internal_error"},
+	        {"cancelled", false},
+	        {"truncated", false},
+	        {"errorCode", code},
+	        {"errorMessage", msg},
+	    }},
+	    {"results", nlohmann::json::array()},
+	};
+	return dupString(j.dump());
+}
+
+static Autolang::BatchExecutionOptions parseBatchOptsCabi(const char *options_json,
+                                                          AutolangCancelToken *token) {
+	Autolang::BatchExecutionOptions opts;
+	if (options_json && options_json[0] != '\0') {
+		opts = Autolang::ProgramJson::parseBatchOptions(nlohmann::json::parse(options_json));
+	}
+	if (token) opts.cancelToken = token->token;
+	return opts;
+}
+
+static AlValueKind runtimeKindToCabi(Autolang::RuntimeValueKind k) {
+	switch (k) {
+		case Autolang::RuntimeValueKind::Void: return AL_KIND_VOID;
+		case Autolang::RuntimeValueKind::Null: return AL_KIND_NULL;
+		case Autolang::RuntimeValueKind::Int: return AL_KIND_INT;
+		case Autolang::RuntimeValueKind::Float: return AL_KIND_FLOAT;
+		case Autolang::RuntimeValueKind::Bool: return AL_KIND_BOOL;
+		case Autolang::RuntimeValueKind::Char: return AL_KIND_CHAR;
+		case Autolang::RuntimeValueKind::String: return AL_KIND_STRING;
+		case Autolang::RuntimeValueKind::Bytes: return AL_KIND_BYTES;
+		case Autolang::RuntimeValueKind::Json: return AL_KIND_JSON;
+		case Autolang::RuntimeValueKind::Array: return AL_KIND_ARRAY;
+		case Autolang::RuntimeValueKind::Set: return AL_KIND_SET;
+		case Autolang::RuntimeValueKind::Map: return AL_KIND_MAP;
+		case Autolang::RuntimeValueKind::Object: return AL_KIND_CLASS_OBJECT;
+		default: return AL_KIND_UNKNOWN;
+	}
+}
+
+char *al_program_run_value_json(AutolangProgram *program,
+                                const char *inputs_json,
+                                const char *options_json,
+                                AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return valueErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::map<std::string, Autolang::RuntimeValue> inputs;
+	if (inputs_json && inputs_json[0] != '\0') {
+		inputs = Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(inputs_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = program->handle->runValue(inputs, opts);
+	return dupString(Autolang::ProgramJson::valueResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return valueErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_call_value_json(AutolangProgram *program,
+                                 const char *func_name,
+                                 const char *args_json,
+                                 const char *options_json,
+                                 AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return valueErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	if (!func_name) {
+		return valueErrorJson("AL_FUNCTION_NOT_FOUND", "Function name is null");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<Autolang::RuntimeValue> args;
+	if (args_json && args_json[0] != '\0') {
+		args = Autolang::ProgramJson::parseArgsArray(nlohmann::json::parse(args_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = program->handle->callValue(func_name, args, opts);
+	return dupString(Autolang::ProgramJson::valueResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return valueErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_function_call_value_json(AutolangProgramFunction *fn,
+                                          const char *args_json,
+                                          const char *options_json,
+                                          AutolangCancelToken *token) try {
+	if (!fn || !fn->handle) {
+		return valueErrorJson("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<Autolang::RuntimeValue> args;
+	if (args_json && args_json[0] != '\0') {
+		args = Autolang::ProgramJson::parseArgsArray(nlohmann::json::parse(args_json));
+	}
+	auto opts = parseExecOptsCabi(options_json, token);
+	auto res = fn->handle->callValue(args, opts);
+	return dupString(Autolang::ProgramJson::valueResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return valueErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_run_batch_json(AutolangProgram *program,
+                                const char *inputs_batch_json,
+                                const char *options_json,
+                                AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return batchErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<std::map<std::string, Autolang::RuntimeValue>> batchInputs;
+	if (inputs_batch_json && inputs_batch_json[0] != '\0') {
+		auto j = nlohmann::json::parse(inputs_batch_json);
+		if (!j.is_array()) {
+			return batchErrorJson("AL_INPUT_VALIDATION_ERROR", "inputs_batch_json must be a JSON array");
+		}
+		batchInputs.reserve(j.size());
+		for (const auto &el : j) {
+			batchInputs.push_back(Autolang::ProgramJson::parseInputsMap(el));
+		}
+	}
+	auto opts = parseBatchOptsCabi(options_json, token);
+	auto res = program->handle->runBatch(batchInputs, opts);
+	return dupString(Autolang::ProgramJson::batchResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return batchErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_call_batch_json(AutolangProgram *program,
+                                 const char *func_name,
+                                 const char *args_batch_json,
+                                 const char *options_json,
+                                 AutolangCancelToken *token) try {
+	if (!program || !program->handle) {
+		return batchErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+	}
+	if (!func_name) {
+		return batchErrorJson("AL_FUNCTION_NOT_FOUND", "Function name is null");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<std::vector<Autolang::RuntimeValue>> batchArgs;
+	if (args_batch_json && args_batch_json[0] != '\0') {
+		auto j = nlohmann::json::parse(args_batch_json);
+		if (!j.is_array()) {
+			return batchErrorJson("AL_INPUT_VALIDATION_ERROR", "args_batch_json must be a JSON array");
+		}
+		batchArgs.reserve(j.size());
+		for (const auto &el : j) {
+			batchArgs.push_back(Autolang::ProgramJson::parseArgsArray(el));
+		}
+	}
+	auto opts = parseBatchOptsCabi(options_json, token);
+	auto res = program->handle->callBatch(func_name, batchArgs, opts);
+	return dupString(Autolang::ProgramJson::batchResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return batchErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+char *al_program_function_call_batch_json(AutolangProgramFunction *fn,
+                                          const char *args_batch_json,
+                                          const char *options_json,
+                                          AutolangCancelToken *token) try {
+	if (!fn || !fn->handle) {
+		return batchErrorJson("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<std::vector<Autolang::RuntimeValue>> batchArgs;
+	if (args_batch_json && args_batch_json[0] != '\0') {
+		auto j = nlohmann::json::parse(args_batch_json);
+		if (!j.is_array()) {
+			return batchErrorJson("AL_INPUT_VALIDATION_ERROR", "args_batch_json must be a JSON array");
+		}
+		batchArgs.reserve(j.size());
+		for (const auto &el : j) {
+			batchArgs.push_back(Autolang::ProgramJson::parseArgsArray(el));
+		}
+	}
+	auto opts = parseBatchOptsCabi(options_json, token);
+	auto res = fn->handle->callBatch(batchArgs, opts);
+	return dupString(Autolang::ProgramJson::batchResultToJson(res).dump());
+} catch (const std::exception &e) {
+	return batchErrorJson("AL_INTERNAL_ERROR", e.what());
+}
+
+int al_program_function_call_fast_f64_2(AutolangProgramFunction *fn,
+                                        double a,
+                                        double b,
+                                        int second_is_int,
+                                        AlValueKind *out_kind,
+                                        double *out_f64,
+                                        int64_t *out_i64,
+                                        char **out_error_code,
+                                        char **out_error_msg) try {
+	if (out_error_code) *out_error_code = nullptr;
+	if (out_error_msg) *out_error_msg = nullptr;
+	if (!fn || !fn->handle) {
+		if (out_error_code) *out_error_code = dupString("AL_PROGRAM_DISPOSED");
+		if (out_error_msg) *out_error_msg = dupString("Function handle has been disposed");
+		return 0;
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto res = fn->handle->callFastFloat2(a, b, second_is_int != 0);
+	if (!res.success) {
+		if (out_error_code) *out_error_code = dupString(res.errorCode);
+		if (out_error_msg) *out_error_msg = dupString(res.errorMessage);
+		return 0;
+	}
+	if (out_kind) *out_kind = runtimeKindToCabi(res.value.kind);
+	if (out_f64) {
+		*out_f64 = (res.value.kind == Autolang::RuntimeValueKind::Float)
+		               ? res.value.floatVal
+		               : static_cast<double>(res.value.intVal);
+	}
+	if (out_i64) {
+		*out_i64 = (res.value.kind == Autolang::RuntimeValueKind::Bool)
+		               ? (res.value.boolVal ? 1 : 0)
+		               : res.value.intVal;
+	}
+	return 1;
+} catch (const std::exception &e) {
+	if (out_error_code) *out_error_code = dupString("AL_INTERNAL_ERROR");
+	if (out_error_msg) *out_error_msg = dupString(e.what());
+	return 0;
+}
+
+int al_program_function_call_fast_i64_2(AutolangProgramFunction *fn,
+                                        int64_t a,
+                                        int64_t b,
+                                        AlValueKind *out_kind,
+                                        int64_t *out_i64,
+                                        double *out_f64,
+                                        char **out_error_code,
+                                        char **out_error_msg) try {
+	if (out_error_code) *out_error_code = nullptr;
+	if (out_error_msg) *out_error_msg = nullptr;
+	if (!fn || !fn->handle) {
+		if (out_error_code) *out_error_code = dupString("AL_PROGRAM_DISPOSED");
+		if (out_error_msg) *out_error_msg = dupString("Function handle has been disposed");
+		return 0;
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	auto res = fn->handle->callFastInt2(a, b);
+	if (!res.success) {
+		if (out_error_code) *out_error_code = dupString(res.errorCode);
+		if (out_error_msg) *out_error_msg = dupString(res.errorMessage);
+		return 0;
+	}
+	if (out_kind) *out_kind = runtimeKindToCabi(res.value.kind);
+	if (out_i64) {
+		*out_i64 = (res.value.kind == Autolang::RuntimeValueKind::Bool)
+		               ? (res.value.boolVal ? 1 : 0)
+		               : res.value.intVal;
+	}
+	if (out_f64) {
+		*out_f64 = (res.value.kind == Autolang::RuntimeValueKind::Float)
+		               ? res.value.floatVal
+		               : static_cast<double>(res.value.intVal);
+	}
+	return 1;
+} catch (const std::exception &e) {
+	if (out_error_code) *out_error_code = dupString("AL_INTERNAL_ERROR");
+	if (out_error_msg) *out_error_msg = dupString(e.what());
+	return 0;
+}
+
+int al_program_function_call_batch_f64_2(AutolangProgramFunction *fn,
+                                         const double *col0,
+                                         const double *col1,
+                                         int second_is_int,
+                                         size_t count,
+                                         int continue_on_error,
+                                         uint64_t total_opcode_budget,
+                                         uint32_t total_timeout_ms,
+                                         AutolangCancelToken *token,
+                                         double *out_f64,
+                                         int64_t *out_i64,
+                                         uint8_t *out_statuses,
+                                         uint8_t *out_kinds,
+                                         size_t *out_completed,
+                                         size_t *out_success,
+                                         size_t *out_failed,
+                                         char **out_error_code,
+                                         char **out_error_msg) try {
+	if (out_error_code) *out_error_code = nullptr;
+	if (out_error_msg) *out_error_msg = nullptr;
+	if (out_completed) *out_completed = 0;
+	if (out_success) *out_success = 0;
+	if (out_failed) *out_failed = 0;
+	if (!fn || !fn->handle) {
+		if (out_error_code) *out_error_code = dupString("AL_PROGRAM_DISPOSED");
+		if (out_error_msg) *out_error_msg = dupString("Function handle has been disposed");
+		return 0;
+	}
+	std::lock_guard<std::recursive_mutex> lock(g_autolangMutex);
+	std::vector<Autolang::NumericColumnInput> cols(2);
+	cols[0].name = "arg0";
+	cols[0].kind = Autolang::NumericColumnKind::Float64;
+	cols[0].f64Data = col0;
+	cols[0].length = count;
+	std::vector<int64_t> convCol1;
+	cols[1].name = "arg1";
+	cols[1].length = count;
+	if (second_is_int) {
+		convCol1.resize(count);
+		for (size_t i = 0; i < count; ++i) convCol1[i] = static_cast<int64_t>(col1[i]);
+		cols[1].kind = Autolang::NumericColumnKind::Int64;
+		cols[1].i64Data = convCol1.data();
+	} else {
+		cols[1].kind = Autolang::NumericColumnKind::Float64;
+		cols[1].f64Data = col1;
+	}
+	Autolang::BatchExecutionOptions opts;
+	opts.continueOnError = (continue_on_error != 0);
+	opts.totalOpcodeBudget = total_opcode_budget;
+	opts.totalTimeoutMs = total_timeout_ms;
+	opts.maxItems = std::max<size_t>(opts.maxItems, count);
+	if (token) opts.cancelToken = token->token;
+
+	auto res = fn->handle->callBatchColumns(cols, opts);
+	if (out_f64 && !res.f64Values.empty()) {
+		std::memcpy(out_f64, res.f64Values.data(), count * sizeof(double));
+	}
+	if (out_i64 && !res.i64Values.empty()) {
+		std::memcpy(out_i64, res.i64Values.data(), count * sizeof(int64_t));
+	}
+	if (out_statuses && !res.statuses.empty()) {
+		std::memcpy(out_statuses, res.statuses.data(), count * sizeof(uint8_t));
+	}
+	if (out_kinds && !res.valueKinds.empty()) {
+		std::memcpy(out_kinds, res.valueKinds.data(), count * sizeof(uint8_t));
+	}
+	if (out_completed) *out_completed = res.summary.completedCount;
+	if (out_success) *out_success = res.summary.successCount;
+	if (out_failed) *out_failed = res.summary.failedCount;
+	if (!res.summary.success) {
+		if (out_error_code) *out_error_code = dupString(res.summary.errorCode);
+		if (out_error_msg) *out_error_msg = dupString(res.summary.errorMessage);
+		return 0;
+	}
+	return 1;
+} catch (const std::exception &e) {
+	if (out_error_code) *out_error_code = dupString("AL_INTERNAL_ERROR");
+	if (out_error_msg) *out_error_msg = dupString(e.what());
+	return 0;
 }
 
 } // extern "C"

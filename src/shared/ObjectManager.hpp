@@ -354,8 +354,16 @@ class ObjectManager {
 		areaAllocator.addManagedMemory(delta);
 	}
 	bool enableGC = false;
+	bool trackDetailedMetrics = false;
 	uint32_t consecutiveLowYieldGC = 0;
 	bool isCollectingGC = false;
+	uint64_t gcCount = 0;
+	double gcTimeMs = 0.0;
+	inline void resetStats() {
+		gcCount = 0;
+		gcTimeMs = 0.0;
+		areaAllocator.resetMemoryStats();
+	}
 	inline void setEnableGC(bool enable) { enableGC = enable; }
 	inline bool getEnableGC() const { return enableGC; }
 	size_t collectGarbage();

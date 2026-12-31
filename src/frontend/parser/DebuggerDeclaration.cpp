@@ -17,6 +17,7 @@
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/Debugger.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "shared/ClassFlags.hpp"
 #include "shared/Utils.hpp"
 
@@ -573,6 +574,9 @@ ClassDeclaration *loadClassDeclaration(in_func, size_t &i, uint32_t line,
 				result->isGeneric = true;
 				result->isGenericDeclaration = true;
 				result->classId = DefaultClass::nullClassId;
+				if (context.undoLog && context.undoLog->active) {
+					context.undoLog->recordGenericDeclAllDeclsTouch(genericDeclaration, genericDeclaration->allClassDeclarations.size());
+				}
 				genericDeclaration->allClassDeclarations.push_back(result);
 			}
 			result->line = token->line;

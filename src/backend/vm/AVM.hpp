@@ -6,9 +6,14 @@
 #include "shared/CompiledProgram.hpp"
 #include "shared/FixedPool.hpp"
 #include "shared/FixedPoolLoaded.hpp"
+#include "shared/ExecutionTrace.hpp"
 #include "shared/Function.hpp"
+#include "shared/NativeMetadata.hpp"
+#include "shared/NativeMock.hpp"
 #include "shared/ObjectManager.hpp"
+#include "shared/RuntimeIntelligence.hpp"
 #include "shared/StackAllocator.hpp"
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -61,6 +66,12 @@ struct CallFrame {
 	ClassId savedPointerClassId = 0;
 };
 
+struct NativeLimitBucket {
+	uint64_t limit = 0;
+	uint64_t count = 0;
+	std::string canonicalName;
+};
+
 class ANotifier;
 
 class AVM {
@@ -82,7 +93,41 @@ class AVM {
 	static constexpr uint32_t TIMEOUT_CHECK_INTERVAL = 1024;
 	uint32_t executionTimeoutMs = 0;
 	std::chrono::time_point<std::chrono::steady_clock> executionDeadline;
-	uint32_t timeoutCheckCounter = 0;
+	uint32_t timeoutCheckCounter = TIMEOUT_CHECK_INTERVAL;
+	bool hasPeriodicGuard = false;
+	std::shared_ptr<std::atomic<bool>> cancelFlag;
+
+	NativeCallLimitConfig nativeCallLimitConfig;
+	std::vector<NativeLimitBucket> nativeLimitBuckets;
+
+	// Unified native metadata & capability policy (resolved to nativeMetaId before execution)
+	std::vector<NativeFunctionMetadata> nativeMetaEntries;
+	CapabilityPolicy capabilityPolicy;
+
+	// Execution-scoped mocks & dry-run state (never modifies LibraryData::nativeFuncMap)
+	std::vector<NativeMockEntry> nativeMockEntries;
+	bool dryRunMode = false;
+	bool dryRunStrict = true;
+	std::vector<DryRunCallRecord> dryRunCalls;
+
+	// Bounded execution trace (default disabled; zero allocation when off)
+	TraceConfig traceConfig;
+	ExecutionTrace executionTrace;
+
+	bool collectDetailedMetrics = false;
+	uint64_t executedOpcodesAccum = 0;
+	uint32_t startingOpcodeCount = UINT32_MAX;
+	uint64_t nativeCallCount = 0;
+	uint64_t rejectedNativeCallCount = 0;
+	double nativeExecutionTimeMs = 0.0;
+	std::map<std::string, uint64_t> nativeCallsByFunction;
+	uint32_t maxCallDepth = 0;
+
+	TerminationReason terminationReason = TerminationReason::NotStarted;
+	ErrorCode terminationErrorCode = ErrorCode::None;
+	std::optional<uint64_t> terminationLimit;
+	std::optional<std::string> terminationFunction;
+	std::string terminationMessage;
 #ifndef NO_INCLUDE_LIBS_HTTP
 	uint32_t maxDownloadSize = UINT32_MAX;
 	std::regex *allowedDomainsRegex = nullptr;
@@ -98,6 +143,7 @@ class AVM {
 
 	void initGlobalVariables();
 	AObject **globalVariables = nullptr;
+	size_t globalVariablesCapacity = 0;
 	inline AObject **loopVariable(bool isGlobal, uint32_t index) {
 		return isGlobal ? &globalVariables[index] : &stackAllocator[index];
 	}
@@ -148,6 +194,31 @@ class AVM {
 	std::optional<ExceptionInfo> getExceptionInfo(int64_t hostBase = -1);
 	// Opcode and time limits start counting again
 	void resetLimits();
+	void resetExecutionMetrics();
+	inline void updatePeriodicGuard() noexcept {
+		hasPeriodicGuard = (executionTimeoutMs > 0) || static_cast<bool>(cancelFlag);
+	}
+	inline bool isCancellationRequested() const noexcept {
+		return cancelFlag && cancelFlag->load(std::memory_order_acquire);
+	}
+	inline void setCancelFlag(std::shared_ptr<std::atomic<bool>> flag) noexcept {
+		cancelFlag = std::move(flag);
+		updatePeriodicGuard();
+	}
+	void stopWithReason(TerminationReason reason, ErrorCode code,
+	                    const std::string &message,
+	                    std::optional<uint64_t> limit = std::nullopt,
+	                    std::optional<std::string> function = std::nullopt);
+	uint64_t getExecutedOpcodes() const noexcept;
+	std::optional<uint64_t> getRemainingOpcodeBudget() const noexcept;
+	std::string resolveNativeFunctionDisplayName(Function *func);
+	AObject *invokeNativeFunction(Function *func, AObject **argsPtr,
+	                              uint32_t argumentCount);
+	AObject *executeNativeMock(Function *func, NativeMockEntry &mock,
+	                           const std::string &displayName);
+	std::string snapshotValueForTrace(AObject *obj, uint32_t depth = 0,
+	                                  std::vector<AObject *> *visited = nullptr) const;
+	TraceLocation currentTraceLocation() const;
 
 	VMState state = VMState::READY;
 	bool isFatalException = false;
@@ -178,9 +249,17 @@ class AVM {
 
 	inline void setExecutionTimeoutMs(uint32_t ms) {
 		executionTimeoutMs = ms;
+		updatePeriodicGuard();
 	}
 	inline uint32_t getExecutionTimeoutMs() const {
 		return executionTimeoutMs;
+	}
+	inline void setCollectDetailedMetrics(bool enable) {
+		collectDetailedMetrics = enable;
+		data.manager.trackDetailedMetrics = enable;
+	}
+	inline bool getCollectDetailedMetrics() const {
+		return collectDetailedMetrics;
 	}
 
 	~AVM();

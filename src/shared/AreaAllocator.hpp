@@ -29,14 +29,28 @@ template <size_t size> class AreaAllocator {
 	size_t countObject;
 	size_t maxManagedMemory;
 	size_t currentManagedMemory;
+	size_t peakManagedMemory;
+	uint64_t allocatedBytes;
+	uint64_t freedBytes;
 	bool changedMemory;
 	AreaAllocator()
 	    : head(nullptr), freeSlot(nullptr), countObject(0),
 	      maxManagedMemory(32 * 1024 * 1024), currentManagedMemory(0),
+	      peakManagedMemory(0), allocatedBytes(0), freedBytes(0),
 	      changedMemory(false) {}
+
+	inline void resetMemoryStats() {
+		peakManagedMemory = currentManagedMemory;
+		allocatedBytes = 0;
+		freedBytes = 0;
+	}
 
 	inline AObject *getObject() {
 		currentManagedMemory += sizeof(AObject);
+		allocatedBytes += sizeof(AObject);
+		if (currentManagedMemory > peakManagedMemory) {
+			peakManagedMemory = currentManagedMemory;
+		}
 		changedMemory = true;
 		if (freeSlot != nullptr) {
 			auto *slot = freeSlot;
@@ -69,6 +83,7 @@ template <size_t size> class AreaAllocator {
 		} else {
 			currentManagedMemory = 0;
 		}
+		freedBytes += sizeof(AObject);
 		changedMemory = true;
 		obj->flags = AObject::Flags::OBJ_IS_FREE;
 		slot->nextFree = freeSlot;
@@ -77,9 +92,15 @@ template <size_t size> class AreaAllocator {
 
 	inline void addManagedMemory(int64_t delta) {
 		if (delta >= 0) {
-			currentManagedMemory += static_cast<size_t>(delta);
+			size_t add = static_cast<size_t>(delta);
+			currentManagedMemory += add;
+			allocatedBytes += add;
+			if (currentManagedMemory > peakManagedMemory) {
+				peakManagedMemory = currentManagedMemory;
+			}
 		} else {
 			size_t neg = static_cast<size_t>(-delta);
+			freedBytes += neg;
 			if (currentManagedMemory >= neg) {
 				currentManagedMemory -= neg;
 			} else {

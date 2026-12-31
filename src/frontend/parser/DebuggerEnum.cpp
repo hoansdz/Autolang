@@ -50,6 +50,11 @@ inline void loadEnumBody(in_func, size_t &i, CreateClassNode *node,
 				classInfo->constValue[token->indexData] =
 				    context.constValuePool.push(token->line,
 				                                compile.constPool[id], id);
+				auto *enumClass = compile.classes[node->classId];
+				if (enumClass) {
+					enumClass->enumEntries.emplace_back(
+					    compile.stringArena.allocateView(name), id);
+				}
 				if (!nextToken(&token, context.tokens, i)) {
 					throw ParserError(
 					    firstLine,

@@ -20,6 +20,7 @@ extern void goLogCallback(uintptr_t handle, char *message, size_t len);
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -212,6 +213,7 @@ type SignatureHelpResult struct {
 
 // AnalysisResult holds the summary returned by Analyze / AnalyzeProject.
 type AnalysisResult struct {
+	ID          uint64        `json:"id"`
 	OK          bool          `json:"ok"`
 	File        string        `json:"file"`
 	Diagnostics []Diagnostic  `json:"diagnostics"`
@@ -828,4 +830,656 @@ func (c *Compiler) GetSignatureHelp(file string, line, col uint32) (SignatureHel
 	var out SignatureHelpResult
 	err := json.Unmarshal([]byte(raw), &out)
 	return out, err
+}
+
+// ExecutionReport captures structured runtime and resource usage metrics for a run.
+type ExecutionReport struct {
+	Success                 bool              `json:"success"`
+	TerminationReason       string            `json:"terminationReason"`
+	CompilationTimeMs       *float64          `json:"compilationTimeMs"`
+	ExecutionTimeMs         float64           `json:"executionTimeMs"`
+	TotalTimeMs             float64           `json:"totalTimeMs"`
+	ExecutedOpcodes         uint64            `json:"executedOpcodes"`
+	PeakMemoryBytes         uint64            `json:"peakMemoryBytes"`
+	CurrentMemoryBytes      uint64            `json:"currentMemoryBytes"`
+	AllocatedBytes          *uint64           `json:"allocatedBytes"`
+	FreedBytes              *uint64           `json:"freedBytes"`
+	GCCount                 uint64            `json:"gcCount"`
+	GCTimeMs                *float64          `json:"gcTimeMs"`
+	NativeCallCount         uint64            `json:"nativeCallCount"`
+	RejectedNativeCallCount uint64            `json:"rejectedNativeCallCount"`
+	NativeExecutionTimeMs   *float64          `json:"nativeExecutionTimeMs"`
+	NativeCallsByFunction   map[string]uint64 `json:"nativeCallsByFunction"`
+	MaxCallDepth            uint32            `json:"maxCallDepth"`
+	RemainingOpcodeBudget   *uint64           `json:"remainingOpcodeBudget"`
+	Limit                   *uint64           `json:"limit,omitempty"`
+	Function                *string           `json:"function,omitempty"`
+	ErrorCode               *string           `json:"errorCode"`
+	ErrorMessage            *string           `json:"errorMessage"`
+}
+
+// NativeCallLimitConfig configures global and per-function native call quotas.
+type NativeCallLimitConfig struct {
+	MaxNativeCalls                  *uint64           `json:"maxNativeCalls,omitempty"`
+	NativeFunctionLimits            map[string]uint64 `json:"nativeFunctionLimits,omitempty"`
+	CountStandardLibraryNativeCalls bool              `json:"countStandardLibraryNativeCalls,omitempty"`
+}
+
+// ApiSchemaOptions configures filtering and format for ExportApiSchema.
+type ApiSchemaOptions struct {
+	Format                 string   `json:"format,omitempty"`
+	IncludeBuiltins        *bool    `json:"includeBuiltins,omitempty"`
+	IncludeStandardLibrary *bool    `json:"includeStandardLibrary,omitempty"`
+	IncludeNativeLibraries *bool    `json:"includeNativeLibraries,omitempty"`
+	IncludeDocumentation   *bool    `json:"includeDocumentation,omitempty"`
+	IncludePrivate         *bool    `json:"includePrivate,omitempty"`
+	Libraries              []string `json:"libraries,omitempty"`
+	Classes                []string `json:"classes,omitempty"`
+}
+
+// StructuredPosition represents a 1-based line and Unicode code point column.
+type StructuredPosition struct {
+	Line   uint32 `json:"line"`
+	Column uint32 `json:"column"`
+}
+
+// StructuredRange represents a start/end range in source text.
+type StructuredRange struct {
+	Start StructuredPosition `json:"start"`
+	End   StructuredPosition `json:"end"`
+}
+
+// StructuredTextEdit represents a suggested replacement edit.
+type StructuredTextEdit struct {
+	Range   StructuredRange `json:"range"`
+	NewText string          `json:"newText"`
+}
+
+// StructuredSuggestion describes a remediation hint with an optional edit.
+type StructuredSuggestion struct {
+	Message string              `json:"message"`
+	Edit    *StructuredTextEdit `json:"edit,omitempty"`
+}
+
+// StructuredRelatedInfo points to a related frame or location.
+type StructuredRelatedInfo struct {
+	Range   StructuredRange `json:"range"`
+	File    string          `json:"file"`
+	Message string          `json:"message"`
+}
+
+// StructuredDiagnostic represents a normalized compile or runtime diagnostic.
+type StructuredDiagnostic struct {
+	Code               string                  `json:"code"`
+	LegacyCode         string                  `json:"legacyCode"`
+	Severity           string                  `json:"severity"`
+	Category           string                  `json:"category"`
+	Phase              string                  `json:"phase"`
+	Message            string                  `json:"message"`
+	File               string                  `json:"file"`
+	Range              StructuredRange         `json:"range"`
+	Expected           *string                 `json:"expected"`
+	Actual             *string                 `json:"actual"`
+	Suggestions        []StructuredSuggestion  `json:"suggestions"`
+	RelatedInformation []StructuredRelatedInfo `json:"relatedInformation"`
+}
+
+func (c *Compiler) GetExecutionReport() (ExecutionReport, error) {
+	raw := takeCString(C.al_compiler_get_execution_report_json(c.ptr))
+	var out ExecutionReport
+	if raw == "" || raw == "null" {
+		return out, errors.New("execution report unavailable")
+	}
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetExecutionReportJSON() string {
+	return takeCString(C.al_compiler_get_execution_report_json(c.ptr))
+}
+
+func (c *Compiler) SetCollectDetailedMetrics(enable bool) {
+	C.al_compiler_set_collect_detailed_metrics(c.ptr, boolToInt(enable))
+}
+
+func (c *Compiler) GetCollectDetailedMetrics() bool {
+	return C.al_compiler_get_collect_detailed_metrics(c.ptr) != 0
+}
+
+func (c *Compiler) SetMaxNativeCalls(limit uint64) {
+	C.al_compiler_set_max_native_calls(c.ptr, C.uint64_t(limit))
+}
+
+func (c *Compiler) ClearMaxNativeCalls() {
+	C.al_compiler_clear_max_native_calls(c.ptr)
+}
+
+func (c *Compiler) GetMaxNativeCalls() (uint64, bool) {
+	var out C.uint64_t
+	if C.al_compiler_has_max_native_calls(c.ptr, &out) != 0 {
+		return uint64(out), true
+	}
+	return 0, false
+}
+
+func (c *Compiler) SetNativeFunctionLimit(name string, limit uint64) {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+	C.al_compiler_set_native_function_limit(c.ptr, cName, C.uint64_t(limit))
+}
+
+func (c *Compiler) ClearNativeCallLimits() {
+	C.al_compiler_clear_native_call_limits(c.ptr)
+}
+
+func (c *Compiler) SetNativeCallLimits(cfg NativeCallLimitConfig) error {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	cJSON := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cJSON))
+	if errMsg := takeCString(C.al_compiler_set_native_call_limits_json(c.ptr, cJSON)); errMsg != "" {
+		return errors.New(errMsg)
+	}
+	return nil
+}
+
+// RequestCancel requests cooperative cancellation from any goroutine while executing.
+func (c *Compiler) RequestCancel() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	ptr := c.ptr
+	if ptr == nil {
+		c.mu.Unlock()
+		return
+	}
+	C.al_compiler_request_cancel(ptr)
+	c.mu.Unlock()
+}
+
+// ResetCancel clears any pending cancellation request.
+func (c *Compiler) ResetCancel() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	ptr := c.ptr
+	if ptr == nil {
+		c.mu.Unlock()
+		return
+	}
+	C.al_compiler_reset_cancel(ptr)
+	c.mu.Unlock()
+}
+
+// IsCancelled reports whether cancellation has been requested.
+func (c *Compiler) IsCancelled() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	ptr := c.ptr
+	if ptr == nil {
+		c.mu.Unlock()
+		return false
+	}
+	res := C.al_compiler_is_cancelled(ptr) != 0
+	c.mu.Unlock()
+	return res
+}
+
+// CompileAndRunContext runs code with an execution-scoped cooperative cancellation
+// token bound to ctx. The watcher goroutine is always joined before returning,
+// and the token is completely isolated from subsequent runs on this compiler.
+func (c *Compiler) CompileAndRunContext(ctx context.Context, path, code string) bool {
+	if ctx == nil {
+		return c.CompileAndRun(path, code)
+	}
+	tok := C.al_cancel_token_create()
+	if tok == nil {
+		return false
+	}
+	defer C.al_cancel_token_destroy(tok)
+
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+
+	ptr := c.enter()
+	if ptr == nil {
+		return false
+	}
+	defer c.leave()
+
+	if ctx.Err() != nil {
+		C.al_cancel_token_cancel(tok)
+		return C.al_compiler_compile_and_run_with_token(ptr, cPath, cCode, tok) != 0
+	}
+
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		select {
+		case <-ctx.Done():
+			C.al_cancel_token_cancel(tok)
+		case <-done:
+		}
+	}()
+
+	ok := C.al_compiler_compile_and_run_with_token(ptr, cPath, cCode, tok) != 0
+	close(done)
+	wg.Wait()
+	return ok
+}
+
+// TraceLocation describes a source location in an execution trace event.
+type TraceLocation struct {
+	File   string `json:"file"`
+	Line   uint32 `json:"line"`
+	Column uint32 `json:"column"`
+}
+
+// TraceEvent captures a single runtime event in chronological order.
+type TraceEvent struct {
+	Sequence       uint64         `json:"sequence"`
+	Type           string         `json:"type"`
+	TimestampUs    uint64         `json:"timestampUs"`
+	Function       string         `json:"function,omitempty"`
+	Depth          uint32         `json:"depth,omitempty"`
+	Location       *TraceLocation `json:"location,omitempty"`
+	DurationUs     *uint64        `json:"durationUs,omitempty"`
+	Mocked         bool           `json:"mocked,omitempty"`
+	ErrorCode      *string        `json:"errorCode,omitempty"`
+	Message        *string        `json:"message,omitempty"`
+	Arguments      []any          `json:"arguments,omitempty"`
+	ReturnValue    any            `json:"returnValue,omitempty"`
+	CollectedBytes *uint64        `json:"collectedBytes,omitempty"`
+}
+
+// ExecutionTrace holds bounded trace events for an execution.
+type ExecutionTrace struct {
+	Events            []TraceEvent `json:"events"`
+	Truncated         bool         `json:"truncated"`
+	DroppedEventCount uint64       `json:"droppedEventCount"`
+}
+
+// TraceConfig configures execution trace recording.
+type TraceConfig struct {
+	Enabled               bool   `json:"enabled"`
+	MaxEvents             uint32 `json:"maxEvents,omitempty"`
+	MaxBytes              uint64 `json:"maxBytes,omitempty"`
+	IncludeArguments      bool   `json:"includeArguments,omitempty"`
+	IncludeReturnValues   bool   `json:"includeReturnValues,omitempty"`
+	IncludeInternalCalls  bool   `json:"includeInternalCalls,omitempty"`
+	IncludeSourceLocation *bool  `json:"includeSourceLocation,omitempty"`
+	NativeCallsOnly       bool   `json:"nativeCallsOnly,omitempty"`
+	MaxValueDepth         uint32 `json:"maxValueDepth,omitempty"`
+	MaxStringLength       uint32 `json:"maxStringLength,omitempty"`
+	MaxCollectionItems    uint32 `json:"maxCollectionItems,omitempty"`
+}
+
+// FunctionDependency describes a resolved function dependency from static analysis.
+type FunctionDependency struct {
+	Name        string            `json:"name"`
+	Library     string            `json:"library"`
+	Native      bool              `json:"native"`
+	HostNative  bool              `json:"hostNative"`
+	Constructor bool              `json:"constructor"`
+	Static      bool              `json:"static"`
+	Direct      bool              `json:"direct"`
+	CallSites   uint32            `json:"callSites"`
+	Locations   []StructuredRange `json:"locations"`
+}
+
+// DependencyReport holds static dependency and call-graph analysis results.
+type DependencyReport struct {
+	ImportedLibraries      []string             `json:"importedLibraries"`
+	Libraries              []string             `json:"libraries"`
+	UnusedImports          []string             `json:"unusedImports"`
+	Classes                []string             `json:"classes"`
+	Functions              []FunctionDependency `json:"functions"`
+	DirectDependencies     []string             `json:"directDependencies"`
+	TransitiveDependencies []string             `json:"transitiveDependencies"`
+	UnreachableFunctions   []string             `json:"unreachableFunctions"`
+	UnresolvedDependencies []string             `json:"unresolvedDependencies"`
+	DynamicCalls           []string             `json:"dynamicCalls"`
+	Complete               bool                 `json:"complete"`
+}
+
+// FunctionCapability describes capabilities required by a native function.
+type FunctionCapability struct {
+	Name         string   `json:"name"`
+	Capabilities []string `json:"capabilities"`
+	Unknown      bool     `json:"unknown"`
+}
+
+// CapabilityManifest lists capabilities required by a script.
+type CapabilityManifest struct {
+	RequiredCapabilities []string             `json:"requiredCapabilities"`
+	UnknownCapabilities  []string             `json:"unknownCapabilities"`
+	Complete             bool                 `json:"complete"`
+	Functions            []FunctionCapability `json:"functions"`
+}
+
+// SideEffectDetail describes side effects attributed to a native function.
+type SideEffectDetail struct {
+	Function  string            `json:"function"`
+	Effects   []string          `json:"effects"`
+	Locations []StructuredRange `json:"locations"`
+}
+
+// SideEffectReport summarizes static side effects propagated across the call graph.
+type SideEffectReport struct {
+	Effects             []string           `json:"effects"`
+	ReadsData           bool               `json:"readsData"`
+	WritesData          bool               `json:"writesData"`
+	DeletesData         bool               `json:"deletesData"`
+	ReadsFile           bool               `json:"readsFile"`
+	WritesFile          bool               `json:"writesFile"`
+	MakesNetworkRequest bool               `json:"makesNetworkRequest"`
+	SendsMessage        bool               `json:"sendsMessage"`
+	HasExternalCall     bool               `json:"hasExternalCall"`
+	IsTimeDependent     bool               `json:"isTimeDependent"`
+	IsRandom            bool               `json:"isRandom"`
+	HasUnknownEffects   bool               `json:"hasUnknownEffects"`
+	Complete            bool               `json:"complete"`
+	Details             []SideEffectDetail `json:"details"`
+}
+
+// CapabilityPolicy configures runtime capability enforcement.
+type CapabilityPolicy struct {
+	Enabled             bool     `json:"enabled"`
+	Strict              bool     `json:"strict,omitempty"`
+	AllowedCapabilities []string `json:"allowedCapabilities,omitempty"`
+}
+
+// DryRunCall describes a single call observed during a dry run.
+type DryRunCall struct {
+	Function   string `json:"function"`
+	Mocked     bool   `json:"mocked"`
+	DurationUs uint64 `json:"durationUs,omitempty"`
+}
+
+// DryRunOptions configures a strict dry-run execution.
+type DryRunOptions struct {
+	Strict       *bool          `json:"strict,omitempty"`
+	IncludeTrace *bool          `json:"includeTrace,omitempty"`
+	Mocks        map[string]any `json:"mocks,omitempty"`
+}
+
+// DryRunReport holds the structured output of DryRun.
+type DryRunReport struct {
+	Success         bool                   `json:"success"`
+	Mode            string                 `json:"mode"`
+	Simulated       bool                   `json:"simulated"`
+	Calls           []DryRunCall           `json:"calls"`
+	ExecutionReport ExecutionReport        `json:"executionReport"`
+	ExecutionTrace  ExecutionTrace         `json:"executionTrace"`
+	Diagnostics     []StructuredDiagnostic `json:"diagnostics"`
+}
+
+func (c *Compiler) SetTraceConfig(cfg TraceConfig) error {
+	b, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	cJSON := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cJSON))
+	C.al_compiler_set_trace_config_json(c.ptr, cJSON)
+	return nil
+}
+
+func (c *Compiler) GetExecutionTrace() (ExecutionTrace, error) {
+	raw := takeCString(C.al_compiler_get_execution_trace_json(c.ptr))
+	var out ExecutionTrace
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetExecutionTraceJSON() string {
+	return takeCString(C.al_compiler_get_execution_trace_json(c.ptr))
+}
+
+func (c *Compiler) ClearExecutionTrace() {
+	C.al_compiler_clear_execution_trace(c.ptr)
+}
+
+func (c *Compiler) RegisterNativeMetadata(meta map[string]any) error {
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return err
+	}
+	cJSON := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cJSON))
+	if msg := takeCString(C.al_compiler_register_native_metadata_json(c.ptr, cJSON)); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (c *Compiler) ClearNativeMetadata() {
+	C.al_compiler_clear_native_metadata(c.ptr)
+}
+
+func (c *Compiler) SetCapabilityPolicy(policy CapabilityPolicy) error {
+	b, err := json.Marshal(policy)
+	if err != nil {
+		return err
+	}
+	cJSON := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cJSON))
+	if msg := takeCString(C.al_compiler_set_capability_policy_json(c.ptr, cJSON)); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (c *Compiler) AllowCapability(cap string) {
+	cCap := C.CString(cap)
+	defer C.free(unsafe.Pointer(cCap))
+	C.al_compiler_allow_capability(c.ptr, cCap)
+}
+
+func (c *Compiler) ClearCapabilityPolicy() {
+	C.al_compiler_clear_capability_policy(c.ptr)
+}
+
+func (c *Compiler) GetDependencies(analysisID uint64) (DependencyReport, error) {
+	raw := takeCString(C.al_compiler_get_dependencies_json(c.ptr, C.uint64_t(analysisID)))
+	var out DependencyReport
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetRequiredCapabilities(analysisID uint64) (CapabilityManifest, error) {
+	raw := takeCString(C.al_compiler_get_required_capabilities_json(c.ptr, C.uint64_t(analysisID)))
+	var out CapabilityManifest
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetSideEffects(analysisID uint64) (SideEffectReport, error) {
+	raw := takeCString(C.al_compiler_get_side_effects_json(c.ptr, C.uint64_t(analysisID)))
+	var out SideEffectReport
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) DisposeAnalysisByID(analysisID uint64) {
+	C.al_compiler_dispose_analysis_by_id(c.ptr, C.uint64_t(analysisID))
+}
+
+func (c *Compiler) SetNativeMock(name string, value any) error {
+	b, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	cName := C.CString(name)
+	cVal := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cName))
+	defer C.free(unsafe.Pointer(cVal))
+	if msg := takeCString(C.al_compiler_set_native_mock_json(c.ptr, cName, cVal)); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (c *Compiler) ClearNativeMocks() {
+	C.al_compiler_clear_native_mocks(c.ptr)
+}
+
+func (c *Compiler) DryRun(path, code string, opts *DryRunOptions) (DryRunReport, error) {
+	rawOpts := "{}"
+	if opts != nil {
+		b, err := json.Marshal(opts)
+		if err != nil {
+			return DryRunReport{}, err
+		}
+		rawOpts = string(b)
+	}
+	cPath := C.CString(path)
+	cCode := C.CString(code)
+	cOpts := C.CString(rawOpts)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cCode))
+	defer C.free(unsafe.Pointer(cOpts))
+
+	ptr := c.enter()
+	if ptr == nil {
+		return DryRunReport{}, errors.New("the compiler is closed")
+	}
+	defer c.leave()
+
+	raw := takeCString(C.al_compiler_dry_run_json(ptr, cPath, cCode, cOpts))
+	var out DryRunReport
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) ExportApiSchema(opts *ApiSchemaOptions) (string, error) {
+	var rawOpts string
+	if opts != nil {
+		b, err := json.Marshal(opts)
+		if err != nil {
+			return "", err
+		}
+		rawOpts = string(b)
+	} else {
+		rawOpts = "{}"
+	}
+	cOpts := C.CString(rawOpts)
+	defer C.free(unsafe.Pointer(cOpts))
+	return takeCString(C.al_compiler_export_api_schema_json(c.ptr, cOpts)), nil
+}
+
+func (c *Compiler) ExportApiMarkdown(opts *ApiSchemaOptions) (string, error) {
+	var rawOpts string
+	if opts != nil {
+		b, err := json.Marshal(opts)
+		if err != nil {
+			return "", err
+		}
+		rawOpts = string(b)
+	} else {
+		rawOpts = "{}"
+	}
+	cOpts := C.CString(rawOpts)
+	defer C.free(unsafe.Pointer(cOpts))
+	return takeCString(C.al_compiler_export_api_markdown(c.ptr, cOpts)), nil
+}
+
+func (c *Compiler) ExportCompactSchema(opts *ApiSchemaOptions) (string, error) {
+	var rawOpts string
+	if opts != nil {
+		b, err := json.Marshal(opts)
+		if err != nil {
+			return "", err
+		}
+		rawOpts = string(b)
+	} else {
+		rawOpts = "{}"
+	}
+	cOpts := C.CString(rawOpts)
+	defer C.free(unsafe.Pointer(cOpts))
+	return takeCString(C.al_compiler_export_compact_schema(c.ptr, cOpts)), nil
+}
+
+func (c *Compiler) GetStructuredDiagnostics() ([]StructuredDiagnostic, error) {
+	raw := takeCString(C.al_compiler_get_structured_diagnostics_json(c.ptr))
+	var out []StructuredDiagnostic
+	err := json.Unmarshal([]byte(raw), &out)
+	return out, err
+}
+
+func (c *Compiler) GetStructuredDiagnosticsJSON() string {
+	return takeCString(C.al_compiler_get_structured_diagnostics_json(c.ptr))
+}
+
+// FormatOptions configures source code formatting.
+type FormatOptions struct {
+	IndentSize   uint32 `json:"indentSize,omitempty"`
+	UseTabs      bool   `json:"useTabs,omitempty"`
+	LineWidth    uint32 `json:"lineWidth,omitempty"`
+	Newline      string `json:"newline,omitempty"`
+	FinalNewline *bool  `json:"finalNewline,omitempty"`
+}
+
+// Format formats AutoLang source code deterministically.
+func Format(source string, opts *FormatOptions) string {
+	if err := ensureWindowsDLLLoaded(); err != nil {
+		return source
+	}
+	rawOpts := "{}"
+	if opts != nil {
+		if b, err := json.Marshal(opts); err == nil {
+			rawOpts = string(b)
+		}
+	}
+	cSrc := C.CString(source)
+	cOpts := C.CString(rawOpts)
+	defer C.free(unsafe.Pointer(cSrc))
+	defer C.free(unsafe.Pointer(cOpts))
+	return takeCString(C.al_format_source(cSrc, cOpts))
+}
+
+// FormatRange formats a 1-based inclusive line range within AutoLang source code.
+func FormatRange(source string, startLine, endLine uint32, opts *FormatOptions) string {
+	if err := ensureWindowsDLLLoaded(); err != nil {
+		return source
+	}
+	rawOpts := "{}"
+	if opts != nil {
+		if b, err := json.Marshal(opts); err == nil {
+			rawOpts = string(b)
+		}
+	}
+	cSrc := C.CString(source)
+	cOpts := C.CString(rawOpts)
+	defer C.free(unsafe.Pointer(cSrc))
+	defer C.free(unsafe.Pointer(cOpts))
+	return takeCString(C.al_format_range(cSrc, C.uint32_t(startLine), C.uint32_t(endLine), cOpts))
+}
+
+// LintJSON runs static lint rules on source and returns machine-readable JSON.
+func (c *Compiler) LintJSON(path, source string) string {
+	cPath := C.CString(path)
+	cSrc := C.CString(source)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cSrc))
+	return takeCString(C.al_compiler_lint_json(c.ptr, cPath, cSrc))
+}
+
+// GetCodeActionsJSON returns structured quick fixes and formatting actions as JSON.
+func (c *Compiler) GetCodeActionsJSON(path, source string, startLine, endLine uint32) string {
+	cPath := C.CString(path)
+	cSrc := C.CString(source)
+	defer C.free(unsafe.Pointer(cPath))
+	defer C.free(unsafe.Pointer(cSrc))
+	return takeCString(C.al_compiler_get_code_actions_json(c.ptr, cPath, cSrc, C.uint32_t(startLine), C.uint32_t(endLine)))
 }

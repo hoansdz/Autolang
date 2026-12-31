@@ -154,9 +154,25 @@ class ANotifier {
 	template <typename T> inline void throwException(T message) {
 		callFrame->exception = createException(message);
 		callFrame->exception->retain();
+		if (vm && vm->terminationErrorCode == ErrorCode::None) {
+			const bool inHostNative = callFrame && callFrame->func &&
+			                          (callFrame->func->functionFlags & FunctionFlags::FUNC_IS_HOST_NATIVE);
+			vm->terminationErrorCode = inHostNative ? ErrorCode::NativeError : ErrorCode::RuntimeError;
+		}
+	}
+	template <typename T> inline void throwException(ErrorCode code, T message) {
+		if (vm && code != ErrorCode::None) {
+			vm->terminationErrorCode = code;
+		}
+		callFrame->exception = createException(message);
+		callFrame->exception->retain();
 	}
 	template <typename T> inline void throwFatalException(T message) {
 		throwException(message);
+		vm->isFatalException = true;
+	}
+	template <typename T> inline void throwFatalException(ErrorCode code, T message) {
+		throwException(code, message);
 		vm->isFatalException = true;
 	}
 	template <typename... Args>
@@ -254,6 +270,17 @@ class ANotifier {
 		return ss.str();
 	}
 	inline void throwMemoryLimitExceeded(int64_t projectedMemory = 0) {
+		if (vm && vm->isCancellationRequested()) {
+			vm->stopWithReason(TerminationReason::Cancelled, ErrorCode::Cancelled,
+			                   "Execution cancelled");
+			return;
+		}
+		if (vm && terminationReasonPriority(TerminationReason::MemoryLimitExceeded) >=
+		              terminationReasonPriority(vm->terminationReason)) {
+			vm->terminationReason = TerminationReason::MemoryLimitExceeded;
+			vm->terminationErrorCode = ErrorCode::MemoryLimitExceeded;
+			vm->terminationLimit = getMaxManagedMemory();
+		}
 		int64_t current = projectedMemory > 0
 		                      ? static_cast<int64_t>(projectedMemory)
 		                      : getCurrentManagedMemory();
@@ -261,7 +288,7 @@ class ANotifier {
 		    "Memory limit exceeded: " + formatMemorySize(current) +
 		    " used (max limit: " + formatMemorySize(getMaxManagedMemory()) +
 		    ")";
-		throwFatalException(msg);
+		throwFatalException(ErrorCode::MemoryLimitExceeded, msg);
 	}
 	inline void release(AObject *obj) { vm->data.manager.release(obj); }
 	ANotifier(AVM *vm) : vm(vm) {}

@@ -188,7 +188,8 @@ AObject *get_index(NativeFuncInData) {
         return nullptr;
     }
     if (index >= j_ptr->size()) {
-        notifier.throwException("JSON Array index out of bounds");
+        notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds,
+                                "JSON Array index out of bounds");
         return nullptr;
     }
 
@@ -715,7 +716,8 @@ AObject *remove_at(NativeFuncInData) {
     }
     
     if (index >= j_ptr->size()) {
-        notifier.throwException("JSON Array index out of bounds");
+        notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds,
+                                "JSON Array index out of bounds");
         return nullptr;
     }
 

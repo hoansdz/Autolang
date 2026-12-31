@@ -542,6 +542,13 @@ void loadConstructorBody(in_func, size_t &i, uint32_t firstLine,
 		// param->id = j;
 		// }
 		func->native = native;
+		if (!(context.mode && (context.mode->flags & LibraryFlags::IS_STANDARD_LIB))) {
+			func->functionFlags |= FunctionFlags::FUNC_IS_HOST_NATIVE;
+		}
+		if (!name.empty()) {
+			func->nativeNameStringOffset =
+			    compile.stringArena.push_back(std::string(name));
+		}
 	} else {
 		// Add to scope
 		auto &scope = funcInfo->scopes.back();

@@ -15,6 +15,61 @@ static LexerError errorAt(Context &context, uint32_t at, std::string msg,
 }
 
 
+static inline bool isIntegerSuffixChar(char c) {
+	return c == 'l' || c == 'L' || c == 'u' || c == 'U';
+}
+
+static inline void rejectTrailingIdentAfterNumber(Context &context, uint32_t i) {
+	if (!isEndOfLine(context, i) &&
+	    (std::isalnum(static_cast<unsigned char>(context.line[i])) ||
+	     context.line[i] == '_')) {
+		throw errorAt(
+		    context, i,
+		    std::string("Unexpected character '") + context.line[i] +
+		        "' after numeric literal: " +
+		        std::string(context.line + context.pos, i - context.pos) +
+		        context.line[i],
+		    "Separate number from identifier with space or operator");
+	}
+}
+
+template <typename DigitPred>
+static bool scanRadixLiteral(Context &context, uint32_t &i, DigitPred isDigit,
+                             const char *expectedError, bool &hasUnderscore) {
+	++i;
+	bool hasDigits = false;
+	for (; !isEndOfLine(context, i); ++i) {
+		char c = context.line[i];
+		if (isDigit(c)) {
+			hasDigits = true;
+		} else if (c == '_') {
+			hasUnderscore = true;
+		} else {
+			break;
+		}
+	}
+	if (!hasDigits) {
+		throw errorAt(context, context.pos, expectedError);
+	}
+	if (!isEndOfLine(context, i)) {
+		if (isIntegerSuffixChar(context.line[i])) {
+			++i;
+			if (!isEndOfLine(context, i) && isIntegerSuffixChar(context.line[i])) {
+				++i;
+			}
+		}
+		rejectTrailingIdentAfterNumber(context, i);
+	}
+	return true;
+}
+
+static inline void emitClosingInterpolationParen(Context &context, uint32_t i) {
+	uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
+	uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
+	context.tokens.emplace_back(context.linePos, endQuoteCol, context.linePos,
+	                            endQuoteEndCol, TokenType::RPAREN);
+}
+
 std::string loadNumber(Context &context, uint32_t &i) {
 	bool hasDot = false;
 	bool hasUnderscore = false;
@@ -23,178 +78,27 @@ std::string loadNumber(Context &context, uint32_t &i) {
 	if (context.line[context.pos] == '0' && !isEndOfLine(context, i)) {
 		switch (context.line[i]) {
 			case 'x':
-			case 'X': {
-				++i;
-				bool hasDigits = false;
-				for (; !isEndOfLine(context, i); ++i) {
-					char c = context.line[i];
-					switch (c) {
-						case '0': case '1': case '2': case '3': case '4':
-						case '5': case '6': case '7': case '8': case '9':
-						case 'a': case 'b': case 'c': case 'd': case 'e': case 'f':
-						case 'A': case 'B': case 'C': case 'D': case 'E': case 'F':
-							hasDigits = true;
-							continue;
-						case '_':
-							hasUnderscore = true;
-							continue;
-						default:
-							break;
-					}
-					break;
-				}
-				if (!hasDigits) {
-					throw errorAt(context, context.pos, "Expected hex digit after 0x");
-				}
-				if (!isEndOfLine(context, i)) {
-					switch (context.line[i]) {
-						case 'l':
-						case 'L':
-						case 'u':
-						case 'U': {
-							++i;
-							if (!isEndOfLine(context, i)) {
-								switch (context.line[i]) {
-									case 'l':
-									case 'L':
-									case 'u':
-									case 'U':
-										++i;
-										break;
-									default:
-										break;
-								}
-							}
-							break;
-						}
-						default:
-							break;
-					}
-					if (!isEndOfLine(context, i) && (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-						throw errorAt(
-						    context, i,
-						    std::string("Unexpected character '") + context.line[i] +
-						        "' after numeric literal: " +
-						        std::string(context.line + context.pos, i - context.pos) +
-						        context.line[i] + "", "Separate number from identifier with space or operator");
-					}
-				}
+			case 'X':
+				scanRadixLiteral(
+				    context, i,
+				    [](char c) {
+					    return (c >= '0' && c <= '9') ||
+					           (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+				    },
+				    "Expected hex digit after 0x", hasUnderscore);
 				goto ended;
-			}
 			case 'b':
-			case 'B': {
-				++i;
-				bool hasDigits = false;
-				for (; !isEndOfLine(context, i); ++i) {
-					char c = context.line[i];
-					switch (c) {
-						case '0':
-						case '1':
-							hasDigits = true;
-							continue;
-						case '_':
-							hasUnderscore = true;
-							continue;
-						default:
-							break;
-					}
-					break;
-				}
-				if (!hasDigits) {
-					throw errorAt(context, context.pos, "Expected binary digit after 0b");
-				}
-				if (!isEndOfLine(context, i)) {
-					switch (context.line[i]) {
-						case 'l':
-						case 'L':
-						case 'u':
-						case 'U': {
-							++i;
-							if (!isEndOfLine(context, i)) {
-								switch (context.line[i]) {
-									case 'l':
-									case 'L':
-									case 'u':
-									case 'U':
-										++i;
-										break;
-									default:
-										break;
-								}
-							}
-							break;
-						}
-						default:
-							break;
-					}
-					if (!isEndOfLine(context, i) && (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-						throw errorAt(
-						    context, i,
-						    std::string("Unexpected character '") + context.line[i] +
-						        "' after numeric literal: " +
-						        std::string(context.line + context.pos, i - context.pos) +
-						        context.line[i] + "", "Separate number from identifier with space or operator");
-					}
-				}
+			case 'B':
+				scanRadixLiteral(
+				    context, i, [](char c) { return c == '0' || c == '1'; },
+				    "Expected binary digit after 0b", hasUnderscore);
 				goto ended;
-			}
 			case 'o':
-			case 'O': {
-				++i;
-				bool hasDigits = false;
-				for (; !isEndOfLine(context, i); ++i) {
-					char c = context.line[i];
-					switch (c) {
-						case '0': case '1': case '2': case '3':
-						case '4': case '5': case '6': case '7':
-							hasDigits = true;
-							continue;
-						case '_':
-							hasUnderscore = true;
-							continue;
-						default:
-							break;
-					}
-					break;
-				}
-				if (!hasDigits) {
-					throw errorAt(context, context.pos, "Expected octal digit after 0o");
-				}
-				if (!isEndOfLine(context, i)) {
-					switch (context.line[i]) {
-						case 'l':
-						case 'L':
-						case 'u':
-						case 'U': {
-							++i;
-							if (!isEndOfLine(context, i)) {
-								switch (context.line[i]) {
-									case 'l':
-									case 'L':
-									case 'u':
-									case 'U':
-										++i;
-										break;
-									default:
-										break;
-								}
-							}
-							break;
-						}
-						default:
-							break;
-					}
-					if (!isEndOfLine(context, i) && (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-						throw errorAt(
-						    context, i,
-						    std::string("Unexpected character '") + context.line[i] +
-						        "' after numeric literal: " +
-						        std::string(context.line + context.pos, i - context.pos) +
-						        context.line[i] + "", "Separate number from identifier with space or operator");
-					}
-				}
+			case 'O':
+				scanRadixLiteral(
+				    context, i, [](char c) { return c >= '0' && c <= '7'; },
+				    "Expected octal digit after 0o", hasUnderscore);
 				goto ended;
-			}
 			default:
 				break;
 		}
@@ -308,15 +212,7 @@ std::string loadNumber(Context &context, uint32_t &i) {
 			case 'd':
 			case 'D': {
 				++i;
-				if (!isEndOfLine(context, i) &&
-				    (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-					throw errorAt(
-					    context, i,
-					    std::string("Unexpected character '") + context.line[i] +
-					        "' after numeric literal: " +
-					        std::string(context.line + context.pos, i - context.pos) +
-					        context.line[i] + "", "Separate number from identifier with space or operator");
-				}
+				rejectTrailingIdentAfterNumber(context, i);
 				goto ended;
 			}
 			case 'l':
@@ -324,38 +220,14 @@ std::string loadNumber(Context &context, uint32_t &i) {
 			case 'u':
 			case 'U': {
 				++i;
-				if (!isEndOfLine(context, i)) {
-					switch (context.line[i]) {
-						case 'l':
-						case 'L':
-						case 'u':
-						case 'U': {
-							++i;
-							if (!isEndOfLine(context, i)) {
-								switch (context.line[i]) {
-									case 'l':
-									case 'L':
-										++i;
-										break;
-									default:
-										break;
-								}
-							}
-							break;
-						}
-						default:
-							break;
+				if (!isEndOfLine(context, i) && isIntegerSuffixChar(context.line[i])) {
+					++i;
+					if (!isEndOfLine(context, i) &&
+					    (context.line[i] == 'l' || context.line[i] == 'L')) {
+						++i;
 					}
 				}
-				if (!isEndOfLine(context, i) &&
-				    (std::isalnum(static_cast<unsigned char>(context.line[i])) || context.line[i] == '_')) {
-					throw errorAt(
-					    context, i,
-					    std::string("Unexpected character '") + context.line[i] +
-					        "' after numeric literal: " +
-					        std::string(context.line + context.pos, i - context.pos) +
-					        context.line[i] + "", "Separate number from identifier with space or operator");
-				}
+				rejectTrailingIdentAfterNumber(context, i);
 				goto ended;
 			}
 			default: {
@@ -458,11 +330,7 @@ back:;
 							if constexpr (!isRawString) {
 								++i;
 								if constexpr (addLParen) {
-									uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
-									uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
-									context.tokens.emplace_back(
-									    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
-									    TokenType::RPAREN);
+									emitClosingInterpolationParen(context, i);
 								}
 								return;
 							} else {
@@ -471,11 +339,7 @@ back:;
 								    context.line[i + 2] == '\"') {
 									i += 3;
 									if constexpr (addLParen) {
-										uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
-										uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
-										context.tokens.emplace_back(
-										    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
-										    TokenType::RPAREN);
+										emitClosingInterpolationParen(context, i);
 									}
 									return;
 								}
@@ -484,11 +348,7 @@ back:;
 						context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
 						loadQuote<false, isChar, isRawString>(context, i, openQuoteLine, openQuoteCol);
 						if constexpr (addLParen) {
-							uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
-							uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
-							context.tokens.emplace_back(
-							    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
-							    TokenType::RPAREN);
+							emitClosingInterpolationParen(context, i);
 						}
 						return;
 					}
@@ -521,11 +381,7 @@ back:;
 						if (context.line[i] == quote) {
 							++i;
 							if constexpr (addLParen) {
-								uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
-								uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
-								context.tokens.emplace_back(
-								    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
-								    TokenType::RPAREN);
+								emitClosingInterpolationParen(context, i);
 							}
 							return;
 						}
@@ -536,11 +392,7 @@ back:;
 						    context.line[i + 2] == '\"') {
 							i += 3;
 							if constexpr (addLParen) {
-								uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
-								uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
-								context.tokens.emplace_back(
-								    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
-								    TokenType::RPAREN);
+								emitClosingInterpolationParen(context, i);
 							}
 							return;
 						}
@@ -549,11 +401,7 @@ back:;
 					context.tokens.emplace_back(linePos, 0, linePos, 0, TokenType::PLUS);
 					loadQuote<false, isChar, isRawString>(context, i, openQuoteLine, openQuoteCol);
 					if constexpr (addLParen) {
-						uint32_t endQuoteEndCol = byteOffsetToCol(context.line, i);
-						uint32_t endQuoteCol = endQuoteEndCol > 1 ? (endQuoteEndCol - 1) : 1;
-						context.tokens.emplace_back(
-						    context.linePos, endQuoteCol, context.linePos, endQuoteEndCol,
-						    TokenType::RPAREN);
+						emitClosingInterpolationParen(context, i);
 					}
 					return;
 				}

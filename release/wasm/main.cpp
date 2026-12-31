@@ -6,7 +6,14 @@
 #include "shared/ANativeFunctionData.hpp"
 #include "shared/JSFunction.hpp"
 #include <Autolang.hpp>
+#include "frontend/reflection/ApiSchemaExporter.hpp"
+#include "tooling/CodeActions.hpp"
+#include "tooling/Formatter.hpp"
+#include "tooling/Linter.hpp"
 #include "frontend/reflection/LanguageIntelligenceJson.hpp"
+#include "frontend/reflection/StructuredDiagnostics.hpp"
+#include "shared/ProgramJson.hpp"
+#include "shared/RuntimeIntelligenceJson.hpp"
 #include <cstdio>
 #include <emscripten/bind.h>
 #include <emscripten/emscripten.h>
@@ -100,119 +107,25 @@ static Autolang::ACompilerConfig parseCompilerConfig(const nlohmann::json &j) {
 	return cfg;
 }
 
+// Serializer helpers delegated to Autolang::LIJson (single source of truth).
 static nlohmann::json typeMetaToJson(const Autolang::TypeMeta &t) {
-	nlohmann::json j;
-	j["name"] = t.name;
-	j["nullable"] = t.nullable;
-	j["isGeneric"] = t.isGeneric;
-	if (t.classId.has_value()) {
-		j["classId"] = *t.classId;
-	} else {
-		j["classId"] = nullptr;
-	}
-	nlohmann::json inputs = nlohmann::json::array();
-	for (const auto &in : t.inputs) {
-		inputs.push_back(typeMetaToJson(in));
-	}
-	j["inputs"] = inputs;
-	return j;
+	return Autolang::LIJson::typeMetaToJson(t);
 }
 
 static nlohmann::json varMetaToJson(const Autolang::VarMeta &v) {
-	nlohmann::json j;
-	j["name"] = v.name;
-	j["type"] = typeMetaToJson(v.type);
-	j["isStatic"] = v.isStatic;
-	j["isVal"] = v.isVal;
-	j["isLateinit"] = v.isLateinit;
-	j["hasDefault"] = v.hasDefault;
-	return j;
-}
-
-static nlohmann::json genericMetaToJson(const Autolang::GenericMeta &g) {
-	nlohmann::json j;
-	j["name"] = g.name;
-	j["mustBeExtends"] = g.mustBeExtends;
-	if (g.extendClassId.has_value()) {
-		j["extendClassId"] = *g.extendClassId;
-	} else {
-		j["extendClassId"] = nullptr;
-	}
-	return j;
+	return Autolang::LIJson::varMetaToJson(v);
 }
 
 static nlohmann::json functionMetaToJson(const Autolang::FunctionMeta &f) {
-	nlohmann::json j;
-	j["id"] = f.id;
-	j["name"] = f.name;
-	j["library"] = f.library;
-	if (f.ownerClassId.has_value()) {
-		j["ownerClassId"] = *f.ownerClassId;
-	} else {
-		j["ownerClassId"] = nullptr;
-	}
-	j["isStatic"] = f.isStatic;
-	j["hasTrailingClosure"] = f.hasTrailingClosure;
-	j["isInfix"] = f.isInfix;
-	j["infixPrecedence"] = f.infixPrecedence;
-	j["description"] = f.description;
-	j["returnType"] = typeMetaToJson(f.returnType);
-	nlohmann::json params = nlohmann::json::array();
-	for (const auto &p : f.params) {
-		params.push_back(varMetaToJson(p));
-	}
-	j["params"] = params;
-	nlohmann::json generics = nlohmann::json::array();
-	for (const auto &g : f.generics) {
-		generics.push_back(genericMetaToJson(g));
-	}
-	j["generics"] = generics;
-	return j;
+	return Autolang::LIJson::functionMetaToJson(f);
 }
 
 static nlohmann::json classMetaToJson(const Autolang::ClassMeta &c) {
-	nlohmann::json j;
-	j["classId"] = c.classId;
-	j["name"] = c.name;
-	j["library"] = c.library;
-	j["description"] = c.description;
-	nlohmann::json generics = nlohmann::json::array();
-	for (const auto &g : c.generics) {
-		generics.push_back(genericMetaToJson(g));
-	}
-	j["generics"] = generics;
-	nlohmann::json props = nlohmann::json::array();
-	for (const auto &p : c.properties) {
-		props.push_back(varMetaToJson(p));
-	}
-	j["properties"] = props;
-	nlohmann::json funcs = nlohmann::json::object();
-	for (const auto &[name, overloads] : c.functions) {
-		nlohmann::json arr = nlohmann::json::array();
-		for (const auto &f : overloads) {
-			arr.push_back(functionMetaToJson(f));
-		}
-		funcs[name] = arr;
-	}
-	j["functions"] = funcs;
-	j["enumEntries"] = c.enumEntries;
-	return j;
+	return Autolang::LIJson::classMetaToJson(c);
 }
 
 static nlohmann::json diagnosticToJson(const Autolang::Diagnostic &d) {
-	nlohmann::json j;
-	j["file"] = d.file;
-	j["line"] = d.line;
-	j["col"] = d.col;
-	j["endLine"] = d.endLine;
-	j["endCol"] = d.endCol;
-	j["code"] = d.code;
-	j["message"] = d.message;
-	j["severity"] = d.severity;
-	j["suggestions"] = d.suggestions;
-	j["expectedType"] = d.expectedType;
-	j["actualType"] = d.actualType;
-	return j;
+	return Autolang::LIJson::diagnosticToJson(d);
 }
 
 class CompilerWrapper {
@@ -228,23 +141,24 @@ class CompilerWrapper {
 #endif
 
 	CompilerWrapper(std::string configJson = "{}")
-	    : compiler([&]() {
-			nlohmann::json j;
+	    : CompilerWrapper(parseConfigJsonSafe(configJson)) {}
+
+  private:
+	static nlohmann::json parseConfigJsonSafe(const std::string &configJson) {
+		nlohmann::json j = nlohmann::json::object();
+		if (!configJson.empty()) {
 			try {
-				if (!configJson.empty()) {
-					j = nlohmann::json::parse(configJson);
-				}
+				j = nlohmann::json::parse(configJson);
 			} catch (...) {}
-			return parseCompilerConfig(j);
-		}()) {
+		}
+		return j;
+	}
+
+  public:
+	explicit CompilerWrapper(const nlohmann::json &j)
+	    : compiler(parseCompilerConfig(j)) {
 		setvbuf(stderr, NULL, _IONBF, 0);
 		compiler.vm.hostContext = this;
-		nlohmann::json j;
-		try {
-			if (!configJson.empty()) {
-				j = nlohmann::json::parse(configJson);
-			}
-		} catch (...) {}
 
 		// 1. Resource Limits (Defaults: 32MB RAM, 1,000,000 opcodes)
 		uint32_t maxOpcodeCount = 1000000;
@@ -260,6 +174,15 @@ class CompilerWrapper {
 			}
 			if (limits.contains("executionTimeoutMs") && limits["executionTimeoutMs"].is_number()) {
 				executionTimeoutMs = limits["executionTimeoutMs"].get<uint32_t>();
+			}
+			if (limits.contains("collectDetailedMetrics") && limits["collectDetailedMetrics"].is_boolean()) {
+				compiler.setCollectDetailedMetrics(limits["collectDetailedMetrics"].get<bool>());
+			}
+			if (limits.contains("maxNativeCalls") ||
+			    limits.contains("nativeFunctionLimits") ||
+			    limits.contains("countStandardLibraryNativeCalls")) {
+				compiler.setNativeCallLimits(
+				    Autolang::RIJson::parseNativeCallLimitConfig(limits));
 			}
 		}
 #ifdef AUTOLANG_LIMIT_OPCODE
@@ -950,10 +873,7 @@ class CompilerWrapper {
 	}
 
 	void disposeAnalysis() {
-		if (compiler.lastAnalysis) {
-			compiler.lastAnalysis->dispose();
-			compiler.lastAnalysis.reset();
-		}
+		compiler.disposeAnalysis(0);
 	}
 
 	std::string getTypeAtPositionJson(std::string file, uint32_t line, uint32_t col) {
@@ -994,6 +914,1136 @@ class CompilerWrapper {
 
 	std::string getSignatureHelpJson(std::string file, uint32_t line, uint32_t col) {
 		return Autolang::LIJson::signatureHelpToJson(compiler.getSignatureHelp(file, line, col)).dump();
+	}
+
+	std::string getExecutionReportJson() {
+		return compiler.getExecutionReportJson();
+	}
+
+	void setCollectDetailedMetrics(bool enable) {
+		compiler.setCollectDetailedMetrics(enable);
+	}
+
+	bool getCollectDetailedMetrics() {
+		return compiler.getCollectDetailedMetrics();
+	}
+
+	void setMaxNativeCalls(double limit) {
+		if (limit < 0) {
+			compiler.setMaxNativeCalls(std::nullopt);
+		} else {
+			compiler.setMaxNativeCalls(static_cast<uint64_t>(limit));
+		}
+	}
+
+	void clearMaxNativeCalls() {
+		compiler.setMaxNativeCalls(std::nullopt);
+	}
+
+	void setNativeFunctionLimit(std::string name, double limit) {
+		if (limit >= 0) {
+			compiler.setNativeFunctionLimit(name, static_cast<uint64_t>(limit));
+		}
+	}
+
+	void clearNativeCallLimits() {
+		compiler.clearNativeCallLimits();
+	}
+
+	std::string setNativeCallLimitsJson(std::string limitsJson) {
+		try {
+			auto j = limitsJson.empty() ? nlohmann::json::object() : nlohmann::json::parse(limitsJson);
+			compiler.setNativeCallLimits(Autolang::RIJson::parseNativeCallLimitConfig(j));
+			return "";
+		} catch (const std::exception &e) {
+			return e.what();
+		}
+	}
+
+	// Note: In single-threaded JS/WASM event loops, requestCancel() only takes
+	// effect at safe points (Asyncify/Promise boundaries or Web Worker + shared memory).
+	void requestCancel() {
+		compiler.requestCancel();
+	}
+
+	void resetCancel() {
+		compiler.resetCancel();
+	}
+
+	bool isCancelled() {
+		return compiler.isCancelled();
+	}
+
+	std::string exportApiSchemaJson(std::string optionsJson) {
+		try {
+			auto j = optionsJson.empty() ? nlohmann::json::object() : nlohmann::json::parse(optionsJson);
+			auto opts = Autolang::ApiSchemaExporter::parseOptionsJson(j);
+			return compiler.exportApiSchema(opts);
+		} catch (const std::exception &e) {
+			return nlohmann::json{{"error", e.what()}}.dump();
+		}
+	}
+
+	std::string exportApiMarkdown(std::string optionsJson) {
+		try {
+			auto j = optionsJson.empty() ? nlohmann::json::object() : nlohmann::json::parse(optionsJson);
+			auto opts = Autolang::ApiSchemaExporter::parseOptionsJson(j);
+			return compiler.exportApiMarkdown(opts);
+		} catch (...) {
+			return "";
+		}
+	}
+
+	std::string exportCompactSchema(std::string optionsJson) {
+		try {
+			auto j = optionsJson.empty() ? nlohmann::json::object() : nlohmann::json::parse(optionsJson);
+			auto opts = Autolang::ApiSchemaExporter::parseOptionsJson(j);
+			return compiler.exportCompactSchema(opts);
+		} catch (...) {
+			return "";
+		}
+	}
+
+	std::string getStructuredDiagnosticsJson() {
+		return compiler.getStructuredDiagnosticsJson();
+	}
+
+	// ---- AI DX: Execution Trace, Metadata, Capabilities, Analysis, Mocks & Dry Run ----
+	void setTraceConfigJson(std::string configJson) {
+		compiler.setTraceConfigJson(configJson);
+	}
+
+	std::string getExecutionTraceJson() {
+		return compiler.getExecutionTraceJson();
+	}
+
+	void clearExecutionTrace() {
+		compiler.clearExecutionTrace();
+	}
+
+	std::string registerNativeMetadataJson(std::string metadataJson) {
+		try {
+			compiler.registerNativeMetadataJson(metadataJson);
+			return "";
+		} catch (const std::exception &e) {
+			return e.what();
+		}
+	}
+
+	void clearNativeMetadata() {
+		compiler.clearNativeMetadata();
+	}
+
+	std::string setCapabilityPolicyJson(std::string policyJson) {
+		try {
+			compiler.setCapabilityPolicyJson(policyJson);
+			return "";
+		} catch (const std::exception &e) {
+			return e.what();
+		}
+	}
+
+	void allowCapability(std::string capability) {
+		compiler.allowCapability(capability);
+	}
+
+	void clearCapabilityPolicy() {
+		compiler.clearCapabilityPolicy();
+	}
+
+	std::string getDependenciesJson(double analysisId) {
+		return compiler.getDependenciesJson(static_cast<uint64_t>(analysisId));
+	}
+
+	std::string analyzeDependenciesJson(std::string path, std::string code) {
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		std::string out = compiler.analyzeDependenciesJson(path, code);
+		std::cerr.rdbuf(old);
+		return out;
+	}
+
+	std::string getRequiredCapabilitiesJson(double analysisId) {
+		return compiler.getRequiredCapabilitiesJson(static_cast<uint64_t>(analysisId));
+	}
+
+	std::string getSideEffectsJson(double analysisId) {
+		return compiler.getSideEffectsJson(static_cast<uint64_t>(analysisId));
+	}
+
+	void disposeAnalysisById(double analysisId) {
+		compiler.disposeAnalysis(static_cast<uint64_t>(analysisId));
+	}
+
+	std::string setNativeMockJson(std::string name, std::string valueJson) {
+		try {
+			compiler.setNativeMockJson(name, valueJson);
+			return "";
+		} catch (const std::exception &e) {
+			return e.what();
+		}
+	}
+
+	void clearNativeMocks() {
+		compiler.clearNativeMocks();
+	}
+
+	std::string dryRunJson(std::string path, std::string code, std::string optionsJson) {
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		try {
+			std::string out = compiler.dryRunJson(path, code, optionsJson);
+			std::cerr.rdbuf(old);
+			return out;
+		} catch (const std::exception &e) {
+			std::cerr.rdbuf(old);
+			return nlohmann::json{{"success", false}, {"mode", "dry_run"}, {"simulated", true}, {"error", e.what()}}.dump();
+		}
+	}
+
+	// ---- Developer Tooling: Formatter, Linter & Code Actions ----
+	static Autolang::Tooling::FormatOptions parseFormatOpts(const std::string &optionsJson) {
+		Autolang::Tooling::FormatOptions opts;
+		if (optionsJson.empty()) return opts;
+		try {
+			auto j = nlohmann::json::parse(optionsJson);
+			if (j.is_object()) {
+				if (j.contains("indentSize") && j["indentSize"].is_number_unsigned()) opts.indentSize = j["indentSize"].get<uint32_t>();
+				if (j.contains("useTabs") && j["useTabs"].is_boolean()) opts.useTabs = j["useTabs"].get<bool>();
+				if (j.contains("lineWidth") && j["lineWidth"].is_number_unsigned()) opts.lineWidth = j["lineWidth"].get<uint32_t>();
+				if (j.contains("newline") && j["newline"].is_string()) opts.newline = j["newline"].get<std::string>();
+				if (j.contains("finalNewline") && j["finalNewline"].is_boolean()) opts.finalNewline = j["finalNewline"].get<bool>();
+			}
+		} catch (...) {}
+		return opts;
+	}
+
+	std::string formatCode(std::string source, std::string optionsJson) {
+		return Autolang::Tooling::formatSource(source, parseFormatOpts(optionsJson)).formatted;
+	}
+
+	std::string formatCodeRange(std::string source, uint32_t startLine, uint32_t endLine, std::string optionsJson) {
+		return Autolang::Tooling::formatRange(source, startLine, endLine, parseFormatOpts(optionsJson)).formatted;
+	}
+
+	std::string lintJson(std::string path, std::string source) {
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		try {
+			std::string out = Autolang::Tooling::lintSourceJson(compiler, path, source);
+			std::cerr.rdbuf(old);
+			return out;
+		} catch (const std::exception &e) {
+			std::cerr.rdbuf(old);
+			return "[]";
+		} catch (...) {
+			std::cerr.rdbuf(old);
+			return "[]";
+		}
+	}
+
+	std::string lintAnalysisJson(double analysisId) {
+		try {
+			return Autolang::Tooling::lintAnalysisJson(compiler, static_cast<uint64_t>(analysisId));
+		} catch (...) {
+			return "[]";
+		}
+	}
+
+	std::string getCodeActionsJson(std::string path, std::string source, uint32_t startLine, uint32_t endLine) {
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		try {
+			std::string out = Autolang::Tooling::getCodeActionsJson(compiler, path, source, startLine, endLine);
+			std::cerr.rdbuf(old);
+			return out;
+		} catch (const std::exception &e) {
+			std::cerr.rdbuf(old);
+			return "[]";
+		} catch (...) {
+			std::cerr.rdbuf(old);
+			return "[]";
+		}
+	}
+
+	std::string getCodeActionsAnalysisJson(double analysisId, uint32_t startLine, uint32_t endLine) {
+		try {
+			return Autolang::Tooling::getCodeActionsAnalysisJson(
+			    compiler, static_cast<uint64_t>(analysisId), startLine, endLine);
+		} catch (...) {
+			return "[]";
+		}
+	}
+
+	// ---- Compiled Program Reuse, Typed Input/Output & Function Handles ----
+	std::map<uint32_t, std::shared_ptr<Autolang::ProgramHandle>> programs;
+	std::map<uint32_t, std::shared_ptr<Autolang::ProgramFunctionHandle>> programFunctions;
+	uint32_t nextProgHandle = 1;
+	uint32_t nextProgFnHandle = 1;
+
+	static std::string makeProgramErrorJson(const char *code, const std::string &msg) {
+		return nlohmann::json{
+		    {"success", false},
+		    {"valueKind", "void"},
+		    {"value", nullptr},
+		    {"output", ""},
+		    {"diagnostics", nlohmann::json::array()},
+		    {"executionTrace", nlohmann::json::object()},
+		    {"errorCode", code},
+		    {"errorMessage", msg},
+		    {"report", {{"success", false}, {"terminationReason", "internal_error"}, {"errorCode", code}, {"errorMessage", msg}}},
+		}.dump();
+	}
+
+	std::string compileProgramJson(std::string path, std::string source, std::string optionsJson) {
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
+		try {
+			Autolang::ProgramCompileOptions opts;
+			if (!optionsJson.empty()) {
+				opts = Autolang::ProgramJson::parseCompileOptions(nlohmann::json::parse(optionsJson));
+			}
+			auto prog = compiler.compileProgram(source, opts, path.empty() ? "main.atl" : path);
+			std::cerr.rdbuf(old);
+			if (!prog) {
+				return nlohmann::json{
+				    {"ok", false},
+				    {"handle", 0},
+				    {"diagnostics", nlohmann::json::parse(compiler.getStructuredDiagnosticsJson())},
+				}.dump();
+			}
+			uint32_t handle = nextProgHandle++;
+			auto intro = Autolang::ProgramJson::introspectionToJson(prog->introspect());
+			programs[handle] = std::move(prog);
+			return nlohmann::json{
+			    {"ok", true},
+			    {"handle", handle},
+			    {"introspection", std::move(intro)},
+			}.dump();
+		} catch (const std::exception &e) {
+			std::cerr.rdbuf(old);
+			return nlohmann::json{
+			    {"ok", false},
+			    {"handle", 0},
+			    {"error", e.what()},
+			    {"diagnostics", nlohmann::json::array()},
+			}.dump();
+		}
+	}
+
+	void disposeProgram(uint32_t handle) {
+		auto it = programs.find(handle);
+		if (it != programs.end()) {
+			if (it->second) it->second->dispose();
+			programs.erase(it);
+		}
+	}
+
+	bool isProgramValid(uint32_t handle) {
+		auto it = programs.find(handle);
+		return it != programs.end() && it->second && it->second->isValid();
+	}
+
+	std::string runProgramJson(uint32_t handle, std::string inputsJson, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return makeProgramErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			auto inputs = inputsJson.empty()
+			                  ? std::map<std::string, Autolang::RuntimeValue>{}
+			                  : Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(inputsJson));
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			auto res = it->second->run(inputs, opts);
+			return Autolang::ProgramJson::executionResultToJson(res).dump();
+		} catch (const std::exception &e) {
+			return makeProgramErrorJson("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	std::string callProgramJson(uint32_t handle, std::string funcName, std::string argsJson, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return makeProgramErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			auto args = argsJson.empty()
+			                ? std::vector<Autolang::RuntimeValue>{}
+			                : Autolang::ProgramJson::parseArgsArray(nlohmann::json::parse(argsJson));
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			auto res = it->second->call(funcName, args, opts);
+			return Autolang::ProgramJson::executionResultToJson(res).dump();
+		} catch (const std::exception &e) {
+			return makeProgramErrorJson("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	std::string callProgramNamedJson(uint32_t handle, std::string funcName, std::string namedArgsJson, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return makeProgramErrorJson("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			auto named = namedArgsJson.empty()
+			                 ? std::map<std::string, Autolang::RuntimeValue>{}
+			                 : Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(namedArgsJson));
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			auto res = it->second->callNamed(funcName, named, opts);
+			return Autolang::ProgramJson::executionResultToJson(res).dump();
+		} catch (const std::exception &e) {
+			return makeProgramErrorJson("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	std::string dryRunProgramJson(uint32_t handle, std::string inputsJson, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return nlohmann::json{{"success", false}, {"mode", "dry_run"}, {"simulated", true}, {"errorCode", "AL_PROGRAM_DISPOSED"}, {"errorMessage", "Compiled program has been disposed"}}.dump();
+		}
+		try {
+			auto inputs = inputsJson.empty()
+			                  ? std::map<std::string, Autolang::RuntimeValue>{}
+			                  : Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(inputsJson));
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramDryRunOptions{}
+			                : Autolang::ProgramJson::parseDryRunOptions(nlohmann::json::parse(optionsJson));
+			auto dr = it->second->dryRun(inputs, opts);
+			return Autolang::ProgramJson::dryRunResultToJson(dr).dump();
+		} catch (const std::exception &e) {
+			return nlohmann::json{{"success", false}, {"mode", "dry_run"}, {"simulated", true}, {"errorCode", "AL_INTERNAL_ERROR"}, {"errorMessage", e.what()}}.dump();
+		}
+	}
+
+	std::string introspectProgramJson(uint32_t handle) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) return "null";
+		return Autolang::ProgramJson::introspectionToJson(it->second->introspect()).dump();
+	}
+
+	std::string getProgramCountersJson(uint32_t handle) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) return "{}";
+		return Autolang::ProgramJson::countersToJson(it->second->getCounters()).dump();
+	}
+
+	std::string getProgramFunctionJson(uint32_t progHandle, std::string funcName, int32_t argCount) {
+		auto it = programs.find(progHandle);
+		if (it == programs.end() || !it->second) return "null";
+		std::optional<uint32_t> ac = (argCount >= 0) ? std::optional<uint32_t>(static_cast<uint32_t>(argCount)) : std::nullopt;
+		auto fn = it->second->getFunction(funcName, ac);
+		if (!fn) return "null";
+		uint32_t fh = nextProgFnHandle++;
+		auto info = Autolang::ProgramJson::functionInfoToJson(fn->getInfo());
+		programFunctions[fh] = std::move(fn);
+		return nlohmann::json{{"handle", fh}, {"info", std::move(info)}}.dump();
+	}
+
+	void disposeProgramFunction(uint32_t fnHandle) {
+		auto it = programFunctions.find(fnHandle);
+		if (it != programFunctions.end()) {
+			if (it->second) it->second->dispose();
+			programFunctions.erase(it);
+		}
+	}
+
+	bool isProgramFunctionValid(uint32_t fnHandle) {
+		auto it = programFunctions.find(fnHandle);
+		return it != programFunctions.end() && it->second && it->second->isValid();
+	}
+
+	std::string callProgramFunctionJson(uint32_t fnHandle, std::string argsJson, std::string optionsJson) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return makeProgramErrorJson("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			auto args = argsJson.empty()
+			                ? std::vector<Autolang::RuntimeValue>{}
+			                : Autolang::ProgramJson::parseArgsArray(nlohmann::json::parse(argsJson));
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			auto res = it->second->call(args, opts);
+			return Autolang::ProgramJson::executionResultToJson(res).dump();
+		} catch (const std::exception &e) {
+			return makeProgramErrorJson("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	std::string callProgramFunctionNamedJson(uint32_t fnHandle, std::string namedArgsJson, std::string optionsJson) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return makeProgramErrorJson("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			auto named = namedArgsJson.empty()
+			                 ? std::map<std::string, Autolang::RuntimeValue>{}
+			                 : Autolang::ProgramJson::parseInputsMap(nlohmann::json::parse(namedArgsJson));
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			auto res = it->second->callNamed(named, opts);
+			return Autolang::ProgramJson::executionResultToJson(res).dump();
+		} catch (const std::exception &e) {
+			return makeProgramErrorJson("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	// ---- Fast Value-Only & Batch Binary Transport (Protocol v1) ----
+	// Header layout (16 bytes, little-endian):
+	//   [0]    uint8_t  tag (0=void,1=null,2=int64,3=float64,4=bool,5=char,6=string,7=complexJson,8=error)
+	//   [1]    uint8_t  version (1)
+	//   [4..7] uint32_t payloadLen (for tags 6,7,8 or batch buffer)
+	//   [8..15] scalar payload (int64 / double / uint8 bool / uint32 char)
+	alignas(8) uint8_t fastHeader[16]{};
+	std::vector<uint8_t> fastArgBuf;
+	std::vector<uint8_t> fastResBuf;
+	static constexpr size_t kFastBufMaxRetained = 4 * 1024 * 1024;
+	static constexpr size_t kFastBufDefaultCap = 64 * 1024;
+
+	static void trimFastBuf(std::vector<uint8_t> &buf) {
+		if (buf.capacity() > kFastBufMaxRetained) {
+			buf.clear();
+			buf.shrink_to_fit();
+			buf.reserve(kFastBufDefaultCap);
+		}
+	}
+
+	static void appendU8(std::vector<uint8_t> &b, uint8_t v) { b.push_back(v); }
+	static void appendU32(std::vector<uint8_t> &b, uint32_t v) {
+		size_t pos = b.size();
+		b.resize(pos + 4);
+		std::memcpy(b.data() + pos, &v, 4);
+	}
+	static void appendI64(std::vector<uint8_t> &b, int64_t v) {
+		size_t pos = b.size();
+		b.resize(pos + 8);
+		std::memcpy(b.data() + pos, &v, 8);
+	}
+	static void appendF64(std::vector<uint8_t> &b, double v) {
+		size_t pos = b.size();
+		b.resize(pos + 8);
+		std::memcpy(b.data() + pos, &v, 8);
+	}
+	static void appendBytes(std::vector<uint8_t> &b, const void *ptr, size_t len) {
+		if (len == 0) return;
+		size_t pos = b.size();
+		b.resize(pos + len);
+		std::memcpy(b.data() + pos, ptr, len);
+	}
+
+	static bool readU8(const uint8_t *buf, size_t len, size_t &off, uint8_t &out) {
+		if (off + 1 > len) return false;
+		out = buf[off++];
+		return true;
+	}
+	static bool readU32(const uint8_t *buf, size_t len, size_t &off, uint32_t &out) {
+		if (off + 4 > len) return false;
+		std::memcpy(&out, buf + off, 4);
+		off += 4;
+		return true;
+	}
+	static bool readI64(const uint8_t *buf, size_t len, size_t &off, int64_t &out) {
+		if (off + 8 > len) return false;
+		std::memcpy(&out, buf + off, 8);
+		off += 8;
+		return true;
+	}
+	static bool readF64(const uint8_t *buf, size_t len, size_t &off, double &out) {
+		if (off + 8 > len) return false;
+		std::memcpy(&out, buf + off, 8);
+		off += 8;
+		return true;
+	}
+	static bool readStr(const uint8_t *buf, size_t len, size_t &off, std::string &out) {
+		uint32_t slen = 0;
+		if (!readU32(buf, len, off, slen)) return false;
+		if (slen > len - off) return false;
+		out.assign(reinterpret_cast<const char *>(buf + off), slen);
+		off += slen;
+		return true;
+	}
+
+	static bool readBinValue(const uint8_t *buf, size_t len, size_t &off, Autolang::RuntimeValue &out) {
+		uint8_t tag = 0;
+		if (!readU8(buf, len, off, tag)) return false;
+		switch (tag) {
+			case 0: out = Autolang::RuntimeValue::makeVoid(); return true;
+			case 1: out = Autolang::RuntimeValue::makeNull(); return true;
+			case 2: {
+				int64_t v = 0;
+				if (!readI64(buf, len, off, v)) return false;
+				out = Autolang::RuntimeValue::makeInt(v);
+				return true;
+			}
+			case 3: {
+				double v = 0.0;
+				if (!readF64(buf, len, off, v)) return false;
+				out = Autolang::RuntimeValue::makeFloat(v);
+				return true;
+			}
+			case 4: {
+				uint8_t v = 0;
+				if (!readU8(buf, len, off, v)) return false;
+				out = Autolang::RuntimeValue::makeBool(v != 0);
+				return true;
+			}
+			case 5: {
+				uint32_t v = 0;
+				if (!readU32(buf, len, off, v)) return false;
+				out = Autolang::RuntimeValue::makeChar(static_cast<char32_t>(v));
+				return true;
+			}
+			case 6: {
+				std::string s;
+				if (!readStr(buf, len, off, s)) return false;
+				out = Autolang::RuntimeValue::makeString(std::move(s));
+				return true;
+			}
+			case 7: {
+				std::string s;
+				if (!readStr(buf, len, off, s)) return false;
+				out = Autolang::RuntimeValueConv::jsonToRuntimeValue(nlohmann::json::parse(s));
+				return true;
+			}
+			default:
+				return false;
+		}
+	}
+
+	static void appendBinValue(std::vector<uint8_t> &b, const Autolang::RuntimeValue &v) {
+		switch (v.kind) {
+			case Autolang::RuntimeValueKind::Void:
+				appendU8(b, 0);
+				return;
+			case Autolang::RuntimeValueKind::Null:
+				appendU8(b, 1);
+				return;
+			case Autolang::RuntimeValueKind::Int:
+				appendU8(b, 2);
+				appendI64(b, v.intVal);
+				return;
+			case Autolang::RuntimeValueKind::Float:
+				appendU8(b, 3);
+				appendF64(b, v.floatVal);
+				return;
+			case Autolang::RuntimeValueKind::Bool:
+				appendU8(b, 4);
+				appendU8(b, v.boolVal ? 1 : 0);
+				return;
+			case Autolang::RuntimeValueKind::Char:
+				appendU8(b, 5);
+				appendU32(b, static_cast<uint32_t>(v.charVal));
+				return;
+			case Autolang::RuntimeValueKind::String:
+			case Autolang::RuntimeValueKind::Enum:
+				appendU8(b, 6);
+				appendU32(b, static_cast<uint32_t>(v.stringVal.size()));
+				appendBytes(b, v.stringVal.data(), v.stringVal.size());
+				return;
+			default: {
+				std::string dumped = Autolang::RuntimeValueConv::runtimeValueToPlainJson(v).dump();
+				appendU8(b, 7);
+				appendU32(b, static_cast<uint32_t>(dumped.size()));
+				appendBytes(b, dumped.data(), dumped.size());
+				return;
+			}
+		}
+	}
+
+	uint32_t writeFastError(const std::string &code, const std::string &msg) {
+		fastResBuf.clear();
+		appendU32(fastResBuf, static_cast<uint32_t>(code.size()));
+		appendU32(fastResBuf, static_cast<uint32_t>(msg.size()));
+		appendBytes(fastResBuf, code.data(), code.size());
+		appendBytes(fastResBuf, msg.data(), msg.size());
+		fastHeader[0] = 8; // Error
+		fastHeader[1] = 1; // version
+		uint32_t totalLen = static_cast<uint32_t>(fastResBuf.size());
+		std::memcpy(fastHeader + 4, &totalLen, 4);
+		return 8;
+	}
+
+	uint32_t writeFastResult(const Autolang::ProgramValueResult &res) {
+		if (!res.success) {
+			return writeFastError(res.errorCode, res.errorMessage);
+		}
+		fastHeader[1] = 1;
+		uint32_t zeroLen = 0;
+		const auto &v = res.value;
+		switch (v.kind) {
+			case Autolang::RuntimeValueKind::Void:
+				fastHeader[0] = 0;
+				std::memcpy(fastHeader + 4, &zeroLen, 4);
+				return 0;
+			case Autolang::RuntimeValueKind::Null:
+				fastHeader[0] = 1;
+				std::memcpy(fastHeader + 4, &zeroLen, 4);
+				return 1;
+			case Autolang::RuntimeValueKind::Int:
+				fastHeader[0] = 2;
+				std::memcpy(fastHeader + 4, &zeroLen, 4);
+				std::memcpy(fastHeader + 8, &v.intVal, 8);
+				return 2;
+			case Autolang::RuntimeValueKind::Float:
+				fastHeader[0] = 3;
+				std::memcpy(fastHeader + 4, &zeroLen, 4);
+				std::memcpy(fastHeader + 8, &v.floatVal, 8);
+				return 3;
+			case Autolang::RuntimeValueKind::Bool:
+				fastHeader[0] = 4;
+				std::memcpy(fastHeader + 4, &zeroLen, 4);
+				fastHeader[8] = v.boolVal ? 1 : 0;
+				return 4;
+			case Autolang::RuntimeValueKind::Char: {
+				fastHeader[0] = 5;
+				std::memcpy(fastHeader + 4, &zeroLen, 4);
+				uint32_t ch = static_cast<uint32_t>(v.charVal);
+				std::memcpy(fastHeader + 8, &ch, 4);
+				return 5;
+			}
+			case Autolang::RuntimeValueKind::String:
+			case Autolang::RuntimeValueKind::Enum: {
+				fastResBuf.assign(v.stringVal.begin(), v.stringVal.end());
+				uint32_t slen = static_cast<uint32_t>(fastResBuf.size());
+				fastHeader[0] = 6;
+				std::memcpy(fastHeader + 4, &slen, 4);
+				return 6;
+			}
+			default: {
+				std::string dumped = Autolang::RuntimeValueConv::runtimeValueToPlainJson(v).dump();
+				fastResBuf.assign(dumped.begin(), dumped.end());
+				uint32_t dlen = static_cast<uint32_t>(fastResBuf.size());
+				fastHeader[0] = 7;
+				std::memcpy(fastHeader + 4, &dlen, 4);
+				return 7;
+			}
+		}
+	}
+
+	uint32_t writeFastBatchResult(const Autolang::BatchExecutionResult &b) {
+		fastResBuf.clear();
+		std::string summaryStr = Autolang::ProgramJson::batchSummaryToJson(b.summary).dump();
+		fastResBuf.reserve(summaryStr.size() + b.results.size() * 12 + 16);
+		appendU32(fastResBuf, 1); // protocol version
+		appendU32(fastResBuf, static_cast<uint32_t>(summaryStr.size()));
+		appendBytes(fastResBuf, summaryStr.data(), summaryStr.size());
+		appendU32(fastResBuf, static_cast<uint32_t>(b.results.size()));
+		for (const auto &it : b.results) {
+			if (it.success) {
+				appendU8(fastResBuf, 0);
+				appendBinValue(fastResBuf, it.value);
+			} else if (it.cancelled) {
+				appendU8(fastResBuf, 3);
+				appendU32(fastResBuf, static_cast<uint32_t>(it.errorCode.size()));
+				appendBytes(fastResBuf, it.errorCode.data(), it.errorCode.size());
+				appendU32(fastResBuf, static_cast<uint32_t>(it.errorMessage.size()));
+				appendBytes(fastResBuf, it.errorMessage.data(), it.errorMessage.size());
+			} else if (it.skipped) {
+				appendU8(fastResBuf, 2);
+				appendU32(fastResBuf, static_cast<uint32_t>(it.errorCode.size()));
+				appendBytes(fastResBuf, it.errorCode.data(), it.errorCode.size());
+				appendU32(fastResBuf, static_cast<uint32_t>(it.errorMessage.size()));
+				appendBytes(fastResBuf, it.errorMessage.data(), it.errorMessage.size());
+			} else {
+				appendU8(fastResBuf, 1);
+				appendU32(fastResBuf, static_cast<uint32_t>(it.errorCode.size()));
+				appendBytes(fastResBuf, it.errorCode.data(), it.errorCode.size());
+				appendU32(fastResBuf, static_cast<uint32_t>(it.errorMessage.size()));
+				appendBytes(fastResBuf, it.errorMessage.data(), it.errorMessage.size());
+			}
+		}
+		uint32_t totalLen = static_cast<uint32_t>(fastResBuf.size());
+		fastHeader[0] = 9; // Batch result
+		fastHeader[1] = 1;
+		std::memcpy(fastHeader + 4, &totalLen, 4);
+		return totalLen;
+	}
+
+	uint32_t writeFastNumericBatchResult(const Autolang::NumericBatchResult &res) {
+		fastResBuf.clear();
+		std::string summaryStr = Autolang::ProgramJson::batchSummaryToJson(res.summary).dump();
+		nlohmann::json errArr = nlohmann::json::array();
+		for (const auto &e : res.errors) {
+			errArr.push_back({{"i", e.index}, {"c", e.errorCode}, {"m", e.errorMessage}});
+		}
+		std::string errStr = errArr.dump();
+		const uint32_t n = static_cast<uint32_t>(res.statuses.size());
+		appendU32(fastResBuf, 1); // version
+		appendU32(fastResBuf, n);
+		appendU32(fastResBuf, static_cast<uint32_t>(summaryStr.size()));
+		appendBytes(fastResBuf, summaryStr.data(), summaryStr.size());
+		appendU32(fastResBuf, static_cast<uint32_t>(errStr.size()));
+		appendBytes(fastResBuf, errStr.data(), errStr.size());
+		if (n > 0) {
+			appendBytes(fastResBuf, res.statuses.data(), n);
+			appendBytes(fastResBuf, res.valueKinds.data(), n);
+			// Align to 8 bytes before f64/i64 payload
+			size_t pad = (8 - (fastResBuf.size() % 8)) % 8;
+			for (size_t p = 0; p < pad; ++p) fastResBuf.push_back(0);
+			appendBytes(fastResBuf, res.f64Values.data(), static_cast<size_t>(n) * sizeof(double));
+			appendBytes(fastResBuf, res.i64Values.data(), static_cast<size_t>(n) * sizeof(int64_t));
+		}
+		uint32_t totalLen = static_cast<uint32_t>(fastResBuf.size());
+		fastHeader[0] = 10; // Numeric batch result
+		fastHeader[1] = 1;
+		std::memcpy(fastHeader + 4, &totalLen, 4);
+		return totalLen;
+	}
+
+	uint32_t getFastHeaderPtr() {
+		return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fastHeader));
+	}
+	uint32_t getFastResPtr() {
+		return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fastResBuf.data()));
+	}
+	uint32_t allocFastArgBuf(uint32_t size) {
+		fastArgBuf.resize(size);
+		return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(fastArgBuf.data()));
+	}
+	void trimFastBuffers() {
+		trimFastBuf(fastArgBuf);
+		trimFastBuf(fastResBuf);
+	}
+
+	uint32_t callProgramFnFast0(uint32_t fnHandle) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			return writeFastResult(it->second->callFast0());
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t callProgramFnFastFloat2(uint32_t fnHandle, double a, double b, bool secondIsInt) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			return writeFastResult(it->second->callFastFloat2(a, b, secondIsInt));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t callProgramFnFastInt2(uint32_t fnHandle, double a, double b) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			return writeFastResult(it->second->callFastInt2(static_cast<int64_t>(a), static_cast<int64_t>(b)));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t runProgramValueBin(uint32_t handle, uint32_t argLen, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			if (argLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid argument buffer length");
+			}
+			std::map<std::string, Autolang::RuntimeValue> inputs;
+			if (argLen > 0) {
+				size_t off = 0;
+				uint32_t count = 0;
+				if (!readU32(fastArgBuf.data(), argLen, off, count)) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary input buffer");
+				}
+				for (uint32_t i = 0; i < count; ++i) {
+					std::string name;
+					Autolang::RuntimeValue val;
+					if (!readStr(fastArgBuf.data(), argLen, off, name) ||
+					    !readBinValue(fastArgBuf.data(), argLen, off, val)) {
+						return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary input entry");
+					}
+					inputs.emplace(std::move(name), std::move(val));
+				}
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			return writeFastResult(it->second->runValue(inputs, opts));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t callProgramValueBin(uint32_t handle, std::string funcName, uint32_t argLen, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			if (argLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid argument buffer length");
+			}
+			std::vector<Autolang::RuntimeValue> args;
+			if (argLen > 0) {
+				size_t off = 0;
+				uint32_t count = 0;
+				if (!readU32(fastArgBuf.data(), argLen, off, count)) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary args buffer");
+				}
+				args.reserve(count);
+				for (uint32_t i = 0; i < count; ++i) {
+					Autolang::RuntimeValue val;
+					if (!readBinValue(fastArgBuf.data(), argLen, off, val)) {
+						return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary argument");
+					}
+					args.push_back(std::move(val));
+				}
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			return writeFastResult(it->second->callValue(funcName, args, opts));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t callProgramFnValueBin(uint32_t fnHandle, uint32_t argLen, std::string optionsJson) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			if (argLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid argument buffer length");
+			}
+			std::vector<Autolang::RuntimeValue> args;
+			if (argLen > 0) {
+				size_t off = 0;
+				uint32_t count = 0;
+				if (!readU32(fastArgBuf.data(), argLen, off, count)) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary args buffer");
+				}
+				args.reserve(count);
+				for (uint32_t i = 0; i < count; ++i) {
+					Autolang::RuntimeValue val;
+					if (!readBinValue(fastArgBuf.data(), argLen, off, val)) {
+						return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary argument");
+					}
+					args.push_back(std::move(val));
+				}
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::ProgramExecutionOptions{}
+			                : Autolang::ProgramJson::parseExecutionOptions(nlohmann::json::parse(optionsJson));
+			return writeFastResult(it->second->callValue(args, opts));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t runProgramBatchBin(uint32_t handle, uint32_t batchLen, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			if (batchLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid batch buffer length");
+			}
+			std::vector<std::map<std::string, Autolang::RuntimeValue>> batch;
+			if (batchLen > 0) {
+				size_t off = 0;
+				uint32_t itemCount = 0;
+				if (!readU32(fastArgBuf.data(), batchLen, off, itemCount)) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch buffer");
+				}
+				batch.reserve(itemCount);
+				for (uint32_t i = 0; i < itemCount; ++i) {
+					uint32_t mapCount = 0;
+					if (!readU32(fastArgBuf.data(), batchLen, off, mapCount)) {
+						return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch item");
+					}
+					std::map<std::string, Autolang::RuntimeValue> m;
+					for (uint32_t k = 0; k < mapCount; ++k) {
+						std::string name;
+						Autolang::RuntimeValue val;
+						if (!readStr(fastArgBuf.data(), batchLen, off, name) ||
+						    !readBinValue(fastArgBuf.data(), batchLen, off, val)) {
+							return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch field");
+						}
+						m.emplace(std::move(name), std::move(val));
+					}
+					batch.push_back(std::move(m));
+				}
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::BatchExecutionOptions{}
+			                : Autolang::ProgramJson::parseBatchOptions(nlohmann::json::parse(optionsJson));
+			return writeFastBatchResult(it->second->runBatch(batch, opts));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t callProgramBatchBin(uint32_t handle, std::string funcName, uint32_t batchLen, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		try {
+			if (batchLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid batch buffer length");
+			}
+			std::vector<std::vector<Autolang::RuntimeValue>> batch;
+			if (batchLen > 0) {
+				size_t off = 0;
+				uint32_t itemCount = 0;
+				if (!readU32(fastArgBuf.data(), batchLen, off, itemCount)) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch buffer");
+				}
+				batch.reserve(itemCount);
+				for (uint32_t i = 0; i < itemCount; ++i) {
+					uint32_t argCount = 0;
+					if (!readU32(fastArgBuf.data(), batchLen, off, argCount)) {
+						return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch item");
+					}
+					std::vector<Autolang::RuntimeValue> row;
+					row.reserve(argCount);
+					for (uint32_t k = 0; k < argCount; ++k) {
+						Autolang::RuntimeValue val;
+						if (!readBinValue(fastArgBuf.data(), batchLen, off, val)) {
+							return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch arg");
+						}
+						row.push_back(std::move(val));
+					}
+					batch.push_back(std::move(row));
+				}
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::BatchExecutionOptions{}
+			                : Autolang::ProgramJson::parseBatchOptions(nlohmann::json::parse(optionsJson));
+			return writeFastBatchResult(it->second->callBatch(funcName, batch, opts));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t callProgramFnBatchBin(uint32_t fnHandle, uint32_t batchLen, std::string optionsJson) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		try {
+			if (batchLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid batch buffer length");
+			}
+			std::vector<std::vector<Autolang::RuntimeValue>> batch;
+			if (batchLen > 0) {
+				size_t off = 0;
+				uint32_t itemCount = 0;
+				if (!readU32(fastArgBuf.data(), batchLen, off, itemCount)) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch buffer");
+				}
+				batch.reserve(itemCount);
+				for (uint32_t i = 0; i < itemCount; ++i) {
+					uint32_t argCount = 0;
+					if (!readU32(fastArgBuf.data(), batchLen, off, argCount)) {
+						return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch item");
+					}
+					std::vector<Autolang::RuntimeValue> row;
+					row.reserve(argCount);
+					for (uint32_t k = 0; k < argCount; ++k) {
+						Autolang::RuntimeValue val;
+						if (!readBinValue(fastArgBuf.data(), batchLen, off, val)) {
+							return writeFastError("AL_INPUT_VALIDATION_ERROR", "Malformed binary batch arg");
+						}
+						row.push_back(std::move(val));
+					}
+					batch.push_back(std::move(row));
+				}
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::BatchExecutionOptions{}
+			                : Autolang::ProgramJson::parseBatchOptions(nlohmann::json::parse(optionsJson));
+			return writeFastBatchResult(it->second->callBatch(batch, opts));
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t parseAndRunColumnsBin(Autolang::ProgramHandle *prog,
+	                               Autolang::ProgramFunctionHandle *fn,
+	                               std::string specJson,
+	                               uint32_t numRows,
+	                               uint32_t bufLen,
+	                               std::string optionsJson) {
+		try {
+			if (bufLen > fastArgBuf.size()) {
+				return writeFastError("AL_INTERNAL_ERROR", "Invalid column buffer length");
+			}
+			auto specs = nlohmann::json::parse(specJson);
+			if (!specs.is_array()) {
+				return writeFastError("AL_INPUT_VALIDATION_ERROR", "Column spec must be an array");
+			}
+			std::vector<Autolang::NumericColumnInput> cols;
+			cols.reserve(specs.size());
+			const uint8_t *base = fastArgBuf.data();
+			for (const auto &s : specs) {
+				Autolang::NumericColumnInput ci;
+				ci.name = s.value("name", "");
+				std::string kind = s.value("kind", "f64");
+				size_t offset = s.value("offset", size_t(0));
+				ci.length = numRows;
+				size_t elemBytes = (kind == "f64" || kind == "i64") ? 8 : (kind == "i32" ? 4 : 1);
+				if (numRows > 0 && (offset > bufLen || (static_cast<size_t>(numRows) * elemBytes) > (bufLen - offset))) {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Column buffer out of bounds for '" + ci.name + "'");
+				}
+				if (kind == "f64") {
+					ci.kind = Autolang::NumericColumnKind::Float64;
+					ci.f64Data = reinterpret_cast<const double *>(base + offset);
+				} else if (kind == "i32") {
+					ci.kind = Autolang::NumericColumnKind::Int32;
+					ci.i32Data = reinterpret_cast<const int32_t *>(base + offset);
+				} else if (kind == "i64") {
+					ci.kind = Autolang::NumericColumnKind::Int64;
+					ci.i64Data = reinterpret_cast<const int64_t *>(base + offset);
+				} else if (kind == "bool") {
+					ci.kind = Autolang::NumericColumnKind::Bool;
+					ci.boolData = base + offset;
+				} else {
+					return writeFastError("AL_INPUT_VALIDATION_ERROR", "Unsupported column kind: " + kind);
+				}
+				cols.push_back(std::move(ci));
+			}
+			auto opts = optionsJson.empty()
+			                ? Autolang::BatchExecutionOptions{}
+			                : Autolang::ProgramJson::parseBatchOptions(nlohmann::json::parse(optionsJson));
+			auto res = fn ? fn->callBatchColumns(cols, opts) : prog->runBatchColumns(cols, opts);
+			return writeFastNumericBatchResult(res);
+		} catch (const std::exception &e) {
+			return writeFastError("AL_INTERNAL_ERROR", e.what());
+		}
+	}
+
+	uint32_t runProgramBatchColsBin(uint32_t handle, std::string specJson, uint32_t numRows, uint32_t bufLen, std::string optionsJson) {
+		auto it = programs.find(handle);
+		if (it == programs.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Compiled program has been disposed");
+		}
+		return parseAndRunColumnsBin(it->second.get(), nullptr, std::move(specJson), numRows, bufLen, std::move(optionsJson));
+	}
+
+	uint32_t callProgramFnBatchColsBin(uint32_t fnHandle, std::string specJson, uint32_t numRows, uint32_t bufLen, std::string optionsJson) {
+		auto it = programFunctions.find(fnHandle);
+		if (it == programFunctions.end() || !it->second) {
+			return writeFastError("AL_PROGRAM_DISPOSED", "Function handle has been disposed");
+		}
+		return parseAndRunColumnsBin(nullptr, it->second.get(), std::move(specJson), numRows, bufLen, std::move(optionsJson));
 	}
 };
 
@@ -1096,5 +2146,71 @@ EMSCRIPTEN_BINDINGS(autolang_module) {
 	    .function("prepareRenameJson", &CompilerWrapper::prepareRenameJson)
 	    .function("getRenameEditsJson", &CompilerWrapper::getRenameEditsJson)
 	    .function("getCompletionsJson", &CompilerWrapper::getCompletionsJson)
-	    .function("getSignatureHelpJson", &CompilerWrapper::getSignatureHelpJson);
+	    .function("getSignatureHelpJson", &CompilerWrapper::getSignatureHelpJson)
+	    .function("getExecutionReportJson", &CompilerWrapper::getExecutionReportJson)
+	    .function("setCollectDetailedMetrics", &CompilerWrapper::setCollectDetailedMetrics)
+	    .function("getCollectDetailedMetrics", &CompilerWrapper::getCollectDetailedMetrics)
+	    .function("setMaxNativeCalls", &CompilerWrapper::setMaxNativeCalls)
+	    .function("clearMaxNativeCalls", &CompilerWrapper::clearMaxNativeCalls)
+	    .function("setNativeFunctionLimit", &CompilerWrapper::setNativeFunctionLimit)
+	    .function("clearNativeCallLimits", &CompilerWrapper::clearNativeCallLimits)
+	    .function("setNativeCallLimitsJson", &CompilerWrapper::setNativeCallLimitsJson)
+	    .function("requestCancel", &CompilerWrapper::requestCancel)
+	    .function("resetCancel", &CompilerWrapper::resetCancel)
+	    .function("isCancelled", &CompilerWrapper::isCancelled)
+	    .function("exportApiSchemaJson", &CompilerWrapper::exportApiSchemaJson)
+	    .function("exportApiMarkdown", &CompilerWrapper::exportApiMarkdown)
+	    .function("exportCompactSchema", &CompilerWrapper::exportCompactSchema)
+	    .function("getStructuredDiagnosticsJson", &CompilerWrapper::getStructuredDiagnosticsJson)
+	    .function("setTraceConfigJson", &CompilerWrapper::setTraceConfigJson)
+	    .function("getExecutionTraceJson", &CompilerWrapper::getExecutionTraceJson)
+	    .function("clearExecutionTrace", &CompilerWrapper::clearExecutionTrace)
+	    .function("registerNativeMetadataJson", &CompilerWrapper::registerNativeMetadataJson)
+	    .function("clearNativeMetadata", &CompilerWrapper::clearNativeMetadata)
+	    .function("setCapabilityPolicyJson", &CompilerWrapper::setCapabilityPolicyJson)
+	    .function("allowCapability", &CompilerWrapper::allowCapability)
+	    .function("clearCapabilityPolicy", &CompilerWrapper::clearCapabilityPolicy)
+	    .function("getDependenciesJson", &CompilerWrapper::getDependenciesJson)
+	    .function("analyzeDependenciesJson", &CompilerWrapper::analyzeDependenciesJson)
+	    .function("getRequiredCapabilitiesJson", &CompilerWrapper::getRequiredCapabilitiesJson)
+	    .function("getSideEffectsJson", &CompilerWrapper::getSideEffectsJson)
+	    .function("disposeAnalysisById", &CompilerWrapper::disposeAnalysisById)
+	    .function("setNativeMockJson", &CompilerWrapper::setNativeMockJson)
+	    .function("clearNativeMocks", &CompilerWrapper::clearNativeMocks)
+	    .function("dryRunJson", &CompilerWrapper::dryRunJson)
+	    .function("formatCode", &CompilerWrapper::formatCode)
+	    .function("formatCodeRange", &CompilerWrapper::formatCodeRange)
+	    .function("lintJson", &CompilerWrapper::lintJson)
+	    .function("lintAnalysisJson", &CompilerWrapper::lintAnalysisJson)
+	    .function("getCodeActionsJson", &CompilerWrapper::getCodeActionsJson)
+	    .function("getCodeActionsAnalysisJson", &CompilerWrapper::getCodeActionsAnalysisJson)
+	    .function("compileProgramJson", &CompilerWrapper::compileProgramJson)
+	    .function("disposeProgram", &CompilerWrapper::disposeProgram)
+	    .function("isProgramValid", &CompilerWrapper::isProgramValid)
+	    .function("runProgramJson", &CompilerWrapper::runProgramJson)
+	    .function("callProgramJson", &CompilerWrapper::callProgramJson)
+	    .function("callProgramNamedJson", &CompilerWrapper::callProgramNamedJson)
+	    .function("dryRunProgramJson", &CompilerWrapper::dryRunProgramJson)
+	    .function("introspectProgramJson", &CompilerWrapper::introspectProgramJson)
+	    .function("getProgramCountersJson", &CompilerWrapper::getProgramCountersJson)
+	    .function("getProgramFunctionJson", &CompilerWrapper::getProgramFunctionJson)
+	    .function("disposeProgramFunction", &CompilerWrapper::disposeProgramFunction)
+	    .function("isProgramFunctionValid", &CompilerWrapper::isProgramFunctionValid)
+	    .function("callProgramFunctionJson", &CompilerWrapper::callProgramFunctionJson)
+	    .function("callProgramFunctionNamedJson", &CompilerWrapper::callProgramFunctionNamedJson)
+	    .function("getFastHeaderPtr", &CompilerWrapper::getFastHeaderPtr)
+	    .function("getFastResPtr", &CompilerWrapper::getFastResPtr)
+	    .function("allocFastArgBuf", &CompilerWrapper::allocFastArgBuf)
+	    .function("trimFastBuffers", &CompilerWrapper::trimFastBuffers)
+	    .function("callProgramFnFast0", &CompilerWrapper::callProgramFnFast0)
+	    .function("callProgramFnFastFloat2", &CompilerWrapper::callProgramFnFastFloat2)
+	    .function("callProgramFnFastInt2", &CompilerWrapper::callProgramFnFastInt2)
+	    .function("runProgramValueBin", &CompilerWrapper::runProgramValueBin)
+	    .function("callProgramValueBin", &CompilerWrapper::callProgramValueBin)
+	    .function("callProgramFnValueBin", &CompilerWrapper::callProgramFnValueBin)
+	    .function("runProgramBatchBin", &CompilerWrapper::runProgramBatchBin)
+	    .function("callProgramBatchBin", &CompilerWrapper::callProgramBatchBin)
+	    .function("callProgramFnBatchBin", &CompilerWrapper::callProgramFnBatchBin)
+	    .function("runProgramBatchColsBin", &CompilerWrapper::runProgramBatchColsBin)
+	    .function("callProgramFnBatchColsBin", &CompilerWrapper::callProgramFnBatchColsBin);
 }

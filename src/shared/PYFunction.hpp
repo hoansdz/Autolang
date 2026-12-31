@@ -7,6 +7,7 @@
 #include "backend/vm/ANotifier.hpp"
 #include "shared/AObject.hpp"
 #include "shared/ClassFlags.hpp"
+#include "shared/NativeBindingCommon.hpp"
 #include "shared/Type.hpp"
 #include <pybind11/eval.h>
 #include <pybind11/pybind11.h>
@@ -191,6 +192,12 @@ inline py::object aobjectToPy(ANotifier &notifier, AObject *obj) {
 			auto clazz = notifier.vm->data.classes[obj->type];
 
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
+				for (const auto &[entryName, constId] : clazz->enumEntries) {
+					if (constId < notifier.vm->data.constPool.size() &&
+					    notifier.vm->data.constPool[constId] == obj) {
+						return py::str(entryName.data(), entryName.size());
+					}
+				}
 				notifier.throwException(
 				    "Unsupported cast AObject (Enum) to Python Object (type: '" +
 				    notifier.getClassName(obj->type) + "')");
@@ -232,11 +239,8 @@ inline AObject *pyArrayToAObject(ANotifier &notifier, const py::object &pyArray,
 			return nullptr;
 		}
 
-		if (elem == DefaultClass::nullObject && !elemNullable) {
-			notifier.throwException(
-			    "Array element cannot be null (element type is non-nullable: '" +
-			    notifier.getClassName(elemClassId) + "' at index " +
-			    std::to_string(i) + ")");
+		if (!NativeBinding::validateNonNullElement(
+		        notifier, elem, elemClassId, elemNullable, "Array", i)) {
 			notifier.release(newArr);
 			return nullptr;
 		}
@@ -590,10 +594,28 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 		default: {
 			auto clazz = notifier.vm->data.classes[elemClassId];
 			if (clazz->classFlags & ClassFlags::CLASS_IS_ENUM) {
-				notifier.throwException(
-				    "Unsupported Python return type (Enum: '" +
-				    notifier.getClassName(elemClassId) + "')");
-				return nullptr;
+				if (!py::isinstance<py::str>(value)) {
+					notifier.throwException(
+					    "Expected Enum member name str for '" +
+					    notifier.getClassName(elemClassId) + "' (got '" +
+					    py::type::of(value).attr("__name__").cast<std::string>() +
+					    "')");
+					return nullptr;
+				}
+				std::string memberName = value.cast<std::string>();
+				std::string className = notifier.getClassName(elemClassId);
+				const std::string prefix = className + ".";
+				if (memberName.rfind(prefix, 0) == 0) {
+					memberName = memberName.substr(prefix.size());
+				}
+				Offset constId = clazz->findEnumEntry(memberName);
+				if (constId == UINT32_MAX || constId >= notifier.vm->data.constPool.size()) {
+					notifier.throwException(
+					    "Unknown Enum member '" + memberName + "' for '" +
+					    className + "'");
+					return nullptr;
+				}
+				return notifier.vm->data.constPool[constId];
 			}
 
 			if (clazz->classFlags & ClassFlags::CLASS_PY_OBJECT) {
@@ -603,45 +625,24 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 
 			switch (clazz->genericBaseClassId) {
 				case DefaultClass::arrayClassId: {
-					ClassId genericElemClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset];
-					bool genericElemNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset];
+					auto arg = NativeBinding::getSingleGenericArg(notifier,
+					                                              elemClassId);
 					return pyArrayToAObject(notifier, value, elemClassId,
-					                        genericElemClassId,
-					                        genericElemNullable);
+					                        arg.classId, arg.nullable);
 				}
 				case DefaultClass::setClassId: {
-					ClassId genericElemClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset];
-					bool genericElemNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset];
+					auto arg = NativeBinding::getSingleGenericArg(notifier,
+					                                              elemClassId);
 					return pySetToAObject(notifier, value, elemClassId,
-					                      genericElemClassId,
-					                      genericElemNullable);
+					                      arg.classId, arg.nullable);
 				}
 				case DefaultClass::mapClassId: {
-					ClassId genericKeyClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset];
-					bool genericKeyNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset];
-					ClassId genericValueClassId =
-					    notifier.vm->data
-					        .allGenericType[clazz->genericType.offset + 1];
-					bool genericValueNullable =
-					    notifier.vm->data
-					        .allGenericTypeNullable[clazz->genericType.offset +
-					                                1];
-					return pyMapToAObject(notifier, value, elemClassId,
-					                      genericKeyClassId, genericKeyNullable,
-					                      genericValueClassId,
-					                      genericValueNullable);
+					auto mapArgs = NativeBinding::getMapGenericArgs(notifier,
+					                                                elemClassId);
+					return pyMapToAObject(
+					    notifier, value, elemClassId, mapArgs.key.classId,
+					    mapArgs.key.nullable, mapArgs.value.classId,
+					    mapArgs.value.nullable);
 				}
 				default: {
 					return pyObjectToAObject(notifier, value, elemClassId);
@@ -659,36 +660,21 @@ inline AObject *pyValueToAObject(ANotifier &notifier, const py::object &value,
 
 inline AObject *returnPyObjectToAObject(ANotifier &notifier,
                                         const py::object &value) {
-	ClassId classId = notifier.callFrame->func->returnId;
-	auto flags = notifier.callFrame->func->functionFlags;
-
 	if (!value || value.is_none()) {
-		if (classId == DefaultClass::voidClassId) {
-			return nullptr;
-		}
-		if (flags & FunctionFlags::FUNC_RETURN_NULLABLE) {
-			return DefaultClass::nullObject;
-		}
-		notifier.throwException("Expected non-null value (got None, expected '" +
-		                        notifier.getClassName(classId) + "')");
+		return NativeBinding::handleNullNativeReturn(notifier, "None");
+	}
+	ClassId classId = notifier.callFrame->func->returnId;
+	if (classId == DefaultClass::voidClassId) {
+		notifier.throwException(
+		    "Void function should not return a value (got '" +
+		    py::type::of(value).attr("__name__").cast<std::string>() + "')");
 		return nullptr;
 	}
-
-	switch (classId) {
-		case DefaultClass::voidClassId: {
-			notifier.throwException(
-			    "Void function should not return a value (got '" +
-			    py::type::of(value).attr("__name__").cast<std::string>() +
-			    "')");
-			return nullptr;
-		}
-		default: {
-			return pyValueToAObject(notifier, value, classId);
-		}
-	}
+	return pyValueToAObject(notifier, value, classId);
 }
 
 inline AObject *callPyFunction(py::object *pyFunction, NativeFuncInData) {
+	py::gil_scoped_acquire gil;
 	py::tuple pyArgsTuple(argSize);
 
 	for (size_t i = 0; i < argSize; ++i) {

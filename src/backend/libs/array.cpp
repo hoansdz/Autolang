@@ -11,96 +11,187 @@
 #include <limits>
 #include <string>
 #include <string_view>
-#include "backend/libs/set.hpp"
+#include "backend/libs/collection_common.hpp"
 #include "backend/libs/map.hpp"
+#include "backend/libs/set.hpp"
 
 namespace Autolang {
 class ACompiler;
 namespace Libs {
 namespace array {
 
-AObject *add(NativeFuncInData) {
-	auto obj = args[0];
-	auto array = obj->array;
+namespace {
 
-	if (array->size == 0 && array->maxSize == 0) {
-		int64_t delta = static_cast<int64_t>(1 * 8);
-		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
-			notifier.throwMemoryLimitExceeded(
-			    notifier.getCurrentManagedMemory() + delta);
+inline bool ensureArrayGrowth(ANotifier &notifier, AArray *array,
+                              const char *opName) {
+	if (array->size < array->maxSize)
+		return true;
+	uint64_t oldMax = array->maxSize;
+	constexpr uint64_t maxCapacity = std::numeric_limits<uint32_t>::max();
+	uint64_t newMax = (oldMax == 0) ? 1 : oldMax * 2;
+	if (newMax > maxCapacity) {
+		newMax = maxCapacity;
+	}
+	if (newMax == oldMax) {
+		notifier.throwException(std::string(opName) +
+		                        ": maximum capacity exceeded (" +
+		                        std::to_string(maxCapacity) + ")");
+		return false;
+	}
+	int64_t delta = static_cast<int64_t>((newMax - oldMax) * 8);
+	if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
+		notifier.throwMemoryLimitExceeded(
+		    notifier.getCurrentManagedMemory() + delta);
+		return false;
+	}
+	array->reallocate(newMax);
+	notifier.addManagedMemory(delta);
+	return true;
+}
+
+template <bool ReleaseOld>
+inline void storeArraySlot(ANotifier &notifier, AArray *array, size_t index,
+                           AObject *value) {
+	switch (array->key) {
+		case DefaultClass::intClassId:
+			array->intData[index] =
+			    (value->type == DefaultClass::floatClassId)
+			        ? static_cast<int64_t>(value->f)
+			        : value->i;
+			break;
+		case DefaultClass::floatClassId:
+			array->floatData[index] =
+			    (value->type == DefaultClass::intClassId)
+			        ? static_cast<double>(value->i)
+			        : value->f;
+			break;
+		default:
+			if constexpr (ReleaseOld) {
+				notifier.release(array->objData[index]);
+			}
+			value->retain();
+			array->objData[index] = value;
+			break;
+	}
+}
+
+template <typename Fn>
+inline bool forEachArrayItem(ANotifier &notifier, AArray *array, Fn &&fn) {
+	switch (array->key) {
+		case DefaultClass::intClassId:
+			for (size_t i = 0; i < array->size; ++i) {
+				auto item = notifier.createInt(array->intData[i]);
+				item->retain();
+				bool keepGoing = fn(i, item);
+				notifier.release(item);
+				if (!keepGoing)
+					return false;
+			}
+			return true;
+		case DefaultClass::floatClassId:
+			for (size_t i = 0; i < array->size; ++i) {
+				auto item = notifier.createFloat(array->floatData[i]);
+				item->retain();
+				bool keepGoing = fn(i, item);
+				notifier.release(item);
+				if (!keepGoing)
+					return false;
+			}
+			return true;
+		default:
+			for (size_t i = 0; i < array->size; ++i) {
+				if (!fn(i, array->objData[i]))
+					return false;
+			}
+			return true;
+	}
+}
+
+template <bool ReturnOnMatch, bool DefaultResult>
+inline AObject *arrayQuantifier(ANotifier &notifier, AArray *array,
+                                AObject *func) {
+	bool failed = false;
+	bool result = DefaultResult;
+	forEachArrayItem(notifier, array, [&](size_t, AObject *item) {
+		auto res = notifier.callFunctionObject(func, item);
+		if (notifier.hasException()) {
+			failed = true;
+			return false;
+		}
+		bool ok = (res == notifier.getTrueObject());
+		notifier.release(res);
+		if (ok == ReturnOnMatch) {
+			result = !DefaultResult;
+			return false;
+		}
+		return true;
+	});
+	return failed ? nullptr : notifier.createBool(result);
+}
+
+inline int64_t arrayFindIndex(AArray *array, AObject *target) {
+	uint32_t memberSize = array->size;
+	if (memberSize == 0)
+		return -1;
+	switch (array->key) {
+		case DefaultClass::intClassId:
+			if (target->type == DefaultClass::intClassId) {
+				int64_t val = target->i;
+				for (uint32_t i = 0; i < memberSize; ++i) {
+					if (array->intData[i] == val)
+						return static_cast<int64_t>(i);
+				}
+			}
+			return -1;
+		case DefaultClass::floatClassId: {
+			double val = (target->type == DefaultClass::intClassId)
+			                 ? static_cast<double>(target->i)
+			                 : target->f;
+			for (uint32_t i = 0; i < memberSize; ++i) {
+				if (array->floatData[i] == val)
+					return static_cast<int64_t>(i);
+			}
+			return -1;
+		}
+		default:
+			for (uint32_t i = 0; i < memberSize; ++i) {
+				if (DefaultFunction::op_eqeq(array->objData[i], target))
+					return static_cast<int64_t>(i);
+			}
+			return -1;
+	}
+}
+
+inline AObject *arrayFoldImpl(ANotifier &notifier, AArray *array, AObject *acc,
+                              AObject *op, size_t startIndex,
+                              AObject *(*itemGetter)(ANotifier &, AArray *,
+                                                     size_t)) {
+	acc->retain();
+	for (size_t i = startIndex; i < array->size; ++i) {
+		AObject *item = itemGetter(notifier, array, i);
+		item->retain();
+		AObject *nextAcc = notifier.callFunctionObject(op, acc, item);
+		notifier.release(item);
+		notifier.release(acc);
+		if (notifier.hasException()) {
 			return nullptr;
 		}
-		array->reallocate(1);
-		array->size = 1;
-		switch (array->key) {
-			case DefaultClass::intClassId: {
-				array->intData[0] =
-				    (args[1]->type == DefaultClass::floatClassId)
-				        ? static_cast<int64_t>(args[1]->f)
-				        : args[1]->i;
-				break;
-			}
-			case DefaultClass::floatClassId: {
-				array->floatData[0] =
-				    (args[1]->type == DefaultClass::intClassId)
-				        ? static_cast<double>(args[1]->i)
-				        : args[1]->f;
-				break;
-			}
-			default: {
-				args[1]->retain();
-				array->objData[0] = args[1];
-				break;
-			}
-		}
-		notifier.addManagedMemory(delta);
+		acc = nextAcc;
+	}
+	if (acc && !(acc->flags & AObject::Flags::OBJ_IS_CONST)) {
+		--acc->refCount;
+	}
+	return acc;
+}
+
+} // namespace
+
+AObject *add(NativeFuncInData) {
+	auto array = args[0]->array;
+	if (!ensureArrayGrowth(notifier, array, "Array.add")) {
 		return nullptr;
 	}
-
-	if (array->size == array->maxSize) {
-		uint64_t oldMax = array->maxSize;
-		constexpr uint64_t maxCapacity = std::numeric_limits<uint32_t>::max();
-		uint64_t newMax = (oldMax == 0) ? 1 : oldMax * 2;
-		if (newMax > maxCapacity) {
-			newMax = maxCapacity;
-		}
-		if (newMax == oldMax) {
-			notifier.throwException("Array.add: maximum capacity exceeded (" +
-			                        std::to_string(maxCapacity) + ")");
-			return nullptr;
-		}
-		int64_t delta = static_cast<int64_t>((newMax - oldMax) * 8);
-		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
-			notifier.throwMemoryLimitExceeded(
-			    notifier.getCurrentManagedMemory() + delta);
-			return nullptr;
-		}
-		array->reallocate(newMax);
-		notifier.addManagedMemory(delta);
-	}
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			array->intData[array->size++] =
-			    (args[1]->type == DefaultClass::floatClassId)
-			        ? static_cast<int64_t>(args[1]->f)
-			        : args[1]->i;
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			array->floatData[array->size++] =
-			    (args[1]->type == DefaultClass::intClassId)
-			        ? static_cast<double>(args[1]->i)
-			        : args[1]->f;
-			break;
-		}
-		default: {
-			args[1]->retain();
-			array->objData[array->size++] = args[1];
-			break;
-		}
-	}
-
+	storeArraySlot<false>(notifier, array, array->size++, args[1]);
 	return nullptr;
 }
 
@@ -116,7 +207,7 @@ AObject *remove(NativeFuncInData) {
 	int index = static_cast<int64_t>(args[1]->i);
 
 	if (index < 0 || index >= array->size) {
-		notifier.throwException("Array.remove: index out of range: " +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Array.remove: index out of range: " +
 		                        std::to_string(index) + " (size: " +
 		                        std::to_string(array->size) + ")");
 		return nullptr;
@@ -202,61 +293,34 @@ AObject *insert(NativeFuncInData) {
 	AObject *value = args[2];
 
 	if (index < 0 || index > array->size) {
-		notifier.throwException("Array.insert: index out of range: " +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Array.insert: index out of range: " +
 		                        std::to_string(index) + " (valid range: 0.." +
 		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 
-	if (array->size == array->maxSize) {
-		uint64_t oldMax = array->maxSize;
-		constexpr uint64_t maxCapacity = std::numeric_limits<uint32_t>::max();
-		uint64_t newMax = (oldMax == 0) ? 1 : oldMax * 2;
-		if (newMax > maxCapacity) {
-			newMax = maxCapacity;
-		}
-		if (newMax == oldMax) {
-			notifier.throwException("Array.insert: maximum capacity exceeded");
-			return nullptr;
-		}
-		int64_t delta = static_cast<int64_t>((newMax - oldMax) * 8);
-		if (!notifier.ensureManagedMemory(static_cast<size_t>(delta))) {
-			notifier.throwMemoryLimitExceeded(
-			    notifier.getCurrentManagedMemory() + delta);
-			return nullptr;
-		}
-		array->reallocate(newMax);
-		notifier.addManagedMemory(delta);
+	if (!ensureArrayGrowth(notifier, array, "Array.insert")) {
+		return nullptr;
 	}
 
 	switch (array->key) {
-		case DefaultClass::intClassId: {
+		case DefaultClass::intClassId:
 			for (int64_t i = array->size; i > index; --i) {
 				array->intData[i] = array->intData[i - 1];
 			}
-			array->intData[index] = value->i;
 			break;
-		}
-		case DefaultClass::floatClassId: {
+		case DefaultClass::floatClassId:
 			for (int64_t i = array->size; i > index; --i) {
 				array->floatData[i] = array->floatData[i - 1];
 			}
-			array->floatData[index] =
-			    (value->type == DefaultClass::intClassId)
-			        ? static_cast<double>(value->i)
-			        : value->f;
 			break;
-		}
-		default: {
+		default:
 			for (int64_t i = array->size; i > index; --i) {
 				array->objData[i] = array->objData[i - 1];
 			}
-			value->retain();
-			array->objData[index] = value;
 			break;
-		}
 	}
-
+	storeArraySlot<false>(notifier, array, static_cast<size_t>(index), value);
 	array->size++;
 	return nullptr;
 }
@@ -315,156 +379,44 @@ public:
 AObject *for_each(NativeFuncInData) {
 	auto funcObject = args[1];
 	ArraySnapshot snapshot(notifier, args, argSize);
-	auto array = snapshot.get();
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				notifier.release(notifier.callFunctionObject(funcObject, item));
-				notifier.release(item);
-				if (notifier.hasException()) {
-					return nullptr;
-				}
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				notifier.release(notifier.callFunctionObject(funcObject, item));
-				notifier.release(item);
-				if (notifier.hasException()) {
-					return nullptr;
-				}
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				notifier.release(notifier.callFunctionObject(funcObject, array->objData[i]));
-				if (notifier.hasException()) {
-					return nullptr;
-				}
-			}
-			break;
-		}
-	}
-
+	forEachArrayItem(notifier, snapshot.get(), [&](size_t, AObject *item) {
+		notifier.release(notifier.callFunctionObject(funcObject, item));
+		return !notifier.hasException();
+	});
 	return nullptr;
 }
 
 AObject *for_each_with_index(NativeFuncInData) {
 	auto funcObject = args[1];
 	ArraySnapshot snapshot(notifier, args, argSize);
-	auto array = snapshot.get();
-
 	auto indexObj = notifier.createInt(0);
 	indexObj->retain();
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				notifier.release(notifier.callFunctionObject(funcObject, item, indexObj));
-				notifier.release(item);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				indexObj->i++;
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				notifier.release(notifier.callFunctionObject(funcObject, item, indexObj));
-				notifier.release(item);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				indexObj->i++;
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				notifier.release(notifier.callFunctionObject(funcObject, array->objData[i],
-				                            indexObj));
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				indexObj->i++;
-			}
-			break;
-		}
-	}
-
+	forEachArrayItem(notifier, snapshot.get(), [&](size_t, AObject *item) {
+		notifier.release(
+		    notifier.callFunctionObject(funcObject, item, indexObj));
+		if (notifier.hasException())
+			return false;
+		indexObj->i++;
+		return true;
+	});
 	notifier.release(indexObj);
-
 	return nullptr;
 }
 
 AObject *for_each_indexed(NativeFuncInData) {
 	auto funcObject = args[1];
 	ArraySnapshot snapshot(notifier, args, argSize);
-	auto array = snapshot.get();
-
 	auto indexObj = notifier.createInt(0);
 	indexObj->retain();
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				notifier.release(notifier.callFunctionObject(funcObject, indexObj, item));
-				notifier.release(item);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				indexObj->i++;
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				notifier.release(notifier.callFunctionObject(funcObject, indexObj, item));
-				notifier.release(item);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				indexObj->i++;
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				notifier.release(notifier.callFunctionObject(funcObject, indexObj,
-				                            array->objData[i]));
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				indexObj->i++;
-			}
-			break;
-		}
-	}
-
+	forEachArrayItem(notifier, snapshot.get(), [&](size_t, AObject *item) {
+		notifier.release(
+		    notifier.callFunctionObject(funcObject, indexObj, item));
+		if (notifier.hasException())
+			return false;
+		indexObj->i++;
+		return true;
+	});
 	notifier.release(indexObj);
-
 	return nullptr;
 }
 
@@ -473,63 +425,22 @@ AObject *filter(NativeFuncInData) {
 	auto funcObject = args[1];
 	ArraySnapshot snapshot(notifier, args, argSize);
 	auto array = snapshot.get();
-
 	auto newArr = notifier.createArray(arr->type, array->key);
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto value = notifier.callFunctionObject(funcObject, item);
-				if (notifier.hasException()) {
-					notifier.release(item);
-					return nullptr;
-				}
-				if (value == notifier.getTrueObject()) {
-					notifier.arrayAdd(newArr, item);
-				}
-				notifier.release(value);
-				notifier.release(item);
-			}
-			break;
+	bool ok = forEachArrayItem(notifier, array, [&](size_t, AObject *item) {
+		item->retain();
+		auto value = notifier.callFunctionObject(funcObject, item);
+		if (notifier.hasException()) {
+			notifier.release(item);
+			return false;
 		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto value = notifier.callFunctionObject(funcObject, item);
-				if (notifier.hasException()) {
-					notifier.release(item);
-					return nullptr;
-				}
-				if (value == notifier.getTrueObject()) {
-					notifier.arrayAdd(newArr, item);
-				}
-				notifier.release(value);
-				notifier.release(item);
-			}
-			break;
+		if (value == notifier.getTrueObject()) {
+			notifier.arrayAdd(newArr, item);
 		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto obj = array->objData[i];
-				obj->retain();
-				auto value = notifier.callFunctionObject(funcObject, obj);
-				if (notifier.hasException()) {
-					notifier.release(obj);
-					return nullptr;
-				}
-				if (value == notifier.getTrueObject()) {
-					notifier.arrayAdd(newArr, obj);
-				}
-				notifier.release(value);
-				notifier.release(obj);
-			}
-			break;
-		}
-	}
-
-	return newArr;
+		notifier.release(value);
+		notifier.release(item);
+		return true;
+	});
+	return ok ? newArr : nullptr;
 }
 
 AObject *sort(NativeFuncInData) {
@@ -857,46 +768,7 @@ AObject *reverse(NativeFuncInData) {
 }
 
 AObject *contains(NativeFuncInData) {
-	auto arr = args[0];
-	auto obj = args[1];
-	auto array = arr->array;
-
-	if (array->size == 0) {
-		return notifier.createBool(false);
-	}
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			if (obj->type == DefaultClass::intClassId) {
-				int64_t target = obj->i;
-				for (size_t i = 0; i < array->size; ++i) {
-					if (array->intData[i] == target) {
-						return notifier.createBool(true);
-					}
-				}
-			}
-			return notifier.createBool(false);
-		}
-		case DefaultClass::floatClassId: {
-			double target = (obj->type == DefaultClass::intClassId)
-			                    ? static_cast<double>(obj->i)
-			                    : obj->f;
-			for (size_t i = 0; i < array->size; ++i) {
-				if (array->floatData[i] == target) {
-					return notifier.createBool(true);
-				}
-			}
-			return notifier.createBool(false);
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				if (DefaultFunction::op_eqeq(array->objData[i], obj)) {
-					return notifier.createBool(true);
-				}
-			}
-			return notifier.createBool(false);
-		}
-	}
+	return notifier.createBool(arrayFindIndex(args[0]->array, args[1]) >= 0);
 }
 
 AObject *size(NativeFuncInData) {
@@ -919,48 +791,7 @@ AObject *is_null_or_empty(NativeFuncInData) {
 }
 
 AObject *index_of(NativeFuncInData) {
-	auto arr = args[0];
-	auto target = args[1];
-	auto array = arr->array;
-
-	uint32_t memberSize = array->size;
-	if (memberSize == 0) {
-		return notifier.createInt(-1);
-	}
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			if (target->type == DefaultClass::intClassId) {
-				int64_t val = target->i;
-				for (uint32_t i = 0; i < memberSize; ++i) {
-					if (array->intData[i] == val) {
-						return notifier.createInt(i);
-					}
-				}
-			}
-			return notifier.createInt(-1);
-		}
-		case DefaultClass::floatClassId: {
-			double val = (target->type == DefaultClass::intClassId)
-			                 ? static_cast<double>(target->i)
-			                 : target->f;
-			for (uint32_t i = 0; i < memberSize; ++i) {
-				if (array->floatData[i] == val) {
-					return notifier.createInt(i);
-				}
-			}
-			return notifier.createInt(-1);
-		}
-		default: {
-			for (uint32_t i = 0; i < memberSize; ++i) {
-				AObject *currentItem = array->objData[i];
-				if (DefaultFunction::op_eqeq(currentItem, target)) {
-					return notifier.createInt(i);
-				}
-			}
-			return notifier.createInt(-1);
-		}
-	}
+	return notifier.createInt(arrayFindIndex(args[0]->array, args[1]));
 }
 
 AObject *get(NativeFuncInData) {
@@ -975,7 +806,7 @@ AObject *get(NativeFuncInData) {
 	int index = static_cast<int64_t>(args[1]->i);
 
 	if (index < 0 || index >= array->size) {
-		notifier.throwException("Array.get: index out of range: " +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Array.get: index out of range: " +
 		                        std::to_string(index) + " (size: " +
 		                        std::to_string(array->size) + ")");
 		return nullptr;
@@ -1012,34 +843,13 @@ AObject *set(NativeFuncInData) {
 	int index = static_cast<int64_t>(args[1]->i);
 
 	if (index < 0 || index >= array->size) {
-		notifier.throwException("Array.set: index out of range: " +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Array.set: index out of range: " +
 		                        std::to_string(index) + " (size: " +
 		                        std::to_string(array->size) + ")");
 		return nullptr;
 	}
 
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			array->intData[index] =
-			    (args[2]->type == DefaultClass::floatClassId)
-			        ? static_cast<int64_t>(args[2]->f)
-			        : args[2]->i;
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			array->floatData[index] =
-			    (args[2]->type == DefaultClass::intClassId)
-			        ? static_cast<double>(args[2]->i)
-			        : args[2]->f;
-			break;
-		}
-		default: {
-			notifier.release(array->objData[index]);
-			args[2]->retain();
-			array->objData[index] = args[2];
-			break;
-		}
-	}
+	storeArraySlot<true>(notifier, array, static_cast<size_t>(index), args[2]);
 	return nullptr;
 }
 
@@ -1412,187 +1222,36 @@ AObject *none(NativeFuncInData) {
 }
 
 AObject *any_fn(NativeFuncInData) {
-	auto array = args[0]->array;
-	auto func = args[1];
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (ok) return notifier.createBool(true);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (ok) return notifier.createBool(true);
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto res = notifier.callFunctionObject(func, array->objData[i]);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (ok) return notifier.createBool(true);
-			}
-			break;
-		}
-	}
-	return notifier.createBool(false);
+	return arrayQuantifier<true, false>(notifier, args[0]->array, args[1]);
 }
 
 AObject *all_fn(NativeFuncInData) {
-	auto array = args[0]->array;
-	auto func = args[1];
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (!ok) return notifier.createBool(false);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (!ok) return notifier.createBool(false);
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto res = notifier.callFunctionObject(func, array->objData[i]);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (!ok) return notifier.createBool(false);
-			}
-			break;
-		}
-	}
-	return notifier.createBool(true);
+	return arrayQuantifier<false, true>(notifier, args[0]->array, args[1]);
 }
 
 AObject *none_fn(NativeFuncInData) {
-	auto array = args[0]->array;
-	auto func = args[1];
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (ok) return notifier.createBool(false);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (ok) return notifier.createBool(false);
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto res = notifier.callFunctionObject(func, array->objData[i]);
-				if (notifier.hasException()) return nullptr;
-				bool ok = (res == notifier.getTrueObject());
-				notifier.release(res);
-				if (ok) return notifier.createBool(false);
-			}
-			break;
-		}
-	}
-	return notifier.createBool(true);
+	return arrayQuantifier<true, true>(notifier, args[0]->array, args[1]);
 }
 
 AObject *count_fn(NativeFuncInData) {
-	auto array = args[0]->array;
 	auto func = args[1];
 	int64_t count = 0;
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) ++count;
-				notifier.release(res);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(func, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) ++count;
-				notifier.release(res);
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto res = notifier.callFunctionObject(func, array->objData[i]);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) ++count;
-				notifier.release(res);
-			}
-			break;
-		}
-	}
-	return notifier.createInt(count);
+	bool ok = forEachArrayItem(notifier, args[0]->array,
+	                           [&](size_t, AObject *item) {
+		                           auto res =
+		                               notifier.callFunctionObject(func, item);
+		                           if (notifier.hasException())
+			                           return false;
+		                           if (res == notifier.getTrueObject())
+			                           ++count;
+		                           notifier.release(res);
+		                           return true;
+	                           });
+	return ok ? notifier.createInt(count) : nullptr;
 }
 
 static inline ClassId getArrayGenericKey(ANotifier &notifier, ClassId classId) {
-	if (classId < notifier.vm->data.classes.size()) {
-		auto clazz = notifier.vm->data.classes[classId];
-		if (clazz && clazz->genericType.size > 0) {
-			return notifier.vm->data.allGenericType[clazz->genericType.offset];
-		}
-	}
-	return DefaultClass::anyClassId;
+	return collection::getFirstGenericType(notifier, classId);
 }
 
 AObject *map(NativeFuncInData) {
@@ -1609,49 +1268,20 @@ AObject *map(NativeFuncInData) {
 		                           static_cast<int64_t>(oldMax)) *
 		                          8);
 	}
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(funcObject, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(funcObject, item);
-				notifier.release(item);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto res = notifier.callFunctionObject(funcObject, array->objData[i]);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-			}
-			break;
-		}
-	}
-	return newArr;
+	bool ok = forEachArrayItem(notifier, array, [&](size_t, AObject *item) {
+		auto res = notifier.callFunctionObject(funcObject, item);
+		if (notifier.hasException())
+			return false;
+		notifier.arrayAdd(newArr, res);
+		notifier.release(res);
+		return true;
+	});
+	return ok ? newArr : nullptr;
 }
 
 AObject *map_indexed(NativeFuncInData) {
-	auto arr = args[0];
 	auto funcObject = args[1];
-	auto array = arr->array;
+	auto array = args[0]->array;
 	ClassId returnId = notifier.callFrame->func->returnId;
 	ClassId elemKey = getArrayGenericKey(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
@@ -1662,134 +1292,38 @@ AObject *map_indexed(NativeFuncInData) {
 		                           static_cast<int64_t>(oldMax)) *
 		                          8);
 	}
-
 	auto indexObj = notifier.createInt(0);
 	indexObj->retain();
-
-	switch (array->key) {
-		case DefaultClass::intClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createInt(array->intData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(funcObject, indexObj, item);
-				notifier.release(item);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-				indexObj->i++;
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto item = notifier.createFloat(array->floatData[i]);
-				item->retain();
-				auto res = notifier.callFunctionObject(funcObject, indexObj, item);
-				notifier.release(item);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-				indexObj->i++;
-			}
-			break;
-		}
-		default: {
-			for (size_t i = 0; i < array->size; ++i) {
-				auto res = notifier.callFunctionObject(funcObject, indexObj, array->objData[i]);
-				if (notifier.hasException()) {
-					notifier.release(indexObj);
-					return nullptr;
-				}
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-				indexObj->i++;
-			}
-			break;
-		}
-	}
+	bool ok = forEachArrayItem(notifier, array, [&](size_t, AObject *item) {
+		auto res = notifier.callFunctionObject(funcObject, indexObj, item);
+		if (notifier.hasException())
+			return false;
+		notifier.arrayAdd(newArr, res);
+		notifier.release(res);
+		indexObj->i++;
+		return true;
+	});
 	notifier.release(indexObj);
-	return newArr;
+	return ok ? newArr : nullptr;
 }
 
 AObject *reduce(NativeFuncInData) {
-	auto arr = args[0];
+	auto array = args[0]->array;
 	auto op = args[1];
-	auto array = arr->array;
 	if (argSize >= 3) {
-		auto initial = args[2];
-		AObject *acc = initial;
-		acc->retain();
-
-		for (size_t i = 0; i < array->size; ++i) {
-			AObject *item = getItem(notifier, array, i);
-			item->retain();
-			AObject *nextAcc = notifier.callFunctionObject(op, acc, item);
-			notifier.release(item);
-			notifier.release(acc);
-			if (notifier.hasException()) {
-				return nullptr;
-			}
-			acc = nextAcc;
-		}
-		if (acc && !(acc->flags & AObject::Flags::OBJ_IS_CONST)) {
-			--acc->refCount;
-		}
-		return acc;
+		return arrayFoldImpl(notifier, array, args[2], op, 0, getItem);
 	}
-
 	if (array->size == 0) {
 		notifier.throwException("Unsupported operation on empty array");
 		return nullptr;
 	}
-	AObject *acc = getItem(notifier, array, 0);
-	acc->retain();
-
-	for (size_t i = 1; i < array->size; ++i) {
-		AObject *item = getItem(notifier, array, i);
-		item->retain();
-		AObject *nextAcc = notifier.callFunctionObject(op, acc, item);
-		notifier.release(item);
-		notifier.release(acc);
-		if (notifier.hasException()) {
-			return nullptr;
-		}
-		acc = nextAcc;
-	}
-	if (acc && !(acc->flags & AObject::Flags::OBJ_IS_CONST)) {
-		--acc->refCount;
-	}
-	return acc;
+	return arrayFoldImpl(notifier, array, getItem(notifier, array, 0), op, 1,
+	                     getItem);
 }
 
 AObject *fold(NativeFuncInData) {
-	auto arr = args[0];
-	auto initial = args[1];
-	auto op = args[2];
-	auto array = arr->array;
-	AObject *acc = initial;
-	acc->retain();
-
-	for (size_t i = 0; i < array->size; ++i) {
-		AObject *item = getItem(notifier, array, i);
-		item->retain();
-		AObject *nextAcc = notifier.callFunctionObject(op, acc, item);
-		notifier.release(item);
-		notifier.release(acc);
-		if (notifier.hasException()) {
-			return nullptr;
-		}
-		acc = nextAcc;
-	}
-	if (acc && !(acc->flags & AObject::Flags::OBJ_IS_CONST)) {
-		--acc->refCount;
-	}
-	return acc;
+	return arrayFoldImpl(notifier, args[0]->array, args[1], args[2], 0,
+	                     getItem);
 }
 
 AObject *sum(NativeFuncInData) {
@@ -3586,7 +3120,7 @@ AObject *remove_at(NativeFuncInData) {
 	}
 	int64_t index = args[1]->i;
 	if (index < 0 || static_cast<size_t>(index) >= array->size) {
-		notifier.throwException("Array.removeAt: index out of range: " +
+		notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Array.removeAt: index out of range: " +
 		                        std::to_string(index) + " (size: " +
 		                        std::to_string(array->size) + ")");
 		return nullptr;
@@ -3646,7 +3180,7 @@ AObject *add_all(NativeFuncInData) {
 	} else if (argSize >= 3) {
 		int64_t index = args[1]->i;
 		if (index < 0 || static_cast<size_t>(index) > array->size) {
-			notifier.throwException("Array.addAll: index out of range: " +
+			notifier.throwException(ErrorCode::RuntimeIndexOutOfBounds, "Array.addAll: index out of range: " +
 			                        std::to_string(index) +
 			                        " (valid range: 0.." +
 			                        std::to_string(array->size) + ")");

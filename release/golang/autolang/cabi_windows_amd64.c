@@ -159,6 +159,75 @@ typedef char *(*pfn_al_compiler_get_rename_edits_json)(AutolangCompiler *, const
 typedef char *(*pfn_al_compiler_get_completions_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
 typedef char *(*pfn_al_compiler_get_signature_help_json)(AutolangCompiler *, const char *, uint32_t, uint32_t);
 
+typedef char *(*pfn_al_compiler_get_execution_report_json)(AutolangCompiler *);
+typedef void (*pfn_al_compiler_set_collect_detailed_metrics)(AutolangCompiler *, int);
+typedef int (*pfn_al_compiler_get_collect_detailed_metrics)(AutolangCompiler *);
+typedef void (*pfn_al_compiler_set_max_native_calls)(AutolangCompiler *, uint64_t);
+typedef void (*pfn_al_compiler_clear_max_native_calls)(AutolangCompiler *);
+typedef int (*pfn_al_compiler_has_max_native_calls)(AutolangCompiler *, uint64_t *);
+typedef void (*pfn_al_compiler_set_native_function_limit)(AutolangCompiler *, const char *, uint64_t);
+typedef void (*pfn_al_compiler_clear_native_call_limits)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_set_native_call_limits_json)(AutolangCompiler *, const char *);
+typedef void (*pfn_al_compiler_request_cancel)(AutolangCompiler *);
+typedef void (*pfn_al_compiler_reset_cancel)(AutolangCompiler *);
+typedef int (*pfn_al_compiler_is_cancelled)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_export_api_schema_json)(AutolangCompiler *, const char *);
+typedef char *(*pfn_al_compiler_export_api_markdown)(AutolangCompiler *, const char *);
+typedef char *(*pfn_al_compiler_export_compact_schema)(AutolangCompiler *, const char *);
+typedef char *(*pfn_al_compiler_get_structured_diagnostics_json)(AutolangCompiler *);
+typedef AutolangCancelToken *(*pfn_al_cancel_token_create)(void);
+typedef void (*pfn_al_cancel_token_destroy)(AutolangCancelToken *);
+typedef void (*pfn_al_cancel_token_cancel)(AutolangCancelToken *);
+typedef void (*pfn_al_cancel_token_reset)(AutolangCancelToken *);
+typedef int (*pfn_al_cancel_token_is_cancelled)(AutolangCancelToken *);
+typedef int (*pfn_al_compiler_run_with_token)(AutolangCompiler *, AutolangCancelToken *);
+typedef int (*pfn_al_compiler_compile_and_run_with_token)(AutolangCompiler *, const char *, const char *, AutolangCancelToken *);
+typedef void (*pfn_al_compiler_set_trace_config_json)(AutolangCompiler *, const char *);
+typedef char *(*pfn_al_compiler_get_execution_trace_json)(AutolangCompiler *);
+typedef void (*pfn_al_compiler_clear_execution_trace)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_register_native_metadata_json)(AutolangCompiler *, const char *);
+typedef void (*pfn_al_compiler_clear_native_metadata)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_set_capability_policy_json)(AutolangCompiler *, const char *);
+typedef void (*pfn_al_compiler_allow_capability)(AutolangCompiler *, const char *);
+typedef void (*pfn_al_compiler_clear_capability_policy)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_get_dependencies_json)(AutolangCompiler *, uint64_t);
+typedef char *(*pfn_al_compiler_analyze_dependencies_json)(AutolangCompiler *, const char *, const char *);
+typedef char *(*pfn_al_compiler_get_required_capabilities_json)(AutolangCompiler *, uint64_t);
+typedef char *(*pfn_al_compiler_get_side_effects_json)(AutolangCompiler *, uint64_t);
+typedef void (*pfn_al_compiler_dispose_analysis_by_id)(AutolangCompiler *, uint64_t);
+typedef char *(*pfn_al_compiler_set_native_mock_json)(AutolangCompiler *, const char *, const char *);
+typedef void (*pfn_al_compiler_clear_native_mocks)(AutolangCompiler *);
+typedef char *(*pfn_al_compiler_dry_run_json)(AutolangCompiler *, const char *, const char *, const char *);
+typedef char *(*pfn_al_format_source)(const char *, const char *);
+typedef char *(*pfn_al_format_range)(const char *, uint32_t, uint32_t, const char *);
+typedef char *(*pfn_al_compiler_lint_json)(AutolangCompiler *, const char *, const char *);
+typedef char *(*pfn_al_compiler_get_code_actions_json)(AutolangCompiler *, const char *, const char *, uint32_t, uint32_t);
+typedef AutolangProgram *(*pfn_al_compiler_compile_program)(AutolangCompiler *, const char *, const char *, const char *, char **);
+typedef void (*pfn_al_program_destroy)(AutolangProgram *);
+typedef int (*pfn_al_program_is_valid)(AutolangProgram *);
+typedef char *(*pfn_al_program_run_json)(AutolangProgram *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_call_json)(AutolangProgram *, const char *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_call_named_json)(AutolangProgram *, const char *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_dry_run_json)(AutolangProgram *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_introspect_json)(AutolangProgram *);
+typedef char *(*pfn_al_program_get_counters_json)(AutolangProgram *);
+typedef AutolangProgramFunction *(*pfn_al_program_get_function)(AutolangProgram *, const char *, int32_t);
+typedef AutolangProgramFunction *(*pfn_al_program_get_function_by_id)(AutolangProgram *, uint32_t);
+typedef void (*pfn_al_program_function_destroy)(AutolangProgramFunction *);
+typedef int (*pfn_al_program_function_is_valid)(AutolangProgramFunction *);
+typedef char *(*pfn_al_program_function_info_json)(AutolangProgramFunction *);
+typedef char *(*pfn_al_program_function_call_json)(AutolangProgramFunction *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_function_call_named_json)(AutolangProgramFunction *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_run_value_json)(AutolangProgram *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_call_value_json)(AutolangProgram *, const char *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_function_call_value_json)(AutolangProgramFunction *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_run_batch_json)(AutolangProgram *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_call_batch_json)(AutolangProgram *, const char *, const char *, const char *, AutolangCancelToken *);
+typedef char *(*pfn_al_program_function_call_batch_json)(AutolangProgramFunction *, const char *, const char *, AutolangCancelToken *);
+typedef int (*pfn_al_program_function_call_fast_f64_2)(AutolangProgramFunction *, double, double, int, AlValueKind *, double *, int64_t *, char **, char **);
+typedef int (*pfn_al_program_function_call_fast_i64_2)(AutolangProgramFunction *, int64_t, int64_t, AlValueKind *, int64_t *, double *, char **, char **);
+typedef int (*pfn_al_program_function_call_batch_f64_2)(AutolangProgramFunction *, const double *, const double *, int, size_t, int, uint64_t, uint32_t, AutolangCancelToken *, double *, int64_t *, uint8_t *, uint8_t *, size_t *, size_t *, size_t *, char **, char **);
+
 #define AL_FN_LIST(X) \
     X(al_compiler_create) \
     X(al_compiler_destroy) \
@@ -290,7 +359,75 @@ typedef char *(*pfn_al_compiler_get_signature_help_json)(AutolangCompiler *, con
     X(al_compiler_prepare_rename_json) \
     X(al_compiler_get_rename_edits_json) \
     X(al_compiler_get_completions_json) \
-    X(al_compiler_get_signature_help_json)
+    X(al_compiler_get_signature_help_json) \
+    X(al_compiler_get_execution_report_json) \
+    X(al_compiler_set_collect_detailed_metrics) \
+    X(al_compiler_get_collect_detailed_metrics) \
+    X(al_compiler_set_max_native_calls) \
+    X(al_compiler_clear_max_native_calls) \
+    X(al_compiler_has_max_native_calls) \
+    X(al_compiler_set_native_function_limit) \
+    X(al_compiler_clear_native_call_limits) \
+    X(al_compiler_set_native_call_limits_json) \
+    X(al_compiler_request_cancel) \
+    X(al_compiler_reset_cancel) \
+    X(al_compiler_is_cancelled) \
+    X(al_compiler_export_api_schema_json) \
+    X(al_compiler_export_api_markdown) \
+    X(al_compiler_export_compact_schema) \
+    X(al_compiler_get_structured_diagnostics_json) \
+    X(al_cancel_token_create) \
+    X(al_cancel_token_destroy) \
+    X(al_cancel_token_cancel) \
+    X(al_cancel_token_reset) \
+    X(al_cancel_token_is_cancelled) \
+    X(al_compiler_run_with_token) \
+    X(al_compiler_compile_and_run_with_token) \
+    X(al_compiler_set_trace_config_json) \
+    X(al_compiler_get_execution_trace_json) \
+    X(al_compiler_clear_execution_trace) \
+    X(al_compiler_register_native_metadata_json) \
+    X(al_compiler_clear_native_metadata) \
+    X(al_compiler_set_capability_policy_json) \
+    X(al_compiler_allow_capability) \
+    X(al_compiler_clear_capability_policy) \
+    X(al_compiler_get_dependencies_json) \
+    X(al_compiler_analyze_dependencies_json) \
+    X(al_compiler_get_required_capabilities_json) \
+    X(al_compiler_get_side_effects_json) \
+    X(al_compiler_dispose_analysis_by_id) \
+    X(al_compiler_set_native_mock_json) \
+    X(al_compiler_clear_native_mocks) \
+    X(al_compiler_dry_run_json) \
+    X(al_format_source) \
+    X(al_format_range) \
+    X(al_compiler_lint_json) \
+    X(al_compiler_get_code_actions_json) \
+    X(al_compiler_compile_program) \
+    X(al_program_destroy) \
+    X(al_program_is_valid) \
+    X(al_program_run_json) \
+    X(al_program_call_json) \
+    X(al_program_call_named_json) \
+    X(al_program_dry_run_json) \
+    X(al_program_introspect_json) \
+    X(al_program_get_counters_json) \
+    X(al_program_get_function) \
+    X(al_program_get_function_by_id) \
+    X(al_program_function_destroy) \
+    X(al_program_function_is_valid) \
+    X(al_program_function_info_json) \
+    X(al_program_function_call_json) \
+    X(al_program_function_call_named_json) \
+    X(al_program_run_value_json) \
+    X(al_program_call_value_json) \
+    X(al_program_function_call_value_json) \
+    X(al_program_run_batch_json) \
+    X(al_program_call_batch_json) \
+    X(al_program_function_call_batch_json) \
+    X(al_program_function_call_fast_f64_2) \
+    X(al_program_function_call_fast_i64_2) \
+    X(al_program_function_call_batch_f64_2)
 
 #define DECLARE_FN_PTR(name) static pfn_##name g_##name = NULL;
 AL_FN_LIST(DECLARE_FN_PTR)
@@ -467,3 +604,72 @@ char *al_compiler_prepare_rename_json(AutolangCompiler *a, const char *b, uint32
 char *al_compiler_get_rename_edits_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d, const char *e) { return g_al_compiler_get_rename_edits_json ? g_al_compiler_get_rename_edits_json(a, b, c, d, e) : NULL; }
 char *al_compiler_get_completions_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_get_completions_json ? g_al_compiler_get_completions_json(a, b, c, d) : NULL; }
 char *al_compiler_get_signature_help_json(AutolangCompiler *a, const char *b, uint32_t c, uint32_t d) { return g_al_compiler_get_signature_help_json ? g_al_compiler_get_signature_help_json(a, b, c, d) : NULL; }
+
+char *al_compiler_get_execution_report_json(AutolangCompiler *a) { return g_al_compiler_get_execution_report_json ? g_al_compiler_get_execution_report_json(a) : NULL; }
+void al_compiler_set_collect_detailed_metrics(AutolangCompiler *a, int b) { if (g_al_compiler_set_collect_detailed_metrics) g_al_compiler_set_collect_detailed_metrics(a, b); }
+int al_compiler_get_collect_detailed_metrics(AutolangCompiler *a) { return g_al_compiler_get_collect_detailed_metrics ? g_al_compiler_get_collect_detailed_metrics(a) : 0; }
+void al_compiler_set_max_native_calls(AutolangCompiler *a, uint64_t b) { if (g_al_compiler_set_max_native_calls) g_al_compiler_set_max_native_calls(a, b); }
+void al_compiler_clear_max_native_calls(AutolangCompiler *a) { if (g_al_compiler_clear_max_native_calls) g_al_compiler_clear_max_native_calls(a); }
+int al_compiler_has_max_native_calls(AutolangCompiler *a, uint64_t *b) { return g_al_compiler_has_max_native_calls ? g_al_compiler_has_max_native_calls(a, b) : 0; }
+void al_compiler_set_native_function_limit(AutolangCompiler *a, const char *b, uint64_t c) { if (g_al_compiler_set_native_function_limit) g_al_compiler_set_native_function_limit(a, b, c); }
+void al_compiler_clear_native_call_limits(AutolangCompiler *a) { if (g_al_compiler_clear_native_call_limits) g_al_compiler_clear_native_call_limits(a); }
+char *al_compiler_set_native_call_limits_json(AutolangCompiler *a, const char *b) { return g_al_compiler_set_native_call_limits_json ? g_al_compiler_set_native_call_limits_json(a, b) : NULL; }
+void al_compiler_request_cancel(AutolangCompiler *a) { if (g_al_compiler_request_cancel) g_al_compiler_request_cancel(a); }
+void al_compiler_reset_cancel(AutolangCompiler *a) { if (g_al_compiler_reset_cancel) g_al_compiler_reset_cancel(a); }
+int al_compiler_is_cancelled(AutolangCompiler *a) { return g_al_compiler_is_cancelled ? g_al_compiler_is_cancelled(a) : 0; }
+char *al_compiler_export_api_schema_json(AutolangCompiler *a, const char *b) { return g_al_compiler_export_api_schema_json ? g_al_compiler_export_api_schema_json(a, b) : NULL; }
+char *al_compiler_export_api_markdown(AutolangCompiler *a, const char *b) { return g_al_compiler_export_api_markdown ? g_al_compiler_export_api_markdown(a, b) : NULL; }
+char *al_compiler_export_compact_schema(AutolangCompiler *a, const char *b) { return g_al_compiler_export_compact_schema ? g_al_compiler_export_compact_schema(a, b) : NULL; }
+char *al_compiler_get_structured_diagnostics_json(AutolangCompiler *a) { return g_al_compiler_get_structured_diagnostics_json ? g_al_compiler_get_structured_diagnostics_json(a) : NULL; }
+AutolangCancelToken *al_cancel_token_create(void) { return g_al_cancel_token_create ? g_al_cancel_token_create() : NULL; }
+void al_cancel_token_destroy(AutolangCancelToken *a) { if (g_al_cancel_token_destroy) g_al_cancel_token_destroy(a); }
+void al_cancel_token_cancel(AutolangCancelToken *a) { if (g_al_cancel_token_cancel) g_al_cancel_token_cancel(a); }
+void al_cancel_token_reset(AutolangCancelToken *a) { if (g_al_cancel_token_reset) g_al_cancel_token_reset(a); }
+int al_cancel_token_is_cancelled(AutolangCancelToken *a) { return g_al_cancel_token_is_cancelled ? g_al_cancel_token_is_cancelled(a) : 0; }
+int al_compiler_run_with_token(AutolangCompiler *a, AutolangCancelToken *b) { return g_al_compiler_run_with_token ? g_al_compiler_run_with_token(a, b) : 0; }
+int al_compiler_compile_and_run_with_token(AutolangCompiler *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_compiler_compile_and_run_with_token ? g_al_compiler_compile_and_run_with_token(a, b, c, d) : 0; }
+void al_compiler_set_trace_config_json(AutolangCompiler *a, const char *b) { if (g_al_compiler_set_trace_config_json) g_al_compiler_set_trace_config_json(a, b); }
+char *al_compiler_get_execution_trace_json(AutolangCompiler *a) { return g_al_compiler_get_execution_trace_json ? g_al_compiler_get_execution_trace_json(a) : NULL; }
+void al_compiler_clear_execution_trace(AutolangCompiler *a) { if (g_al_compiler_clear_execution_trace) g_al_compiler_clear_execution_trace(a); }
+char *al_compiler_register_native_metadata_json(AutolangCompiler *a, const char *b) { return g_al_compiler_register_native_metadata_json ? g_al_compiler_register_native_metadata_json(a, b) : NULL; }
+void al_compiler_clear_native_metadata(AutolangCompiler *a) { if (g_al_compiler_clear_native_metadata) g_al_compiler_clear_native_metadata(a); }
+char *al_compiler_set_capability_policy_json(AutolangCompiler *a, const char *b) { return g_al_compiler_set_capability_policy_json ? g_al_compiler_set_capability_policy_json(a, b) : NULL; }
+void al_compiler_allow_capability(AutolangCompiler *a, const char *b) { if (g_al_compiler_allow_capability) g_al_compiler_allow_capability(a, b); }
+void al_compiler_clear_capability_policy(AutolangCompiler *a) { if (g_al_compiler_clear_capability_policy) g_al_compiler_clear_capability_policy(a); }
+char *al_compiler_get_dependencies_json(AutolangCompiler *a, uint64_t b) { return g_al_compiler_get_dependencies_json ? g_al_compiler_get_dependencies_json(a, b) : NULL; }
+char *al_compiler_analyze_dependencies_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_analyze_dependencies_json ? g_al_compiler_analyze_dependencies_json(a, b, c) : NULL; }
+char *al_compiler_get_required_capabilities_json(AutolangCompiler *a, uint64_t b) { return g_al_compiler_get_required_capabilities_json ? g_al_compiler_get_required_capabilities_json(a, b) : NULL; }
+char *al_compiler_get_side_effects_json(AutolangCompiler *a, uint64_t b) { return g_al_compiler_get_side_effects_json ? g_al_compiler_get_side_effects_json(a, b) : NULL; }
+void al_compiler_dispose_analysis_by_id(AutolangCompiler *a, uint64_t b) { if (g_al_compiler_dispose_analysis_by_id) g_al_compiler_dispose_analysis_by_id(a, b); }
+char *al_compiler_set_native_mock_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_set_native_mock_json ? g_al_compiler_set_native_mock_json(a, b, c) : NULL; }
+void al_compiler_clear_native_mocks(AutolangCompiler *a) { if (g_al_compiler_clear_native_mocks) g_al_compiler_clear_native_mocks(a); }
+char *al_compiler_dry_run_json(AutolangCompiler *a, const char *b, const char *c, const char *d) { return g_al_compiler_dry_run_json ? g_al_compiler_dry_run_json(a, b, c, d) : NULL; }
+char *al_format_source(const char *a, const char *b) { return g_al_format_source ? g_al_format_source(a, b) : NULL; }
+char *al_format_range(const char *a, uint32_t b, uint32_t c, const char *d) { return g_al_format_range ? g_al_format_range(a, b, c, d) : NULL; }
+char *al_compiler_lint_json(AutolangCompiler *a, const char *b, const char *c) { return g_al_compiler_lint_json ? g_al_compiler_lint_json(a, b, c) : NULL; }
+char *al_compiler_get_code_actions_json(AutolangCompiler *a, const char *b, const char *c, uint32_t d, uint32_t e) { return g_al_compiler_get_code_actions_json ? g_al_compiler_get_code_actions_json(a, b, c, d, e) : NULL; }
+AutolangProgram *al_compiler_compile_program(AutolangCompiler *a, const char *b, const char *c, const char *d, char **e) { return g_al_compiler_compile_program ? g_al_compiler_compile_program(a, b, c, d, e) : NULL; }
+void al_program_destroy(AutolangProgram *a) { if (g_al_program_destroy) g_al_program_destroy(a); }
+int al_program_is_valid(AutolangProgram *a) { return g_al_program_is_valid ? g_al_program_is_valid(a) : 0; }
+char *al_program_run_json(AutolangProgram *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_run_json ? g_al_program_run_json(a, b, c, d) : NULL; }
+char *al_program_call_json(AutolangProgram *a, const char *b, const char *c, const char *d, AutolangCancelToken *e) { return g_al_program_call_json ? g_al_program_call_json(a, b, c, d, e) : NULL; }
+char *al_program_call_named_json(AutolangProgram *a, const char *b, const char *c, const char *d, AutolangCancelToken *e) { return g_al_program_call_named_json ? g_al_program_call_named_json(a, b, c, d, e) : NULL; }
+char *al_program_dry_run_json(AutolangProgram *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_dry_run_json ? g_al_program_dry_run_json(a, b, c, d) : NULL; }
+char *al_program_introspect_json(AutolangProgram *a) { return g_al_program_introspect_json ? g_al_program_introspect_json(a) : NULL; }
+char *al_program_get_counters_json(AutolangProgram *a) { return g_al_program_get_counters_json ? g_al_program_get_counters_json(a) : NULL; }
+AutolangProgramFunction *al_program_get_function(AutolangProgram *a, const char *b, int32_t c) { return g_al_program_get_function ? g_al_program_get_function(a, b, c) : NULL; }
+AutolangProgramFunction *al_program_get_function_by_id(AutolangProgram *a, uint32_t b) { return g_al_program_get_function_by_id ? g_al_program_get_function_by_id(a, b) : NULL; }
+void al_program_function_destroy(AutolangProgramFunction *a) { if (g_al_program_function_destroy) g_al_program_function_destroy(a); }
+int al_program_function_is_valid(AutolangProgramFunction *a) { return g_al_program_function_is_valid ? g_al_program_function_is_valid(a) : 0; }
+char *al_program_function_info_json(AutolangProgramFunction *a) { return g_al_program_function_info_json ? g_al_program_function_info_json(a) : NULL; }
+char *al_program_function_call_json(AutolangProgramFunction *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_function_call_json ? g_al_program_function_call_json(a, b, c, d) : NULL; }
+char *al_program_function_call_named_json(AutolangProgramFunction *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_function_call_named_json ? g_al_program_function_call_named_json(a, b, c, d) : NULL; }
+char *al_program_run_value_json(AutolangProgram *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_run_value_json ? g_al_program_run_value_json(a, b, c, d) : NULL; }
+char *al_program_call_value_json(AutolangProgram *a, const char *b, const char *c, const char *d, AutolangCancelToken *e) { return g_al_program_call_value_json ? g_al_program_call_value_json(a, b, c, d, e) : NULL; }
+char *al_program_function_call_value_json(AutolangProgramFunction *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_function_call_value_json ? g_al_program_function_call_value_json(a, b, c, d) : NULL; }
+char *al_program_run_batch_json(AutolangProgram *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_run_batch_json ? g_al_program_run_batch_json(a, b, c, d) : NULL; }
+char *al_program_call_batch_json(AutolangProgram *a, const char *b, const char *c, const char *d, AutolangCancelToken *e) { return g_al_program_call_batch_json ? g_al_program_call_batch_json(a, b, c, d, e) : NULL; }
+char *al_program_function_call_batch_json(AutolangProgramFunction *a, const char *b, const char *c, AutolangCancelToken *d) { return g_al_program_function_call_batch_json ? g_al_program_function_call_batch_json(a, b, c, d) : NULL; }
+int al_program_function_call_fast_f64_2(AutolangProgramFunction *a, double b, double c, int d, AlValueKind *e, double *f, int64_t *g, char **h, char **i) { return g_al_program_function_call_fast_f64_2 ? g_al_program_function_call_fast_f64_2(a, b, c, d, e, f, g, h, i) : 0; }
+int al_program_function_call_fast_i64_2(AutolangProgramFunction *a, int64_t b, int64_t c, AlValueKind *d, int64_t *e, double *f, char **g, char **h) { return g_al_program_function_call_fast_i64_2 ? g_al_program_function_call_fast_i64_2(a, b, c, d, e, f, g, h) : 0; }
+int al_program_function_call_batch_f64_2(AutolangProgramFunction *a, const double *b, const double *c, int d, size_t e, int f, uint64_t g, uint32_t h, AutolangCancelToken *i, double *j, int64_t *k, uint8_t *l, uint8_t *m, size_t *n, size_t *o, size_t *p, char **q, char **r) { return g_al_program_function_call_batch_f64_2 ? g_al_program_function_call_batch_f64_2(a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q, r) : 0; }

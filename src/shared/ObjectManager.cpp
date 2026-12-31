@@ -6,6 +6,7 @@
 #include "backend/libs/map.hpp"
 #include "backend/libs/set.hpp"
 #include "third_party/ankerl/unordered_dense.h"
+#include <chrono>
 #include <vector>
 
 namespace Autolang {
@@ -168,6 +169,18 @@ size_t ObjectManager::collectGarbage() {
 		return 0;
 	}
 	isCollectingGC = true;
+	++gcCount;
+	std::chrono::steady_clock::time_point gcStart;
+	if (trackDetailedMetrics) {
+		gcStart = std::chrono::steady_clock::now();
+	}
+	auto finishGC = [&]() {
+		if (trackDetailedMetrics) {
+			auto gcEnd = std::chrono::steady_clock::now();
+			gcTimeMs += std::chrono::duration<double, std::milli>(gcEnd - gcStart).count();
+		}
+		isCollectingGC = false;
+	};
 
 	constexpr uint32_t skipMask =
 	    AObject::Flags::OBJ_IS_FREE | AObject::Flags::OBJ_IS_CONST;
@@ -191,7 +204,7 @@ size_t ObjectManager::collectGarbage() {
 	}
 
 	if (active.empty()) {
-		isCollectingGC = false;
+		finishGC();
 		return 0;
 	}
 
@@ -249,7 +262,7 @@ size_t ObjectManager::collectGarbage() {
 		add(g);
 	}
 
-	isCollectingGC = false;
+	finishGC();
 	return garbage.size();
 }
 

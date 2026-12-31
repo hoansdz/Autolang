@@ -4,6 +4,7 @@
 #include "frontend/parser/node/CreateNode.hpp"
 #include "frontend/ACompiler.hpp"
 #include "frontend/parser/ParserContext.hpp"
+#include "frontend/parser/BaselineState.hpp"
 #include "shared/ClassFlags.hpp"
 #include "shared/DefaultFunction.hpp"
 #include "shared/Type.hpp"
@@ -426,8 +427,17 @@ ExprNode *CreateConstructorNode::optimize(in_func) {
 
 void CreateClassNode::pushClass(in_func) {
 	classId = compile.registerClass(std::string(context.lexerString[nameId]), classFlags);
+	if (context.undoLog && context.undoLog->active) {
+		if (context.defaultClassMap.find(nameId) == context.defaultClassMap.end()) {
+			context.undoLog->recordDefaultClassAdd(nameId);
+		}
+	}
 	context.defaultClassMap[nameId] = classId;
 	if (nameId == lexerIdVoid) {
+		if (context.undoLog && context.undoLog->active &&
+		    context.defaultClassMap.find(lexerIdUnit) == context.defaultClassMap.end()) {
+			context.undoLog->recordDefaultClassAdd(lexerIdUnit);
+		}
 		context.defaultClassMap[lexerIdUnit] = classId;
 	}
 	auto clazz = compile.classes[classId];
@@ -667,6 +677,9 @@ void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack)
 			}
 		}
 
+		if (context.undoLog && context.undoLog->active) {
+			context.undoLog->recordClassChildClassesTouch(superClassId, superClassInfo->childClasses.size());
+		}
 		superClassInfo->childClasses.push_back(classId);
 
 		InheritanceBitset funcOverride;
@@ -693,6 +706,12 @@ void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack)
 							    " because it is marked @no_override", ""
 							    "Method in base class is marked @no_override "
 							    "and cannot be redefined.");
+						}
+						if (context.undoLog && context.undoLog->active) {
+							context.undoLog->recordFuncVirtualSave(
+							    superFunc->id, superFunc->functionFlags,
+							    superFuncInfo->virtualPosition,
+							    superFuncInfo->hasVirtualPosition);
 						}
 						superFunc->functionFlags |=
 						    FunctionFlags::FUNC_IS_VIRTUAL;
@@ -779,10 +798,19 @@ void CreateClassNode::loadSuper(in_func, SmallVector<ClassId, 8> &visitingStack)
 							stack.push_back(childId);
 						}
 					}
+					if (context.undoLog && context.undoLog->active) {
+						context.undoLog->recordFuncVirtualSave(
+						    baseFuncId, compile.functions[baseFuncId]->functionFlags,
+						    baseFuncInfo->virtualPosition,
+						    baseFuncInfo->hasVirtualPosition);
+					}
 					baseFuncInfo->virtualPosition = newSlot;
 					baseFuncInfo->hasVirtualPosition = true;
 					for (ClassId descId : subtree) {
 						auto *descClass = compile.classes[descId];
+						if (context.undoLog && context.undoLog->active) {
+							context.undoLog->recordClassVtableSave(descId, descClass->vtable);
+						}
 						if (descClass->vtable.size() <= newSlot) {
 							descClass->vtable.resize(newSlot + 1);
 						}

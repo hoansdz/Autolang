@@ -1,0 +1,34 @@
+{
+  "correctness": {
+    "dryRunOk": true,
+    "lexCountAfterBench": 1,
+    "parseCountAfterBench": 1,
+    "codegenCountAfterBench": 1,
+    "nativeBindingRebuilds": 1,
+    "nativeBindingFastHits": 30010
+  },
+  "memory": {
+    "programsCount": 100,
+    "avgPrivateDeltaBytes": 33218.6,
+    "avgSnapshotEstimatedBytes": 1232.9
+  },
+  "timings": {
+    "compileTiny": {"medianMs": 0.00784, "p95Ms": 0.01671, "minMs": 0.00758, "maxMs": 0.01673},
+    "compileAndRunTiny": {"medianMs": 0.01411, "p95Ms": 0.01520, "minMs": 0.00936, "maxMs": 0.01576},
+    "compileProgramFormula": {"medianMs": 0.06559, "p95Ms": 0.08248, "minMs": 0.06472, "maxMs": 0.08683},
+    "programRunTiny": {"medianMs": 0.00276, "p95Ms": 0.00316, "minMs": 0.00273, "maxMs": 0.00316},
+    "programRunPrimInputs": {"medianMs": 0.00334, "p95Ms": 0.00343, "minMs": 0.00332, "maxMs": 0.00348},
+    "programCallFormula": {"medianMs": 0.00165, "p95Ms": 0.00168, "minMs": 0.00163, "maxMs": 0.00176},
+    "functionHandleCallFormula": {"medianMs": 0.00155, "p95Ms": 0.00158, "minMs": 0.00153, "maxMs": 0.00158},
+    "programCallCollection": {"medianMs": 0.00166, "p95Ms": 0.00170, "minMs": 0.00165, "maxMs": 0.00178},
+    "programDryRun": {"medianMs": 0.00570, "p95Ms": 0.00586, "minMs": 0.00563, "maxMs": 0.00619},
+    "bindNativeMetadataWarm": {"medianMs": 0.00004, "p95Ms": 0.00004, "minMs": 0.00004, "maxMs": 0.00004}
+  },
+  "matrixTotalMs": {
+    "1": {"compileAndRun": 0.0745, "compileProgramRun": 0.0209, "programCall": 0.0060, "functionHandle": 0.0032},
+    "10": {"compileAndRun": 0.1433, "compileProgramRun": 0.0198, "programCall": 0.0177, "functionHandle": 0.0164},
+    "100": {"compileAndRun": 1.3073, "compileProgramRun": 0.1522, "programCall": 0.1616, "functionHandle": 0.1548},
+    "1000": {"compileAndRun": 13.0965, "compileProgramRun": 1.4592, "programCall": 1.6428, "functionHandle": 1.5430},
+    "10000": {"compileAndRun": 132.8228, "compileProgramRun": 14.6586, "programCall": 16.1122, "functionHandle": 15.3128}
+  }
+}

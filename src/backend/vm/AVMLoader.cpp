@@ -97,8 +97,8 @@ void AVM::restart() {
 	isFatalException = false;
 	data.allHandlers.clear();
 	data.allFinallyStates.clear();
-	if (globalVariables && data.main) {
-		for (size_t i = 0; i < data.main->maxDeclaration; ++i) {
+	if (globalVariables) {
+		for (size_t i = 0; i < globalVariablesCapacity; ++i) {
 			globalVariables[i] = nullptr;
 		}
 	}

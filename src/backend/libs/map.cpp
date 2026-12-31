@@ -9,11 +9,169 @@
 #include "shared/DefaultFunction.hpp"
 #include "shared/DefaultOperator.hpp"
 #include "shared/Type.hpp"
+#include <type_traits>
 
 namespace Autolang {
 class ACompiler;
 namespace Libs {
 namespace map {
+
+namespace {
+
+template <typename MapT>
+inline constexpr bool kIsRefKey =
+    std::is_same_v<typename MapT::key_type, AObject *>;
+
+template <typename Fn>
+inline decltype(auto) visitMap(AHashMap *hashMapData, Fn &&fn) {
+	switch (hashMapData->type) {
+		case DefaultClass::intClassId:
+			return fn(static_cast<IntHashMap *>(hashMapData->data));
+		case DefaultClass::floatClassId:
+			return fn(static_cast<FloatHashMap *>(hashMapData->data));
+		case DefaultClass::stringClassId:
+			return fn(static_cast<StringHashMap *>(hashMapData->data));
+		default:
+			return fn(static_cast<ObjectHashMap *>(hashMapData->data));
+	}
+}
+
+template <typename Fn>
+inline decltype(auto) visitMapPair(AHashMap *first, AHashMap *second, Fn &&fn) {
+	switch (first->type) {
+		case DefaultClass::intClassId:
+			return fn(static_cast<IntHashMap *>(first->data),
+			          static_cast<IntHashMap *>(second->data));
+		case DefaultClass::floatClassId:
+			return fn(static_cast<FloatHashMap *>(first->data),
+			          static_cast<FloatHashMap *>(second->data));
+		case DefaultClass::stringClassId:
+			return fn(static_cast<StringHashMap *>(first->data),
+			          static_cast<StringHashMap *>(second->data));
+		default:
+			return fn(static_cast<ObjectHashMap *>(first->data),
+			          static_cast<ObjectHashMap *>(second->data));
+	}
+}
+
+struct MapTransformSignature {
+	bool expectsTwo = false;
+	bool expectsEntry = false;
+	ClassId entryClassId = DefaultClass::nullClassId;
+};
+
+inline MapTransformSignature detectMapTransformSignature(ANotifier &notifier,
+                                                         AObject *transform,
+                                                         bool fallbackToEntry) {
+	MapTransformSignature sig;
+	if (transform->type == DefaultClass::functionClassId &&
+	    transform->function && transform->function->function) {
+		auto *fn = transform->function->function;
+		if (fn->argSize >= 2) {
+			sig.expectsTwo = true;
+		} else if (fn->argSize == 1 && fn->args) {
+			ClassId pId = fn->args[0];
+			if (pId < notifier.vm->data.classes.size() &&
+			    notifier.vm->data.classes[pId]) {
+				auto name =
+				    notifier.vm->data.classes[pId]->getName(notifier.vm->data);
+				if (name == "MapEntry" || name.rfind("MapEntry<", 0) == 0 ||
+				    name == "Pair" || name.rfind("Pair<", 0) == 0) {
+					sig.expectsEntry = true;
+					sig.entryClassId = pId;
+				}
+			}
+		}
+	}
+	if (fallbackToEntry && !sig.expectsTwo &&
+	    sig.entryClassId == DefaultClass::nullClassId) {
+		ClassId found =
+		    collection::findMapEntryOrPairClassId(notifier, 0, false);
+		if (found != DefaultClass::nullClassId) {
+			sig.entryClassId = found;
+			sig.expectsEntry = true;
+		}
+	}
+	return sig;
+}
+
+inline AObject *callTransformWithEntry(ANotifier &notifier, AObject *transform,
+                                       ClassId entryClassId, AObject *keyObj,
+                                       AObject *valObj) {
+	auto entryObj = notifier.createMemberObject(entryClassId, 2);
+	keyObj->retain();
+	entryObj->member->data[0] = keyObj;
+	valObj->retain();
+	entryObj->member->data[1] = valObj;
+	entryObj->retain();
+	auto res = notifier.callFunctionObject(transform, entryObj);
+	notifier.release(entryObj);
+	return res;
+}
+
+inline bool isFunctionTwoArg(AObject *func) {
+	return func->type == DefaultClass::functionClassId && func->function &&
+	       func->function->function && func->function->function->argSize >= 2;
+}
+
+inline bool testMapEntryPredicate(ANotifier &notifier, AObject *func,
+                                  AObject *k, AObject *v, bool expectsTwo) {
+	AObject *res = expectsTwo ? notifier.callFunctionObject(func, k, v)
+	                          : notifier.callFunctionObject(func, k);
+	if (notifier.hasException())
+		return false;
+	bool match = (res == notifier.getTrueObject());
+	notifier.release(res);
+	return match;
+}
+
+inline bool valuesEqual(AObject *v, AObject *target) {
+	if (v == target)
+		return true;
+	if (!v || !target)
+		return false;
+	if (v->type == target->type) {
+		switch (v->type) {
+			case DefaultClass::intClassId:
+				return v->i == target->i;
+			case DefaultClass::floatClassId:
+				return v->f == target->f;
+			case DefaultClass::boolClassId:
+				return v->b == target->b;
+			case DefaultClass::stringClassId:
+				return v->str->size == target->str->size &&
+				       memcmp(v->str->data, target->str->data, v->str->size) ==
+				           0;
+			default:
+				return DefaultFunction::op_eqeq(v, target);
+		}
+	}
+	return false;
+}
+
+template <typename KeyT>
+inline std::string formatMapKey(ANotifier &notifier, const KeyT &key) {
+	if constexpr (std::is_same_v<std::decay_t<KeyT>, int64_t> ||
+	              std::is_same_v<std::decay_t<KeyT>, double>) {
+		return std::to_string(key);
+	} else {
+		if (key->type == DefaultClass::stringClassId) {
+			return std::string(key->str->data);
+		}
+		return DefaultFunction::to_string(notifier, key);
+	}
+}
+
+template <typename MapT>
+inline void releaseMapEntries(ANotifier &notifier, MapT *map) {
+	size_t mapSize = map->size();
+	for (auto &[key, value] : *map) {
+		if constexpr (kIsRefKey<MapT>)
+			notifier.release(key);
+		notifier.release(value);
+	}
+	notifier.addManagedMemory(-static_cast<int64_t>(mapSize * 32));
+}
 
 template <typename MapType, bool ReleaseKey>
 static void destroyMap(ANotifier &notifier, void *hashMapData) {
@@ -30,34 +188,31 @@ static void destroyMap(ANotifier &notifier, void *hashMapData) {
 	delete hashMapData_;
 }
 
-AObject *constructor(ANotifier &notifier, ClassId classId,
-                            ClassId keyId) {
+} // namespace
+
+AObject *constructor(ANotifier &notifier, ClassId classId, ClassId keyId) {
 	AObject *obj = nullptr;
 	switch (keyId) {
-		case DefaultClass::intClassId: {
+		case DefaultClass::intClassId:
 			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new IntHashMap()},
 			    destroyMap<IntHashMap, false>);
 			break;
-		}
-		case DefaultClass::floatClassId: {
+		case DefaultClass::floatClassId:
 			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new FloatHashMap()},
 			    destroyMap<FloatHashMap, false>);
 			break;
-		}
-		case DefaultClass::stringClassId: {
+		case DefaultClass::stringClassId:
 			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new StringHashMap()},
 			    destroyMap<StringHashMap, true>);
 			break;
-		}
-		default: {
+		default:
 			obj = notifier.createNativeData(
 			    classId, new AHashMap{keyId, new ObjectHashMap()},
 			    destroyMap<ObjectHashMap, true>);
 			break;
-		}
 	}
 	obj->flags |= AObject::Flags::OBJ_IS_MAP;
 	return obj;
@@ -73,30 +228,12 @@ AObject *constructor(NativeFuncInData) {
 
 AObject *is_empty(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
-	bool empty = false;
-
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId:
-			empty = static_cast<IntHashMap *>(hashMapData->data)->empty();
-			break;
-		case DefaultClass::floatClassId:
-			empty = static_cast<FloatHashMap *>(hashMapData->data)->empty();
-			break;
-		case DefaultClass::stringClassId:
-			empty = static_cast<StringHashMap *>(hashMapData->data)->empty();
-			break;
-		default:
-			empty = static_cast<ObjectHashMap *>(hashMapData->data)->empty();
-			break;
-	}
+	bool empty = visitMap(hashMapData, [](auto *map) { return map->empty(); });
 	return notifier.createBool(empty);
 }
 
 AObject *is_null_or_empty(NativeFuncInData) {
-	if (argSize == 0 || !args[0] || args[0]->type == DefaultClass::nullClassId) {
-		return notifier.createBool(true);
-	}
-	if (!args[0]->data || !args[0]->data->data) {
+	if (collection::isNullOrMissingNativeData(args, argSize)) {
 		return notifier.createBool(true);
 	}
 	return is_empty(notifier, args, argSize);
@@ -108,27 +245,24 @@ AObject *contains_key(NativeFuncInData) {
 	bool found = false;
 
 	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
+		case DefaultClass::intClassId:
 			if (key->type == DefaultClass::intClassId) {
 				auto map = static_cast<IntHashMap *>(hashMapData->data);
 				found = map->find(key->i) != map->end();
 			}
 			break;
-		}
-		case DefaultClass::floatClassId: {
+		case DefaultClass::floatClassId:
 			if (key->type == DefaultClass::floatClassId) {
 				auto map = static_cast<FloatHashMap *>(hashMapData->data);
 				found = map->find(key->f) != map->end();
 			}
 			break;
-		}
-		case DefaultClass::stringClassId: {
+		case DefaultClass::stringClassId:
 			if (key->type == DefaultClass::stringClassId) {
 				auto map = static_cast<StringHashMap *>(hashMapData->data);
 				found = map->find(key) != map->end();
 			}
 			break;
-		}
 		default: {
 			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
 			found = map->find(key) != map->end();
@@ -142,50 +276,15 @@ AObject *for_each(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
 	auto funcObject = args[1];
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
-				auto keyObj = notifier.createInt(k);
-				auto value = notifier.callFunctionObject(funcObject, keyObj, v);
-				if (notifier.hasException())
-					return nullptr;
-				notifier.release(value);
-			}
-			break;
+	visitMap(hashMapData, [&](auto *map) {
+		for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
+			auto keyObj = collection::makeTemporaryKeyObject(notifier, k);
+			auto value = notifier.callFunctionObject(funcObject, keyObj, v);
+			if (notifier.hasException())
+				return;
+			notifier.release(value);
 		}
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
-				auto keyObj = notifier.createFloat(k);
-				auto value = notifier.callFunctionObject(funcObject, keyObj, v);
-				if (notifier.hasException())
-					return nullptr;
-				notifier.release(value);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
-				auto value = notifier.callFunctionObject(funcObject, k, v);
-				if (notifier.hasException())
-					return nullptr;
-				notifier.release(value);
-			}
-			break;
-		}
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *map)) {
-				auto value = notifier.callFunctionObject(funcObject, k, v);
-				if (notifier.hasException())
-					return nullptr;
-				notifier.release(value);
-			}
-			break;
-		}
-	}
+	});
 	return nullptr;
 }
 
@@ -194,36 +293,12 @@ AObject *keys(NativeFuncInData) {
 	auto classId = notifier.callFrame->func->returnId;
 	auto newArr = notifier.createArray(classId);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				notifier.arrayAdd(newArr, notifier.createInt(k));
-			}
-			break;
+	visitMap(hashMapData, [&](auto *map) {
+		for (auto &[k, v] : *map) {
+			notifier.arrayAdd(newArr,
+			                  collection::makeTemporaryKeyObject(notifier, k));
 		}
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				notifier.arrayAdd(newArr, notifier.createFloat(k));
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				notifier.arrayAdd(newArr, k);
-			}
-			break;
-		}
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				notifier.arrayAdd(newArr, k);
-			}
-			break;
-		}
-	}
+	});
 	return newArr;
 }
 
@@ -232,500 +307,124 @@ AObject *values(NativeFuncInData) {
 	auto classId = notifier.callFrame->func->returnId;
 	auto newArr = notifier.createArray(classId);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map)
-				notifier.arrayAdd(newArr, v);
-			break;
+	visitMap(hashMapData, [&](auto *map) {
+		for (auto &[k, v] : *map) {
+			notifier.arrayAdd(newArr, v);
 		}
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map)
-				notifier.arrayAdd(newArr, v);
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map)
-				notifier.arrayAdd(newArr, v);
-			break;
-		}
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map)
-				notifier.arrayAdd(newArr, v);
-			break;
-		}
-	}
+	});
 	return newArr;
 }
 
 AObject *remove(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
+	AObject *key = args[1];
 
-	switch (hashMapData->type) {
-
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]->i);
-			if (it == map->end())
-				return nullptr;
-
-			notifier.release(it->second);
-			map->erase(it);
-			notifier.addManagedMemory(-32);
-			break;
-		}
-
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]->f);
-			if (it == map->end())
-				return nullptr;
-
-			notifier.release(it->second);
-			map->erase(it);
-			notifier.addManagedMemory(-32);
-			break;
-		}
-
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]);
-			if (it == map->end())
-				return nullptr;
-
+	visitMap(hashMapData, [&](auto *map) {
+		using MapT = std::decay_t<decltype(*map)>;
+		auto it = map->find(collection::extractKey<MapT>(key));
+		if (it == map->end())
+			return;
+		if constexpr (kIsRefKey<MapT>)
 			notifier.release(it->first);
-			notifier.release(it->second);
-			map->erase(it);
-			notifier.addManagedMemory(-32);
-			break;
-		}
-
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]);
-			if (it == map->end())
-				return nullptr;
-
-			notifier.release(it->first);
-			notifier.release(it->second);
-			map->erase(it);
-			notifier.addManagedMemory(-32);
-		}
-	}
-
+		notifier.release(it->second);
+		map->erase(it);
+		notifier.addManagedMemory(-32);
+	});
 	return nullptr;
 }
 
 AObject *size(NativeFuncInData) {
-	AHashMap *hashMapData = static_cast<AHashMap *>(args[0]->data->data);
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			return notifier.createInt(
-			    static_cast<IntHashMap *>(hashMapData->data)->size());
-		}
-		case DefaultClass::floatClassId: {
-			return notifier.createInt(
-			    static_cast<FloatHashMap *>(hashMapData->data)->size());
-		}
-		case DefaultClass::stringClassId: {
-			return notifier.createInt(
-			    static_cast<StringHashMap *>(hashMapData->data)->size());
-		}
-		default: {
-			return notifier.createInt(
-			    static_cast<ObjectHashMap *>(hashMapData->data)->size());
-		}
-	}
+	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
+	return notifier.createInt(
+	    visitMap(hashMapData, [](auto *map) { return map->size(); }));
 }
 
 AObject *get(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
-
-	switch (hashMapData->type) {
-
-		case DefaultClass::intClassId: {
-			if (args[1]->type != DefaultClass::intClassId) {
-				notifier.throwException("Map.get: key must be Int, got " +
-				                        notifier.getClassName(args[1]->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]->i);
-			if (it == map->end()) {
-				return DefaultClass::nullObject;
-			}
-
-			AObject *value = it->second;
-			switch (value->type) {
-				case DefaultClass::intClassId:
-					return notifier.createInt(value->i);
-				case DefaultClass::floatClassId:
-					return notifier.createFloat(value->f);
-				default:
-					return value;
-			}
-		}
-
-		case DefaultClass::floatClassId: {
-			if (args[1]->type != DefaultClass::floatClassId) {
-				notifier.throwException("Map.get: key must be Float, got " +
-				                        notifier.getClassName(args[1]->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]->f);
-			if (it == map->end())
-				return DefaultClass::nullObject;
-
-			AObject *value = it->second;
-			switch (value->type) {
-				case DefaultClass::intClassId:
-					return notifier.createInt(value->i);
-				case DefaultClass::floatClassId:
-					return notifier.createFloat(value->f);
-				default:
-					return value;
-			}
-		}
-
-		case DefaultClass::stringClassId: {
-			if (args[1]->type != DefaultClass::stringClassId) {
-				notifier.throwException("Map.get: key must be String, got " +
-				                        notifier.getClassName(args[1]->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]);
-			if (it == map->end())
-				return DefaultClass::nullObject;
-
-			AObject *value = it->second;
-			switch (value->type) {
-				case DefaultClass::intClassId:
-					return notifier.createInt(value->i);
-				case DefaultClass::floatClassId:
-					return notifier.createFloat(value->f);
-				default:
-					return value;
-			}
-		}
-
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]);
-			if (it == map->end())
-				return DefaultClass::nullObject;
-
-			AObject *value = it->second;
-			switch (value->type) {
-				case DefaultClass::intClassId:
-					return notifier.createInt(value->i);
-				case DefaultClass::floatClassId:
-					return notifier.createFloat(value->f);
-				default:
-					return value;
-			}
-		}
+	AObject *key = args[1];
+	if (!collection::validateTypedKey(notifier, hashMapData->type, key,
+	                                  "Map.get", "key")) {
+		return nullptr;
 	}
+	return visitMap(hashMapData, [&](auto *map) -> AObject * {
+		using MapT = std::decay_t<decltype(*map)>;
+		auto it = map->find(collection::extractKey<MapT>(key));
+		if (it == map->end()) {
+			return DefaultClass::nullObject;
+		}
+		return collection::unboxIfPrimitive(notifier, it->second);
+	});
 }
 
 AObject *get_or_default(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
-
-	switch (hashMapData->type) {
-
-		case DefaultClass::intClassId: {
-			if (args[1]->type != DefaultClass::intClassId) {
-				notifier.throwException("Map.get: key must be Int, got " +
-				                        notifier.getClassName(args[1]->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]->i);
-			if (it == map->end()) {
-				return args[2];
-			}
-
-			return it->second;
-		}
-
-		case DefaultClass::floatClassId: {
-			if (args[1]->type != DefaultClass::floatClassId) {
-				notifier.throwException("Map.get: key must be Float, got " +
-				                        notifier.getClassName(args[1]->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]->f);
-			if (it == map->end()) {
-				return args[2];
-			}
-
-			return it->second;
-		}
-
-		case DefaultClass::stringClassId: {
-			if (args[1]->type != DefaultClass::stringClassId) {
-				notifier.throwException("Map.get: key must be String, got " +
-				                        notifier.getClassName(args[1]->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]);
-			if (it == map->end()) {
-				return args[2];
-			}
-
-			return it->second;
-		}
-
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto it = map->find(args[1]);
-			if (it == map->end()) {
-				return args[2];
-			}
-
-			return it->second;
-		}
+	AObject *key = args[1];
+	if (!collection::validateTypedKey(notifier, hashMapData->type, key,
+	                                  "Map.get", "key")) {
+		return nullptr;
 	}
+	return visitMap(hashMapData, [&](auto *map) -> AObject * {
+		using MapT = std::decay_t<decltype(*map)>;
+		auto it = map->find(collection::extractKey<MapT>(key));
+		return it == map->end() ? args[2] : it->second;
+	});
 }
 
 AObject *set(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
-
 	AObject *key = args[1];
 	AObject *value = args[2];
-
-	switch (hashMapData->type) {
-
-		case DefaultClass::intClassId: {
-			if (key->type != DefaultClass::intClassId) {
-				notifier.throwException("Map.set: key must be Int, got " +
-				                        notifier.getClassName(key->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-
-			auto it = map->find(key->i);
-			if (it != map->end()) {
-				value->retain();
-				notifier.release(it->second);
-				it->second = value;
-			} else {
-				value->retain();
-				(*map)[key->i] = value;
-				notifier.addManagedMemory(32);
-			}
-			break;
-		}
-
-		case DefaultClass::floatClassId: {
-			if (key->type != DefaultClass::floatClassId) {
-				notifier.throwException("Map.set: key must be Float, got " +
-				                        notifier.getClassName(key->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-
-			auto it = map->find(key->f);
-			if (it != map->end()) {
-				value->retain();
-				notifier.release(it->second);
-				it->second = value;
-			} else {
-				value->retain();
-				(*map)[key->f] = value;
-				notifier.addManagedMemory(32);
-			}
-			break;
-		}
-
-		case DefaultClass::stringClassId: {
-			if (key->type != DefaultClass::stringClassId) {
-				notifier.throwException("Map.set: key must be String, got " +
-				                        notifier.getClassName(key->type));
-				return nullptr;
-			}
-
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-
-			auto it = map->find(key);
-			if (it != map->end()) {
-				value->retain();
-				notifier.release(it->second);
-				it->second = value;
-			} else {
-				value->retain();
-				key->retain();
-				(*map)[key] = value;
-				notifier.addManagedMemory(32);
-			}
-			break;
-		}
-
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-
-			auto it = map->find(key);
-			if (it != map->end()) {
-				value->retain();
-				notifier.release(it->second);
-				it->second = value;
-			} else {
-				value->retain();
-				key->retain();
-				(*map)[key] = value;
-				notifier.addManagedMemory(32);
-			}
-		}
+	if (!collection::validateTypedKey(notifier, hashMapData->type, key,
+	                                  "Map.set", "key")) {
+		return nullptr;
 	}
-
+	visitMap(hashMapData, [&](auto *map) {
+		using MapT = std::decay_t<decltype(*map)>;
+		auto k = collection::extractKey<MapT>(key);
+		auto it = map->find(k);
+		if (it != map->end()) {
+			value->retain();
+			notifier.release(it->second);
+			it->second = value;
+		} else {
+			value->retain();
+			if constexpr (kIsRefKey<MapT>)
+				key->retain();
+			(*map)[k] = value;
+			notifier.addManagedMemory(32);
+		}
+	});
 	return nullptr;
 }
 
 AObject *clear(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
-
-	switch (hashMapData->type) {
-
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			size_t mapSize = map->size();
-			for (auto &p : *map)
-				notifier.release(p.second);
-			map->clear();
-			notifier.addManagedMemory(-static_cast<int64_t>(mapSize * 32));
-			break;
-		}
-
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			size_t mapSize = map->size();
-			for (auto &p : *map)
-				notifier.release(p.second);
-			map->clear();
-			notifier.addManagedMemory(-static_cast<int64_t>(mapSize * 32));
-			break;
-		}
-
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			size_t mapSize = map->size();
-			for (auto &p : *map) {
-				notifier.release(p.first);
-				notifier.release(p.second);
-			}
-			map->clear();
-			notifier.addManagedMemory(-static_cast<int64_t>(mapSize * 32));
-			break;
-		}
-
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			size_t mapSize = map->size();
-			for (auto &p : *map) {
-				notifier.release(p.first);
-				notifier.release(p.second);
-			}
-			map->clear();
-			notifier.addManagedMemory(-static_cast<int64_t>(mapSize * 32));
-		}
-	}
-
+	visitMap(hashMapData, [&](auto *map) {
+		releaseMapEntries(notifier, map);
+		map->clear();
+	});
 	return nullptr;
 }
 
 std::string to_string(ANotifier &notifier, AObject *obj) {
 	auto hashMapData = static_cast<AHashMap *>(obj->data->data);
-	std::string str = "{";
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			if (map->empty()) {
-				return "{}";
-			}
-			bool isFirst = true;
-			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
-				if (isFirst) {
-					str += std::to_string(key) + ": " +
-					       DefaultFunction::to_string(notifier, value);
-					isFirst = false;
-					continue;
-				}
-				str += ", " + std::to_string(key) + ": " +
-				       DefaultFunction::to_string(notifier, value);
-			}
-			break;
+	return visitMap(hashMapData, [&](auto *map) -> std::string {
+		if (map->empty()) {
+			return "{}";
 		}
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			if (map->empty()) {
-				return "{}";
+		std::string str = "{";
+		bool isFirst = true;
+		for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
+			if (!isFirst) {
+				str += ", ";
 			}
-			bool isFirst = true;
-			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
-				if (isFirst) {
-					str += std::to_string(key) + ": " +
-					       DefaultFunction::to_string(notifier, value);
-					isFirst = false;
-					continue;
-				}
-				str += ", " + std::to_string(key) + ": " +
-				       DefaultFunction::to_string(notifier, value);
-			}
-			break;
+			isFirst = false;
+			str += formatMapKey(notifier, key) + ": " +
+			       DefaultFunction::to_string(notifier, value);
 		}
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			if (map->empty()) {
-				return "{}";
-			}
-			bool isFirst = true;
-			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
-				if (isFirst) {
-					str += std::string(key->str->data) + ": " +
-					       DefaultFunction::to_string(notifier, value);
-					isFirst = false;
-					continue;
-				}
-				str += ", " + std::string(key->str->data) + ": " +
-				       DefaultFunction::to_string(notifier, value);
-			}
-			break;
-		}
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			if (map->empty()) {
-				return "{}";
-			}
-			bool isFirst = true;
-			for (auto &[key, value] : safeEntries(notifier, obj, *map)) {
-				if (isFirst) {
-					str += DefaultFunction::to_string(notifier, key) + ": " +
-					       DefaultFunction::to_string(notifier, value);
-					isFirst = false;
-					continue;
-				}
-				str += ", " + DefaultFunction::to_string(notifier, key) + ": " +
-				       DefaultFunction::to_string(notifier, value);
-			}
-			break;
-		}
-	}
-	str += '}';
-	return str;
+		str += '}';
+		return str;
+	});
 }
 
 AObject *to_string(NativeFuncInData) {
@@ -738,50 +437,16 @@ AObject *clone(NativeFuncInData) {
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
-				v->retain();
-				m2->insert({k, v});
-			}
-			notifier.addManagedMemory(m1->size() * 32);
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
-				v->retain();
-				m2->insert({k, v});
-			}
-			notifier.addManagedMemory(m1->size() * 32);
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+	visitMapPair(hashMapData, newMapData, [&](auto *m1, auto *m2) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		for (auto &[k, v] : *m1) {
+			if constexpr (kIsRefKey<MapT>)
 				k->retain();
-				v->retain();
-				m2->insert({k, v});
-			}
-			notifier.addManagedMemory(m1->size() * 32);
-			break;
+			v->retain();
+			m2->insert({k, v});
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
-				k->retain();
-				v->retain();
-				m2->insert({k, v});
-			}
-			notifier.addManagedMemory(m1->size() * 32);
-			break;
-		}
-	}
+		notifier.addManagedMemory(m1->size() * 32);
+	});
 	return newObj;
 }
 
@@ -793,77 +458,29 @@ AObject *filter(NativeFuncInData) {
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				auto res = notifier.callFunctionObject(funcObject, keyObj, v);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
+	bool failed = false;
+	visitMapPair(hashMapData, newMapData, [&](auto *m1, auto *m2) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			AObject *res = collection::withKeyObject(
+			    notifier, k, [&](AObject *keyObj) {
+				    return notifier.callFunctionObject(funcObject, keyObj, v);
+			    });
+			if (notifier.hasException()) {
+				failed = true;
+				return;
 			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				auto res = notifier.callFunctionObject(funcObject, keyObj, v);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto res = notifier.callFunctionObject(funcObject, k, v);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
+			if (res == notifier.getTrueObject()) {
+				if constexpr (kIsRefKey<MapT>)
 					k->retain();
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
+				v->retain();
+				m2->insert({k, v});
+				notifier.addManagedMemory(32);
 			}
-			break;
+			notifier.release(res);
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto res = notifier.callFunctionObject(funcObject, k, v);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
-					k->retain();
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
-			}
-			break;
-		}
-	}
-	return newObj;
+	});
+	return failed ? nullptr : newObj;
 }
 
 AObject *plus(NativeFuncInData) {
@@ -875,100 +492,30 @@ AObject *plus(NativeFuncInData) {
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
 
-	switch (h1->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(h1->data);
-			auto m2 = static_cast<IntHashMap *>(h2->data);
-			auto res = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
-				v->retain();
-				res->insert({k, v});
-			}
-			for (auto &[k, v] : *m2) {
-				auto it = res->find(k);
-				if (it != res->end()) {
-					v->retain();
-					notifier.release(it->second);
-					it->second = v;
-				} else {
-					v->retain();
-					res->insert({k, v});
-				}
-			}
-			notifier.addManagedMemory(res->size() * 32);
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(h1->data);
-			auto m2 = static_cast<FloatHashMap *>(h2->data);
-			auto res = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
-				v->retain();
-				res->insert({k, v});
-			}
-			for (auto &[k, v] : *m2) {
-				auto it = res->find(k);
-				if (it != res->end()) {
-					v->retain();
-					notifier.release(it->second);
-					it->second = v;
-				} else {
-					v->retain();
-					res->insert({k, v});
-				}
-			}
-			notifier.addManagedMemory(res->size() * 32);
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(h1->data);
-			auto m2 = static_cast<StringHashMap *>(h2->data);
-			auto res = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
+	visitMapPair(h1, newMapData, [&](auto *m1, auto *res) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		auto m2 = static_cast<MapT *>(h2->data);
+		for (auto &[k, v] : *m1) {
+			if constexpr (kIsRefKey<MapT>)
 				k->retain();
+			v->retain();
+			res->insert({k, v});
+		}
+		for (auto &[k, v] : *m2) {
+			auto it = res->find(k);
+			if (it != res->end()) {
+				v->retain();
+				notifier.release(it->second);
+				it->second = v;
+			} else {
+				if constexpr (kIsRefKey<MapT>)
+					k->retain();
 				v->retain();
 				res->insert({k, v});
 			}
-			for (auto &[k, v] : *m2) {
-				auto it = res->find(k);
-				if (it != res->end()) {
-					v->retain();
-					notifier.release(it->second);
-					it->second = v;
-				} else {
-					k->retain();
-					v->retain();
-					res->insert({k, v});
-				}
-			}
-			notifier.addManagedMemory(res->size() * 32);
-			break;
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(h1->data);
-			auto m2 = static_cast<ObjectHashMap *>(h2->data);
-			auto res = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : *m1) {
-				k->retain();
-				v->retain();
-				res->insert({k, v});
-			}
-			for (auto &[k, v] : *m2) {
-				auto it = res->find(k);
-				if (it != res->end()) {
-					v->retain();
-					notifier.release(it->second);
-					it->second = v;
-				} else {
-					k->retain();
-					v->retain();
-					res->insert({k, v});
-				}
-			}
-			notifier.addManagedMemory(res->size() * 32);
-			break;
-		}
-	}
+		notifier.addManagedMemory(res->size() * 32);
+	});
 	return newObj;
 }
 
@@ -997,7 +544,9 @@ AObject *minus(NativeFuncInData) {
 		case DefaultClass::floatClassId: {
 			auto m = static_cast<FloatHashMap *>(h->data);
 			auto res = static_cast<FloatHashMap *>(newMapData->data);
-			double targetKey = (key->type == DefaultClass::intClassId) ? static_cast<double>(key->i) : key->f;
+			double targetKey = (key->type == DefaultClass::intClassId)
+			                       ? static_cast<double>(key->i)
+			                       : key->f;
 			for (auto &[k, v] : *m) {
 				if (k != targetKey) {
 					v->retain();
@@ -1010,8 +559,9 @@ AObject *minus(NativeFuncInData) {
 		case DefaultClass::stringClassId: {
 			auto m = static_cast<StringHashMap *>(h->data);
 			auto res = static_cast<StringHashMap *>(newMapData->data);
+			ObjStringEqualable eq;
 			for (auto &[k, v] : *m) {
-				if (!(k->str->size == key->str->size && memcmp(k->str->data, key->str->data, k->str->size) == 0)) {
+				if (!eq(k, key)) {
 					k->retain();
 					v->retain();
 					res->insert({k, v});
@@ -1045,56 +595,13 @@ AObject *is_not_empty(NativeFuncInData) {
 AObject *contains_value(NativeFuncInData) {
 	auto hashMapData = static_cast<AHashMap *>(args[0]->data->data);
 	AObject *target = args[1];
-	bool found = false;
-
-	auto checkMatch = [&](AObject *v) {
-		if (v == target) return true;
-		if (!v || !target) return false;
-		if (v->type == target->type) {
-			switch (v->type) {
-				case DefaultClass::intClassId: return v->i == target->i;
-				case DefaultClass::floatClassId: return v->f == target->f;
-				case DefaultClass::boolClassId: return v->b == target->b;
-				case DefaultClass::stringClassId:
-					return v->str->size == target->str->size &&
-					       memcmp(v->str->data, target->str->data, v->str->size) == 0;
-				default:
-					return DefaultFunction::op_eqeq(v, target);
-			}
+	bool found = visitMap(hashMapData, [&](auto *map) {
+		for (auto &[k, v] : *map) {
+			if (valuesEqual(v, target))
+				return true;
 		}
 		return false;
-	};
-
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto map = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				if (checkMatch(v)) { found = true; break; }
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				if (checkMatch(v)) { found = true; break; }
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto map = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				if (checkMatch(v)) { found = true; break; }
-			}
-			break;
-		}
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *map) {
-				if (checkMatch(v)) { found = true; break; }
-			}
-			break;
-		}
-	}
+	});
 	return notifier.createBool(found);
 }
 
@@ -1108,7 +615,8 @@ AObject *get_or_put(NativeFuncInData) {
 		return existing;
 	}
 	auto newVal = notifier.callFunctionObject(defaultFunc);
-	if (notifier.hasException()) return nullptr;
+	if (notifier.hasException())
+		return nullptr;
 	AObject *setArgs[3] = {mapObj, key, newVal};
 	set(notifier, setArgs, 3);
 	if (notifier.hasException()) {
@@ -1138,77 +646,29 @@ AObject *filter_keys(NativeFuncInData) {
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				auto res = notifier.callFunctionObject(funcObject, keyObj);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
+	bool failed = false;
+	visitMapPair(hashMapData, newMapData, [&](auto *m1, auto *m2) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			AObject *res = collection::withKeyObject(
+			    notifier, k, [&](AObject *keyObj) {
+				    return notifier.callFunctionObject(funcObject, keyObj);
+			    });
+			if (notifier.hasException()) {
+				failed = true;
+				return;
 			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				auto res = notifier.callFunctionObject(funcObject, keyObj);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto res = notifier.callFunctionObject(funcObject, k);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
+			if (res == notifier.getTrueObject()) {
+				if constexpr (kIsRefKey<MapT>)
 					k->retain();
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
+				v->retain();
+				m2->insert({k, v});
+				notifier.addManagedMemory(32);
 			}
-			break;
+			notifier.release(res);
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto res = notifier.callFunctionObject(funcObject, k);
-				if (notifier.hasException()) return nullptr;
-				if (res == notifier.getTrueObject()) {
-					k->retain();
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-				notifier.release(res);
-			}
-			break;
-		}
-	}
-	return newObj;
+	});
+	return failed ? nullptr : newObj;
 }
 
 AObject *filter_values(NativeFuncInData) {
@@ -1219,91 +679,29 @@ AObject *filter_values(NativeFuncInData) {
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				auto res = notifier.callFunctionObject(funcObject, v);
-				if (notifier.hasException()) {
-					notifier.release(v);
-					return nullptr;
-				}
-				if (res == notifier.getTrueObject()) {
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				} else {
-					notifier.release(v);
-				}
-				notifier.release(res);
+	bool failed = false;
+	visitMapPair(hashMapData, newMapData, [&](auto *m1, auto *m2) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			v->retain();
+			auto res = notifier.callFunctionObject(funcObject, v);
+			if (notifier.hasException()) {
+				notifier.release(v);
+				failed = true;
+				return;
 			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				auto res = notifier.callFunctionObject(funcObject, v);
-				if (notifier.hasException()) {
-					notifier.release(v);
-					return nullptr;
-				}
-				if (res == notifier.getTrueObject()) {
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				} else {
-					notifier.release(v);
-				}
-				notifier.release(res);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				auto res = notifier.callFunctionObject(funcObject, v);
-				if (notifier.hasException()) {
-					notifier.release(v);
-					return nullptr;
-				}
-				if (res == notifier.getTrueObject()) {
+			if (res == notifier.getTrueObject()) {
+				if constexpr (kIsRefKey<MapT>)
 					k->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				} else {
-					notifier.release(v);
-				}
-				notifier.release(res);
+				m2->insert({k, v});
+				notifier.addManagedMemory(32);
+			} else {
+				notifier.release(v);
 			}
-			break;
+			notifier.release(res);
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				auto res = notifier.callFunctionObject(funcObject, v);
-				if (notifier.hasException()) {
-					notifier.release(v);
-					return nullptr;
-				}
-				if (res == notifier.getTrueObject()) {
-					k->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				} else {
-					notifier.release(v);
-				}
-				notifier.release(res);
-			}
-			break;
-		}
-	}
-	return newObj;
+	});
+	return failed ? nullptr : newObj;
 }
 
 AObject *map_values(NativeFuncInData) {
@@ -1314,135 +712,39 @@ AObject *map_values(NativeFuncInData) {
 	AObject *newObj = constructor(notifier, returnId, hashMapData->type);
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
+	auto sig = detectMapTransformSignature(notifier, transform, false);
 
-	bool expectsTwo = false;
-	bool expectsEntry = false;
-	ClassId entryClassId = DefaultClass::nullClassId;
-	if (transform->type == DefaultClass::functionClassId && transform->function && transform->function->function) {
-		if (transform->function->function->argSize >= 2) {
-			expectsTwo = true;
-		} else if (transform->function->function->argSize == 1 && transform->function->function->args) {
-			ClassId pId = transform->function->function->args[0];
-			if (pId < notifier.vm->data.classes.size() && notifier.vm->data.classes[pId]) {
-				auto name = notifier.vm->data.classes[pId]->getName(notifier.vm->data);
-				if (name == "MapEntry" || name.rfind("MapEntry<", 0) == 0 ||
-				    name == "Pair" || name.rfind("Pair<", 0) == 0) {
-					expectsEntry = true;
-					entryClassId = pId;
-				}
+	bool failed = false;
+	visitMapPair(hashMapData, newMapData, [&](auto *m1, auto *m2) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			v->retain();
+			AObject *newV = nullptr;
+			if (sig.expectsTwo || sig.expectsEntry) {
+				newV = collection::withKeyObject(
+				    notifier, k, [&](AObject *keyObj) {
+					    return sig.expectsTwo
+					               ? notifier.callFunctionObject(transform,
+					                                             keyObj, v)
+					               : callTransformWithEntry(notifier, transform,
+					                                        sig.entryClassId,
+					                                        keyObj, v);
+				    });
+			} else {
+				newV = notifier.callFunctionObject(transform, v);
 			}
-		}
-	}
-
-	auto callWithEntry = [&](AObject *keyObj, AObject *valObj) -> AObject* {
-		auto entryObj = notifier.createMemberObject(entryClassId, 2);
-		keyObj->retain();
-		entryObj->member->data[0] = keyObj;
-		valObj->retain();
-		entryObj->member->data[1] = valObj;
-		entryObj->retain();
-		auto res = notifier.callFunctionObject(transform, entryObj);
-		notifier.release(entryObj);
-		return res;
-	};
-
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				AObject *newV = nullptr;
-				if (expectsTwo) {
-					auto keyObj = notifier.createInt(k);
-					keyObj->retain();
-					newV = notifier.callFunctionObject(transform, keyObj, v);
-					notifier.release(keyObj);
-				} else if (expectsEntry) {
-					auto keyObj = notifier.createInt(k);
-					keyObj->retain();
-					newV = callWithEntry(keyObj, v);
-					notifier.release(keyObj);
-				} else {
-					newV = notifier.callFunctionObject(transform, v);
-				}
-				notifier.release(v);
-				if (notifier.hasException()) return nullptr;
-				m2->insert({k, newV});
-				notifier.addManagedMemory(32);
+			notifier.release(v);
+			if (notifier.hasException()) {
+				failed = true;
+				return;
 			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				AObject *newV = nullptr;
-				if (expectsTwo) {
-					auto keyObj = notifier.createFloat(k);
-					keyObj->retain();
-					newV = notifier.callFunctionObject(transform, keyObj, v);
-					notifier.release(keyObj);
-				} else if (expectsEntry) {
-					auto keyObj = notifier.createFloat(k);
-					keyObj->retain();
-					newV = callWithEntry(keyObj, v);
-					notifier.release(keyObj);
-				} else {
-					newV = notifier.callFunctionObject(transform, v);
-				}
-				notifier.release(v);
-				if (notifier.hasException()) return nullptr;
-				m2->insert({k, newV});
-				notifier.addManagedMemory(32);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				auto newV = expectsTwo ? notifier.callFunctionObject(transform, k, v)
-				                       : (expectsEntry ? callWithEntry(k, v)
-				                                       : notifier.callFunctionObject(transform, v));
-				notifier.release(v);
-				if (notifier.hasException()) return nullptr;
+			if constexpr (kIsRefKey<MapT>)
 				k->retain();
-				m2->insert({k, newV});
-				notifier.addManagedMemory(32);
-			}
-			break;
+			m2->insert({k, newV});
+			notifier.addManagedMemory(32);
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				v->retain();
-				auto newV = expectsTwo ? notifier.callFunctionObject(transform, k, v)
-				                       : (expectsEntry ? callWithEntry(k, v)
-				                                       : notifier.callFunctionObject(transform, v));
-				notifier.release(v);
-				if (notifier.hasException()) return nullptr;
-				k->retain();
-				m2->insert({k, newV});
-				notifier.addManagedMemory(32);
-			}
-			break;
-		}
-	}
-	return newObj;
-}
-
-static inline ClassId getMapKeyType(ANotifier &notifier, ClassId classId) {
-	if (classId < notifier.vm->data.classes.size()) {
-		auto clazz = notifier.vm->data.classes[classId];
-		if (clazz && clazz->genericType.size > 0) {
-			return notifier.vm->data.allGenericType[clazz->genericType.offset];
-		}
-	}
-	return DefaultClass::anyClassId;
+	});
+	return failed ? nullptr : newObj;
 }
 
 AObject *map_keys(NativeFuncInData) {
@@ -1450,103 +752,38 @@ AObject *map_keys(NativeFuncInData) {
 	auto transform = args[1];
 	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
 	ClassId returnId = notifier.callFrame->func->returnId;
-	ClassId keyId = getMapKeyType(notifier, returnId);
+	ClassId keyId = collection::getFirstGenericType(notifier, returnId);
 	AObject *newObj = constructor(notifier, returnId, keyId);
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
-
-	bool expectsTwo = false;
-	bool expectsEntry = false;
-	ClassId entryClassId = DefaultClass::nullClassId;
-	if (transform->type == DefaultClass::functionClassId && transform->function && transform->function->function) {
-		if (transform->function->function->argSize >= 2) {
-			expectsTwo = true;
-		} else if (transform->function->function->argSize == 1 && transform->function->function->args) {
-			ClassId pId = transform->function->function->args[0];
-			if (pId < notifier.vm->data.classes.size() && notifier.vm->data.classes[pId]) {
-				auto name = notifier.vm->data.classes[pId]->getName(notifier.vm->data);
-				if (name == "MapEntry" || name.rfind("MapEntry<", 0) == 0 ||
-				    name == "Pair" || name.rfind("Pair<", 0) == 0) {
-					expectsEntry = true;
-					entryClassId = pId;
-				}
-			}
-		}
-	}
-
-	auto callWithEntry = [&](AObject *keyObj, AObject *valObj) -> AObject* {
-		auto entryObj = notifier.createMemberObject(entryClassId, 2);
-		keyObj->retain();
-		entryObj->member->data[0] = keyObj;
-		valObj->retain();
-		entryObj->member->data[1] = valObj;
-		entryObj->retain();
-		auto res = notifier.callFunctionObject(transform, entryObj);
-		notifier.release(entryObj);
-		return res;
-	};
+	auto sig = detectMapTransformSignature(notifier, transform, false);
 
 	auto setIntoNew = [&](AObject *newK, AObject *v) {
 		AObject *sArgs[3] = {newObj, newK, v};
 		set(notifier, sArgs, 3);
 	};
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				auto newK = expectsTwo ? notifier.callFunctionObject(transform, keyObj, v)
-				                       : (expectsEntry ? callWithEntry(keyObj, v)
-				                                       : notifier.callFunctionObject(transform, keyObj));
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				setIntoNew(newK, v);
-				notifier.release(newK);
+	bool failed = false;
+	visitMap(hashMapData, [&](auto *m1) {
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			AObject *newK =
+			    collection::withKeyObject(notifier, k, [&](AObject *keyObj) {
+				    if (sig.expectsTwo)
+					    return notifier.callFunctionObject(transform, keyObj,
+					                                       v);
+				    if (sig.expectsEntry)
+					    return callTransformWithEntry(
+					        notifier, transform, sig.entryClassId, keyObj, v);
+				    return notifier.callFunctionObject(transform, keyObj);
+			    });
+			if (notifier.hasException()) {
+				failed = true;
+				return;
 			}
-			break;
+			setIntoNew(newK, v);
+			notifier.release(newK);
 		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				auto newK = expectsTwo ? notifier.callFunctionObject(transform, keyObj, v)
-				                       : (expectsEntry ? callWithEntry(keyObj, v)
-				                                       : notifier.callFunctionObject(transform, keyObj));
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				setIntoNew(newK, v);
-				notifier.release(newK);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto newK = expectsTwo ? notifier.callFunctionObject(transform, k, v)
-				                       : (expectsEntry ? callWithEntry(k, v)
-				                                       : notifier.callFunctionObject(transform, k));
-				if (notifier.hasException()) return nullptr;
-				setIntoNew(newK, v);
-				notifier.release(newK);
-			}
-			break;
-		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto newK = expectsTwo ? notifier.callFunctionObject(transform, k, v)
-				                       : (expectsEntry ? callWithEntry(k, v)
-				                                       : notifier.callFunctionObject(transform, k));
-				if (notifier.hasException()) return nullptr;
-				setIntoNew(newK, v);
-				notifier.release(newK);
-			}
-			break;
-		}
-	}
-	return newObj;
+	});
+	return failed ? nullptr : newObj;
 }
 
 AObject *map(NativeFuncInData) {
@@ -1554,160 +791,66 @@ AObject *map(NativeFuncInData) {
 	auto transform = args[1];
 	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
 	ClassId returnId = notifier.callFrame->func->returnId;
-	ClassId elemKey = DefaultClass::anyClassId;
-	if (returnId < notifier.vm->data.classes.size()) {
-		auto rClazz = notifier.vm->data.classes[returnId];
-		if (rClazz && rClazz->genericType.size > 0) {
-			elemKey = notifier.vm->data.allGenericType[rClazz->genericType.offset];
-		}
-	}
+	ClassId elemKey = collection::getFirstGenericType(notifier, returnId);
 	auto newArr = notifier.createArray(returnId, elemKey);
+	auto sig = detectMapTransformSignature(notifier, transform, true);
 
-	bool expectsTwo = false;
-	bool expectsEntry = false;
-	ClassId entryClassId = DefaultClass::nullClassId;
-	if (transform->type == DefaultClass::functionClassId && transform->function && transform->function->function) {
-		if (transform->function->function->argSize >= 2) {
-			expectsTwo = true;
-		} else if (transform->function->function->argSize == 1 && transform->function->function->args) {
-			ClassId pId = transform->function->function->args[0];
-			if (pId < notifier.vm->data.classes.size() && notifier.vm->data.classes[pId]) {
-				auto name = notifier.vm->data.classes[pId]->getName(notifier.vm->data);
-				if (name == "MapEntry" || name.rfind("MapEntry<", 0) == 0 ||
-				    name == "Pair" || name.rfind("Pair<", 0) == 0) {
-					expectsEntry = true;
-					entryClassId = pId;
-				}
-			}
-		}
-	}
-
-	if (!expectsTwo && entryClassId == DefaultClass::nullClassId) {
-		for (ClassId c = 0; c < notifier.vm->data.classes.size(); ++c) {
-			auto clazz = notifier.vm->data.classes[c];
-			if (clazz) {
-				auto name = clazz->getName(notifier.vm->data);
-				if (name == "MapEntry" || name.rfind("MapEntry<", 0) == 0 || name == "Pair" || name.rfind("Pair<", 0) == 0) {
-					entryClassId = c;
-					expectsEntry = true;
-					break;
-				}
-			}
-		}
-	}
-
-	auto callWithEntry = [&](AObject *keyObj, AObject *valObj) -> AObject* {
-		auto entryObj = notifier.createMemberObject(entryClassId, 2);
-		keyObj->retain();
-		entryObj->member->data[0] = keyObj;
-		valObj->retain();
-		entryObj->member->data[1] = valObj;
-		entryObj->retain();
-		auto res = notifier.callFunctionObject(transform, entryObj);
-		notifier.release(entryObj);
-		return res;
-	};
-
-	auto doTransform = [&](AObject *keyObj, AObject *valObj) -> AObject* {
-		if (expectsTwo) {
+	auto doTransform = [&](AObject *keyObj, AObject *valObj) -> AObject * {
+		if (sig.expectsTwo) {
 			keyObj->retain();
 			valObj->retain();
 			auto res = notifier.callFunctionObject(transform, keyObj, valObj);
 			notifier.release(keyObj);
 			notifier.release(valObj);
 			return res;
-		} else {
-			return callWithEntry(keyObj, valObj);
 		}
+		return callTransformWithEntry(notifier, transform, sig.entryClassId,
+		                              keyObj, valObj);
 	};
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				auto res = doTransform(keyObj, v);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
+	bool failed = false;
+	visitMap(hashMapData, [&](auto *m1) {
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			AObject *res = collection::withKeyObject(
+			    notifier, k,
+			    [&](AObject *keyObj) { return doTransform(keyObj, v); });
+			if (notifier.hasException()) {
+				failed = true;
+				return;
 			}
-			break;
+			notifier.arrayAdd(newArr, res);
+			notifier.release(res);
 		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				auto res = doTransform(keyObj, v);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto res = doTransform(k, v);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-			}
-			break;
-		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto res = doTransform(k, v);
-				if (notifier.hasException()) return nullptr;
-				notifier.arrayAdd(newArr, res);
-				notifier.release(res);
-			}
-			break;
-		}
-	}
-	return newArr;
+	});
+	return failed ? nullptr : newArr;
 }
 
 AObject *plus_pair(NativeFuncInData) {
 	auto newMap = clone(notifier, args, 1);
-	if (!newMap) return nullptr;
+	if (!newMap)
+		return nullptr;
 	auto pairObj = args[1];
 	if (pairObj && (pairObj->flags & AObject::Flags::OBJ_HAS_MEMBER_DATA)) {
 		auto clazz = notifier.vm->data.classes[pairObj->type];
 		auto itFirst = clazz->memberMap.find("first");
 		auto itSecond = clazz->memberMap.find("second");
-		if (itFirst != clazz->memberMap.end() && itSecond != clazz->memberMap.end()) {
-			AObject *sArgs[3] = {newMap, pairObj->member->data[itFirst->second], pairObj->member->data[itSecond->second]};
+		if (itFirst != clazz->memberMap.end() &&
+		    itSecond != clazz->memberMap.end()) {
+			AObject *sArgs[3] = {newMap, pairObj->member->data[itFirst->second],
+			                     pairObj->member->data[itSecond->second]};
 			set(notifier, sArgs, 3);
 		}
 	}
 	return newMap;
 }
 
-static inline AObject *mapToPairsArray(ANotifier &notifier, AObject *mapObj, ClassId returnId) {
+static inline AObject *mapToPairsArray(ANotifier &notifier, AObject *mapObj,
+                                       ClassId returnId) {
 	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
-	ClassId pairClassId = DefaultClass::anyClassId;
-	if (returnId < notifier.vm->data.classes.size()) {
-		auto rClazz = notifier.vm->data.classes[returnId];
-		if (rClazz && rClazz->genericType.size > 0) {
-			pairClassId = notifier.vm->data.allGenericType[rClazz->genericType.offset];
-		}
-	}
-	if (pairClassId == DefaultClass::anyClassId) {
-		for (ClassId c = 0; c < notifier.vm->data.classes.size(); ++c) {
-			auto clazz = notifier.vm->data.classes[c];
-			if (clazz) {
-				auto name = clazz->getName(notifier.vm->data);
-				if (name == "MapEntry" || name.rfind("MapEntry<", 0) == 0 || name == "Pair" || name.rfind("Pair<", 0) == 0) {
-					pairClassId = c;
-					break;
-				}
-			}
-		}
+	ClassId pairClassId =
+	    collection::findMapEntryOrPairClassId(notifier, returnId, true);
+	if (pairClassId == DefaultClass::nullClassId) {
+		pairClassId = DefaultClass::anyClassId;
 	}
 	auto newArr = notifier.createArray(returnId, pairClassId);
 
@@ -1720,97 +863,40 @@ static inline AObject *mapToPairsArray(ANotifier &notifier, AObject *mapObj, Cla
 		notifier.arrayAdd(newArr, pairObj);
 	};
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
+	visitMap(hashMapData, [&](auto *m) {
+		for (auto &[k, v] : *m) {
+			collection::withKeyObject(notifier, k, [&](AObject *keyObj) {
 				addPair(keyObj, v);
-				notifier.release(keyObj);
-			}
-			break;
+				return 0;
+			});
 		}
-		case DefaultClass::floatClassId: {
-			auto m = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				addPair(keyObj, v);
-				notifier.release(keyObj);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
-				addPair(k, v);
-			}
-			break;
-		}
-		default: {
-			auto m = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : *m) {
-				addPair(k, v);
-			}
-			break;
-		}
-	}
+	});
 	return newArr;
 }
 
 AObject *entries(NativeFuncInData) {
-	return mapToPairsArray(notifier, args[0], notifier.callFrame->func->returnId);
+	return mapToPairsArray(notifier, args[0],
+	                       notifier.callFrame->func->returnId);
 }
 
 AObject *to_list(NativeFuncInData) {
-	return mapToPairsArray(notifier, args[0], notifier.callFrame->func->returnId);
+	return mapToPairsArray(notifier, args[0],
+	                       notifier.callFrame->func->returnId);
 }
 
 AObject *put_all(NativeFuncInData) {
 	auto thisMap = args[0];
 	auto fromMap = args[1];
 	auto hFrom = static_cast<AHashMap *>(fromMap->data->data);
-	switch (hFrom->type) {
-		case DefaultClass::intClassId: {
-			auto m = static_cast<IntHashMap *>(hFrom->data);
-			for (auto &[k, v] : *m) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
+	visitMap(hFrom, [&](auto *m) {
+		for (auto &[k, v] : *m) {
+			collection::withKeyObject(notifier, k, [&](AObject *keyObj) {
 				AObject *sArgs[3] = {thisMap, keyObj, v};
 				set(notifier, sArgs, 3);
-				notifier.release(keyObj);
-			}
-			break;
+				return 0;
+			});
 		}
-		case DefaultClass::floatClassId: {
-			auto m = static_cast<FloatHashMap *>(hFrom->data);
-			for (auto &[k, v] : *m) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				AObject *sArgs[3] = {thisMap, keyObj, v};
-				set(notifier, sArgs, 3);
-				notifier.release(keyObj);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m = static_cast<StringHashMap *>(hFrom->data);
-			for (auto &[k, v] : *m) {
-				AObject *sArgs[3] = {thisMap, k, v};
-				set(notifier, sArgs, 3);
-			}
-			break;
-		}
-		default: {
-			auto m = static_cast<ObjectHashMap *>(hFrom->data);
-			for (auto &[k, v] : *m) {
-				AObject *sArgs[3] = {thisMap, k, v};
-				set(notifier, sArgs, 3);
-			}
-			break;
-		}
-	}
+	});
 	return notifier.getNullObject();
 }
 
@@ -1820,178 +906,92 @@ AObject *remove_pair(NativeFuncInData) {
 	auto val = args[2];
 	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			if (key->type == DefaultClass::intClassId) {
-				auto map = static_cast<IntHashMap *>(hashMapData->data);
-				auto it = map->find(key->i);
-				if (it != map->end() && DefaultFunction::op_eqeq(it->second, val)) {
-					notifier.release(it->second);
-					map->erase(it);
-					notifier.addManagedMemory(-32);
-					return notifier.createBool(true);
-				}
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			double fKey = (key->type == DefaultClass::intClassId) ? key->i : key->f;
-			auto map = static_cast<FloatHashMap *>(hashMapData->data);
-			auto it = map->find(fKey);
-			if (it != map->end() && DefaultFunction::op_eqeq(it->second, val)) {
-				notifier.release(it->second);
-				map->erase(it);
-				notifier.addManagedMemory(-32);
-				return notifier.createBool(true);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			if (key->type == DefaultClass::stringClassId) {
-				auto map = static_cast<StringHashMap *>(hashMapData->data);
-				auto it = map->find(key);
-				if (it != map->end() && DefaultFunction::op_eqeq(it->second, val)) {
-					notifier.release(it->first);
-					notifier.release(it->second);
-					map->erase(it);
-					notifier.addManagedMemory(-32);
-					return notifier.createBool(true);
-				}
-			}
-			break;
-		}
-		default: {
-			auto map = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto it = map->find(key);
-			if (it != map->end() && DefaultFunction::op_eqeq(it->second, val)) {
+	auto eraseIfMatch = [&](auto *map, auto targetKey) {
+		using MapT = std::decay_t<decltype(*map)>;
+		auto it = map->find(targetKey);
+		if (it != map->end() && DefaultFunction::op_eqeq(it->second, val)) {
+			if constexpr (kIsRefKey<MapT>)
 				notifier.release(it->first);
-				notifier.release(it->second);
-				map->erase(it);
-				notifier.addManagedMemory(-32);
-				return notifier.createBool(true);
+			notifier.release(it->second);
+			map->erase(it);
+			notifier.addManagedMemory(-32);
+			return true;
+		}
+		return false;
+	};
+
+	bool removed = false;
+	switch (hashMapData->type) {
+		case DefaultClass::intClassId:
+			if (key->type == DefaultClass::intClassId) {
+				removed = eraseIfMatch(
+				    static_cast<IntHashMap *>(hashMapData->data), key->i);
 			}
 			break;
+		case DefaultClass::floatClassId: {
+			double fKey = (key->type == DefaultClass::intClassId)
+			                  ? static_cast<double>(key->i)
+			                  : key->f;
+			removed = eraseIfMatch(
+			    static_cast<FloatHashMap *>(hashMapData->data), fKey);
+			break;
 		}
+		case DefaultClass::stringClassId:
+			if (key->type == DefaultClass::stringClassId) {
+				removed = eraseIfMatch(
+				    static_cast<StringHashMap *>(hashMapData->data), key);
+			}
+			break;
+		default:
+			removed = eraseIfMatch(
+			    static_cast<ObjectHashMap *>(hashMapData->data), key);
+			break;
 	}
-	return notifier.createBool(false);
+	return notifier.createBool(removed);
 }
 
-static inline bool testMapEntryPredicate(ANotifier &notifier, AObject *func, AObject *k, AObject *v, bool expectsTwo) {
-	AObject *res = nullptr;
-	if (expectsTwo) {
-		res = notifier.callFunctionObject(func, k, v);
-	} else {
-		res = notifier.callFunctionObject(func, k);
-	}
-	if (notifier.hasException()) return false;
-	bool match = (res == notifier.getTrueObject());
-	notifier.release(res);
-	return match;
+template <bool ReturnOnMatch, bool DefaultResult>
+static inline AObject *mapQuantifier(ANotifier &notifier, AObject *mapObj,
+                                     AObject *func) {
+	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
+	bool expectsTwo = isFunctionTwoArg(func);
+	bool decided = false;
+	bool failed = false;
+	bool result = DefaultResult;
+
+	visitMap(hashMapData, [&](auto *m) {
+		for (auto &[k, v] : safeEntries(notifier, mapObj, *m)) {
+			bool match = collection::withKeyObject(
+			    notifier, k, [&](AObject *keyObj) {
+				    return testMapEntryPredicate(notifier, func, keyObj, v,
+				                                 expectsTwo);
+			    });
+			if (notifier.hasException()) {
+				failed = true;
+				return;
+			}
+			if (match == ReturnOnMatch) {
+				decided = true;
+				result = !DefaultResult;
+				return;
+			}
+		}
+	});
+	(void)decided;
+	if (failed)
+		return nullptr;
+	return notifier.createBool(result);
 }
 
 AObject *any_fn(NativeFuncInData) {
 	if (argSize <= 1) {
 		return is_not_empty(notifier, args, argSize);
 	}
-	auto mapObj = args[0];
-	auto func = args[1];
-	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
-	bool expectsTwo = (func->type == DefaultClass::functionClassId && func->function && func->function->function && func->function->function->argSize >= 2);
-
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (match) return notifier.createBool(true);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (match) return notifier.createBool(true);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				if (testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(true);
-				if (notifier.hasException()) return nullptr;
-			}
-			break;
-		}
-		default: {
-			auto m = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				if (testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(true);
-				if (notifier.hasException()) return nullptr;
-			}
-			break;
-		}
-	}
-	return notifier.createBool(false);
+	return mapQuantifier<true, false>(notifier, args[0], args[1]);
 }
 
 AObject *all_fn(NativeFuncInData) {
-	auto mapObj = args[0];
-	auto func = args[1];
-	auto hashMapData = static_cast<AHashMap *>(mapObj->data->data);
-	bool expectsTwo = (func->type == DefaultClass::functionClassId && func->function && func->function->function && func->function->function->argSize >= 2);
-
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m = static_cast<IntHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (!match) return notifier.createBool(false);
-			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m = static_cast<FloatHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				bool match = testMapEntryPredicate(notifier, func, keyObj, v, expectsTwo);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (!match) return notifier.createBool(false);
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m = static_cast<StringHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				if (!testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(false);
-				if (notifier.hasException()) return nullptr;
-			}
-			break;
-		}
-		default: {
-			auto m = static_cast<ObjectHashMap *>(hashMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m)) {
-				if (!testMapEntryPredicate(notifier, func, k, v, expectsTwo)) return notifier.createBool(false);
-				if (notifier.hasException()) return nullptr;
-			}
-			break;
-		}
-	}
-	return notifier.createBool(true);
+	return mapQuantifier<false, true>(notifier, args[0], args[1]);
 }
 
 AObject *none_fn(NativeFuncInData) {
@@ -1999,7 +999,8 @@ AObject *none_fn(NativeFuncInData) {
 		return is_empty(notifier, args, argSize);
 	}
 	auto res = any_fn(notifier, args, argSize);
-	if (!res) return nullptr;
+	if (!res)
+		return nullptr;
 	return notifier.createBool(res != notifier.getTrueObject());
 }
 
@@ -2011,75 +1012,31 @@ AObject *filter_not(NativeFuncInData) {
 	AObject *newObj = constructor(notifier, returnId, hashMapData->type);
 	newObj->flags |= AObject::Flags::OBJ_IS_MAP;
 	auto newMapData = static_cast<AHashMap *>(newObj->data->data);
-	bool expectsTwo = (funcObject->type == DefaultClass::functionClassId && funcObject->function && funcObject->function->function && funcObject->function->function->argSize >= 2);
+	bool expectsTwo = isFunctionTwoArg(funcObject);
 
-	switch (hashMapData->type) {
-		case DefaultClass::intClassId: {
-			auto m1 = static_cast<IntHashMap *>(hashMapData->data);
-			auto m2 = static_cast<IntHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createInt(k);
-				keyObj->retain();
-				bool match = testMapEntryPredicate(notifier, funcObject, keyObj, v, expectsTwo);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (!match) {
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
+	bool failed = false;
+	visitMapPair(hashMapData, newMapData, [&](auto *m1, auto *m2) {
+		using MapT = std::decay_t<decltype(*m1)>;
+		for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
+			bool match = collection::withKeyObject(
+			    notifier, k, [&](AObject *keyObj) {
+				    return testMapEntryPredicate(notifier, funcObject, keyObj,
+				                                 v, expectsTwo);
+			    });
+			if (notifier.hasException()) {
+				failed = true;
+				return;
 			}
-			break;
-		}
-		case DefaultClass::floatClassId: {
-			auto m1 = static_cast<FloatHashMap *>(hashMapData->data);
-			auto m2 = static_cast<FloatHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				auto keyObj = notifier.createFloat(k);
-				keyObj->retain();
-				bool match = testMapEntryPredicate(notifier, funcObject, keyObj, v, expectsTwo);
-				notifier.release(keyObj);
-				if (notifier.hasException()) return nullptr;
-				if (!match) {
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-			}
-			break;
-		}
-		case DefaultClass::stringClassId: {
-			auto m1 = static_cast<StringHashMap *>(hashMapData->data);
-			auto m2 = static_cast<StringHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				bool match = testMapEntryPredicate(notifier, funcObject, k, v, expectsTwo);
-				if (notifier.hasException()) return nullptr;
-				if (!match) {
+			if (!match) {
+				if constexpr (kIsRefKey<MapT>)
 					k->retain();
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
+				v->retain();
+				m2->insert({k, v});
+				notifier.addManagedMemory(32);
 			}
-			break;
 		}
-		default: {
-			auto m1 = static_cast<ObjectHashMap *>(hashMapData->data);
-			auto m2 = static_cast<ObjectHashMap *>(newMapData->data);
-			for (auto &[k, v] : safeEntries(notifier, args[0], *m1)) {
-				bool match = testMapEntryPredicate(notifier, funcObject, k, v, expectsTwo);
-				if (notifier.hasException()) return nullptr;
-				if (!match) {
-					k->retain();
-					v->retain();
-					m2->insert({k, v});
-					notifier.addManagedMemory(32);
-				}
-			}
-			break;
-		}
-	}
-	return newObj;
+	});
+	return failed ? nullptr : newObj;
 }
 
 } // namespace map
