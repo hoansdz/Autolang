@@ -329,6 +329,50 @@ static bool testDryRunDoesNotConsumePerFunctionQuotaOnReject() {
 	return realCalls == 1;
 }
 
+static bool testLinterShadowingNoFalsePositiveOnReassignment() {
+	Autolang::ACompiler compiler;
+	const std::string src =
+	    "fun sanitize(url: String): String {\n"
+	    "    var s: String = url\n"
+	    "    val q = s.indexOf(\"?\")\n"
+	    "    if (q >= 0) {\n"
+	    "        s = s.substring(0, q)\n"
+	    "    }\n"
+	    "    val h = s.indexOf(\"#\")\n"
+	    "    if (h >= 0) {\n"
+	    "        s = s.substring(0, h)\n"
+	    "    }\n"
+	    "    return s\n"
+	    "}\n"
+	    "fun genuineShadow(x: Int): Int {\n"
+	    "    var v: Int = x\n"
+	    "    if (x > 0) {\n"
+	    "        var v: Int = x + 1\n"
+	    "        return v\n"
+	    "    }\n"
+	    "    return v\n"
+	    "}\n";
+	auto diags = Autolang::Tooling::lintSource(compiler, "shadow_test.atl", src);
+	int shadowCount = 0;
+	for (const auto &d : diags) {
+		if (d.ruleCode == "AL_LINT_VARIABLE_SHADOWING") {
+			++shadowCount;
+			// Reassigning `s` in `sanitize` must not trigger shadowing warnings.
+			if (d.message.find("'s'") != std::string::npos) {
+				std::cerr << "testLinterShadowingNoFalsePositiveOnReassignment: false shadowing on 's' at L"
+				          << d.range.line << ":" << d.range.col << "\n";
+				return false;
+			}
+		}
+	}
+	if (shadowCount != 1) {
+		std::cerr << "testLinterShadowingNoFalsePositiveOnReassignment: expected 1 genuine shadowing warning, got "
+		          << shadowCount << "\n";
+		return false;
+	}
+	return true;
+}
+
 void runToolingTests(size_t &totalCount, size_t &passedCount) {
 	struct Case {
 		const char *name;
@@ -339,6 +383,7 @@ void runToolingTests(size_t &totalCount, size_t &passedCount) {
 		{"testDestructureNullableRejected", testDestructureNullableRejected},
 		{"testFormatterIdempotentAndPreservesLiterals", testFormatterIdempotentAndPreservesLiterals},
 		{"testLinterRulesAndFalsePositives", testLinterRulesAndFalsePositives},
+		{"testLinterShadowingNoFalsePositiveOnReassignment", testLinterShadowingNoFalsePositiveOnReassignment},
 		{"testCodeActionsNoOverlap", testCodeActionsNoOverlap},
 		{"testDryRunDoesNotConsumePerFunctionQuotaOnReject", testDryRunDoesNotConsumePerFunctionQuotaOnReject},
 	};

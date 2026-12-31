@@ -205,6 +205,12 @@ inline std::vector<LintDiagnostic> lintSnapshot(const AnalysisSnapshot &snap,
 					for (size_t j : oit->second) {
 						if (i == j) continue;
 						const auto &outer = snap.scopeVars[j];
+						if (!sv.symbolId.empty() && outer.symbolId == sv.symbolId) continue;
+						if (outer.declRange.line == sv.declRange.line &&
+						    outer.declRange.col == sv.declRange.col &&
+						    AnalysisSnapshot::fileMatches(outer.declRange.file, sv.declRange.file)) {
+							continue;
+						}
 						if (outer.depth < sv.depth &&
 						    AnalysisSnapshot::isRangeWithin(sv.declRange, outer.scopeRange)) {
 							LintDiagnostic d;

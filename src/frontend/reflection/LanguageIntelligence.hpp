@@ -1387,17 +1387,22 @@ class LanguageIntelligenceEngine {
 		return fallback;
 	}
 
-	static void collectScopeVarsInBlock(const ACompiler &compiler,
-	                                    const std::string &file,
-	                                    const BlockNode &block,
-	                                    const SourceRange &blockRange,
-	                                    uint32_t depth,
-	                                    const HashMap<const void *, std::string> &declIdMap,
-	                                    std::vector<ScopeVarEntry> &out) {
-		auto pushDecl = [&](DeclarationNode *decl, const char *defaultKind, const SourceRange &scopeR, uint32_t d) {
+	static void collectScopeVarsInBlockImpl(const ACompiler &compiler,
+	                                        const std::string &file,
+	                                        const BlockNode &block,
+	                                        const SourceRange &blockRange,
+	                                        uint32_t depth,
+	                                        const HashMap<const void *, std::string> &declIdMap,
+	                                        HashSet<const void *> &seenDecls,
+	                                        std::vector<ScopeVarEntry> &out) {
+		auto pushDecl = [&](DeclarationNode *decl, const char *defaultKind, const SourceRange &scopeR, uint32_t d, bool fromSet = false) {
 			// File-scope variables (depth 0) are collected as globals. Variables of a
 			// top-level block also carry isGlobal but are visible only inside that block.
 			if (!decl || (d == 0 && decl->isGlobal)) return;
+			// Reassignments (SetNode) reuse the outer DeclarationNode*; never re-emit
+			// an already indexed parameter/property/global or a previously seen local.
+			if (fromSet && declIdMap.find(decl) != declIdMap.end()) return;
+			if (!seenDecls.insert(decl).second) return;
 			std::string name = ReflectionEngine::getDeclName(compiler, decl);
 			if (name.empty() || name == "this" || name[0] == '.') return;
 			auto itId = declIdMap.find(decl);
@@ -1429,7 +1434,7 @@ class LanguageIntelligenceEngine {
 					if (sn->detach && sn->detach->kind == NodeType::VAR) {
 						auto *vn = static_cast<VarNode *>(sn->detach);
 						if (vn->declaration) {
-							pushDecl(vn->declaration, "local", blockRange, depth);
+							pushDecl(vn->declaration, "local", blockRange, depth, true);
 						}
 					}
 					break;
@@ -1456,7 +1461,7 @@ class LanguageIntelligenceEngine {
 					for (auto *dt : fn->destructureTargets) {
 						if (dt) pushDecl(dt, "local", fRange, depth + 1);
 					}
-					collectScopeVarsInBlock(compiler, file, fn->body, fRange, depth + 1, declIdMap, out);
+					collectScopeVarsInBlockImpl(compiler, file, fn->body, fRange, depth + 1, declIdMap, seenDecls, out);
 					break;
 				}
 				case NodeType::IF:
@@ -1467,23 +1472,23 @@ class LanguageIntelligenceEngine {
 					if (!ifn)
 						break;
 					SourceRange tRange = blockToRange(file, ifn->ifTrue, blockRange);
-					collectScopeVarsInBlock(compiler, file, ifn->ifTrue, tRange, depth + 1, declIdMap, out);
+					collectScopeVarsInBlockImpl(compiler, file, ifn->ifTrue, tRange, depth + 1, declIdMap, seenDecls, out);
 					if (ifn->ifFalse) {
 						SourceRange fRange = blockToRange(file, *ifn->ifFalse, blockRange);
-						collectScopeVarsInBlock(compiler, file, *ifn->ifFalse, fRange, depth + 1, declIdMap, out);
+						collectScopeVarsInBlockImpl(compiler, file, *ifn->ifFalse, fRange, depth + 1, declIdMap, seenDecls, out);
 					}
 					break;
 				}
 				case NodeType::WHILE: {
 					auto *wh = static_cast<WhileNode *>(stmt);
 					SourceRange wRange = blockToRange(file, wh->body, blockRange);
-					collectScopeVarsInBlock(compiler, file, wh->body, wRange, depth + 1, declIdMap, out);
+					collectScopeVarsInBlockImpl(compiler, file, wh->body, wRange, depth + 1, declIdMap, seenDecls, out);
 					break;
 				}
 				case NodeType::BLOCK: {
 					auto *bn = static_cast<BlockNode *>(stmt);
 					SourceRange bRange = blockToRange(file, *bn, blockRange);
-					collectScopeVarsInBlock(compiler, file, *bn, bRange, depth + 1, declIdMap, out);
+					collectScopeVarsInBlockImpl(compiler, file, *bn, bRange, depth + 1, declIdMap, seenDecls, out);
 					break;
 				}
 				case NodeType::TRY_CATCH: {
@@ -1494,21 +1499,21 @@ class LanguageIntelligenceEngine {
 						                      tcn->endLine, tcn->endCol > 0 ? tcn->endCol : 100000);
 					}
 					SourceRange trRange = blockToRange(file, tcn->body, tFallback);
-					collectScopeVarsInBlock(compiler, file, tcn->body, trRange, depth + 1, declIdMap, out);
+					collectScopeVarsInBlockImpl(compiler, file, tcn->body, trRange, depth + 1, declIdMap, seenDecls, out);
 					for (const auto &clause : tcn->catchClauses) {
 						SourceRange cRange = blockToRange(file, clause.body, tFallback);
 						if (clause.exceptionDeclaration) {
 							pushDecl(clause.exceptionDeclaration, "local", cRange, depth + 1);
 						}
-						collectScopeVarsInBlock(compiler, file, clause.body, cRange, depth + 1, declIdMap, out);
+						collectScopeVarsInBlockImpl(compiler, file, clause.body, cRange, depth + 1, declIdMap, seenDecls, out);
 					}
 					if (!tcn->catchBody.nodes.empty()) {
 						SourceRange cRange = blockToRange(file, tcn->catchBody, tFallback);
-						collectScopeVarsInBlock(compiler, file, tcn->catchBody, cRange, depth + 1, declIdMap, out);
+						collectScopeVarsInBlockImpl(compiler, file, tcn->catchBody, cRange, depth + 1, declIdMap, seenDecls, out);
 					}
 					if (!tcn->finallyBody.nodes.empty()) {
 						SourceRange fRange = blockToRange(file, tcn->finallyBody, tFallback);
-						collectScopeVarsInBlock(compiler, file, tcn->finallyBody, fRange, depth + 1, declIdMap, out);
+						collectScopeVarsInBlockImpl(compiler, file, tcn->finallyBody, fRange, depth + 1, declIdMap, seenDecls, out);
 					}
 					break;
 				}
@@ -1516,6 +1521,17 @@ class LanguageIntelligenceEngine {
 					break;
 			}
 		}
+	}
+
+	static void collectScopeVarsInBlock(const ACompiler &compiler,
+	                                    const std::string &file,
+	                                    const BlockNode &block,
+	                                    const SourceRange &blockRange,
+	                                    uint32_t depth,
+	                                    const HashMap<const void *, std::string> &declIdMap,
+	                                    std::vector<ScopeVarEntry> &out) {
+		HashSet<const void *> seenDecls;
+		collectScopeVarsInBlockImpl(compiler, file, block, blockRange, depth, declIdMap, seenDecls, out);
 	}
 
 	static std::shared_ptr<AnalysisSnapshot> analyze(ACompiler &compiler,

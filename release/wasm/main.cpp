@@ -639,12 +639,16 @@ class CompilerWrapper {
 	void refresh() { compiler.refresh(); }
 
 	bool run() {
+		std::streambuf *old = std::cerr.rdbuf(buffer.rdbuf());
 		try {
 			compiler.run();
+			std::cerr.rdbuf(old);
 			return !compiler.hasException();
 		} catch (const Autolang::HostCallError &) {
+			std::cerr.rdbuf(old);
 			throw;
 		} catch (const std::exception &e) {
+			std::cerr.rdbuf(old);
 			return false;
 		}
 	}
